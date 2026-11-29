@@ -8229,8 +8229,9 @@ function addAreaExplorerRunEvents(events) {
   for (const event of events) {
     const data = event.tokenId && timelines.get(String(event.tokenId))?.data;
     if (!data || data.events.some(item => item.id === event.id)) continue;
-    // A new start begins a new run: the old one's events go
-    if (event.type === 'start') {
+    // A new start begins a new run: the old one's events go. A saved run carried on (after a
+    // reconnect or a restart) logs a start too, but it is the same run
+    if (event.type === 'start' && !areaExplorerRunCarriedOn(event)) {
       data.startedAt = event.occurredAt;
       data.events = [];
       data.finds = [];
@@ -8240,6 +8241,11 @@ function addAreaExplorerRunEvents(events) {
     changed = true;
   }
   if (changed) renderAreaExplorerStatus();
+}
+
+/** A start that only carries on a saved run. */
+function areaExplorerRunCarriedOn(event) {
+  return String(event.message || '').startsWith('Carrying on');
 }
 
 /** Paused stretches and time off the server, from the run's events: [{from, to, open}]. */

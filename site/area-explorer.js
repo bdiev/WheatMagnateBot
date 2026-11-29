@@ -74,6 +74,8 @@ const MAX_RUN_FINDS = 30;
 const RUN_ACTIVITY_MINUTES = 10;
 // No start in the log (an older mod): the last day of it
 const RUN_FALLBACK_MS = 86_400_000;
+// A saved run carried on (after a reconnect or a restart) logs a start too: the same run, not a new one
+const RUN_CARRY_ON_PREFIX = 'Carrying on';
 const EVENT_PRUNE_INTERVAL_MS = 60 * 60_000;
 
 // The loot the Highlights panel looks for, most important first, until an administrator changes it on
@@ -995,13 +997,14 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
 
   /**
    * GET /api/area-explorer/run?token=: one mod's run for the Live Run timeline - when it started
-   * (its last start in the log), then its events and finds since, oldest first.
+   * (its last start in the log that isn't a saved run carried on), then its events and finds since, oldest first.
    */
   async function getRun(url, now = Date.now()) {
     const tokenId = String(url.searchParams.get('token') || '');
     if (!/^\d{1,18}$/.test(tokenId)) throw httpError(400, 'Invalid token id.');
     const start = (await pool.query(
-      `SELECT occurred_at FROM area_explorer_events WHERE token_id = $1 AND type = 'start' ORDER BY occurred_at DESC, id DESC LIMIT 1`, [tokenId]
+      `SELECT occurred_at FROM area_explorer_events WHERE token_id = $1 AND type = 'start' AND message NOT LIKE $2
+       ORDER BY occurred_at DESC, id DESC LIMIT 1`, [tokenId, `${RUN_CARRY_ON_PREFIX}%`]
     )).rows[0];
     const since = start ? new Date(start.occurred_at) : new Date(now - RUN_FALLBACK_MS);
     const [events, finds, activity] = await Promise.all([

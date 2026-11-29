@@ -4,6 +4,7 @@ import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.Setting;
@@ -14,17 +15,27 @@ import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.block.BarrelBlock;
 import net.minecraft.block.entity.BarrelBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.ChestBlockEntity;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
+import net.minecraft.network.packet.s2c.play.BlockEventS2CPacket;
+import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket;
+import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.sound.SoundCategory;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
@@ -58,6 +69,9 @@ import java.util.regex.Pattern;
  * After the "yes", a listener that runs with the module off waits for the teleport, takes one
  * ender pearl from the nearest chest or barrel that has some, puts it in the hotbar and selects it.
  * Once that pearl is thrown, the hotbar item it pushed aside and the selected slot are put back.
+ * With the whole inventory full, that item is put in the chest for the time being and taken back
+ * from it after the throw. With hide-chest, the chest is used without its screen, lid or sound
+ * showing on this client.
  */
 public class PearlLoad extends Module {
     private static final Pattern WHISPER_PATTERN = Pattern.compile("^([A-Za-z0-9_]{1,16}) whispers: (.+)$", Pattern.DOTALL);
@@ -97,6 +111,13 @@ public class PearlLoad extends Module {
         .build()
     );
 
+    private final Setting<Boolean> hideChest = sgGeneral.add(new BoolSetting.Builder()
+        .name("hide-chest")
+        .description("Use the chest without its screen showing, and without its lid opening or its sound on this client.")
+        .defaultValue(true)
+        .build()
+    );
+
     /** Where the current request is, followed from whispers whether the module is on or off. */
     private enum Request { NONE, WAITING, READY }
 
@@ -110,7 +131,12 @@ public class PearlLoad extends Module {
     // Set when the module turns itself off, so that turning off sends nothing
     private boolean finished;
 
-    private enum Phase { IDLE, AWAIT_TELEPORT, SETTLE, OPEN_CHEST, WAIT_SCREEN, AWAIT_THROW, RESTORE }
+    private enum Phase { IDLE, AWAIT_TELEPORT, SETTLE, OPEN_CHEST, WAIT_SCREEN, AWAIT_THROW, RESTORE, RETRIEVE_OPEN, RETRIEVE_SCREEN }
+
+    /** How many times taking the stashed item back may fail to open the chest. */
+    private static final int RETRIEVE_ATTEMPTS = 5;
+    /** The close sound and lid event come after the close: hidden for this long after it. */
+    private static final long HIDE_AFTER_CLOSE_MS = 2000;
 
     private Phase phase = Phase.IDLE;
     private int phaseTicks;
@@ -126,6 +152,18 @@ public class PearlLoad extends Module {
     /** Where the item that was in {@link #pearlSlot} went (main inventory index), or -1 when the slot was empty. */
     private int displacedTo = -1;
     private ItemStack displaced = ItemStack.EMPTY;
+    /** The chest the item from {@link #pearlSlot} was put in when the inventory was full, or null. */
+    private BlockPos stashChest;
+    private World stashWorld;
+    private int stashSlot = -1;
+    private int retrieveAttempts;
+    private boolean retrieveWarned;
+
+    // Read on the network thread: the next container screen is opened without being shown,
+    // and the lid and sound of this chest are dropped until hideUntil
+    private volatile boolean expectHiddenOpen;
+    private volatile BlockPos hiddenChest;
+    private volatile long hideUntil;
 
     public PearlLoad() {
         super(OnFocusAddon.CATEGORY, "pearl-load", "First press whispers \"load\" to WheatMagnate; once the loader is ready, the second press whispers \"yes\" to the loader. After the teleport it hands you one pearl from the nearest chest.");
@@ -149,8 +187,8 @@ public class PearlLoad extends Module {
             }
             case WAITING -> info("Already waiting for the Pearl Loader; press again once it is ready.");
             default -> {
-                // A new request drops what was left of the last one
-                setPhase(Phase.IDLE);
+                // A new request drops what was left of the last one, except an item still to take back from a chest
+                if (stashChest == null) setPhase(Phase.IDLE);
                 ChatUtils.sendPlayerMsg("/w " + botName.get().trim() + " load");
                 setRequest(Request.WAITING);
             }
@@ -170,7 +208,9 @@ public class PearlLoad extends Module {
         // Whispered by name rather than /r, so a whisper from someone else in between can't take the "yes"
         ChatUtils.sendPlayerMsg("/w " + loaderName.get().trim() + " yes");
         setRequest(Request.NONE);
-        if (takePearl.get()) {
+        if (stashChest != null) {
+            warning("Still waiting to take your %s back from the chest at %s: no pearl is handed out this time.", stashName(), shortPos(stashChest));
+        } else if (takePearl.get()) {
             prevSelected = mc.player.getInventory().selectedSlot;
             lastPos = mc.player.getPos();
             lastWorld = mc.world;
@@ -232,6 +272,12 @@ public class PearlLoad extends Module {
         if (next == Phase.IDLE) {
             triedChests.clear();
             openedChest = null;
+            stashChest = null;
+            stashWorld = null;
+            stashSlot = -1;
+            displaced = ItemStack.EMPTY;
+            displacedTo = -1;
+            expectHiddenOpen = false;
         }
     }
 
@@ -254,6 +300,30 @@ public class PearlLoad extends Module {
             handleWhisper(whisper.group(1), whisper.group(2).trim());
         }
 
+        /** Comes on the network thread. */
+        @EventHandler
+        private void onPacket(PacketEvent.Receive event) {
+            if (event.packet instanceof OpenScreenS2CPacket packet) {
+                if (!expectHiddenOpen) return;
+                expectHiddenOpen = false;
+                ScreenHandlerType<?> type = packet.getScreenHandlerType();
+                if (type != ScreenHandlerType.GENERIC_9X3 && type != ScreenHandlerType.GENERIC_9X6) return;
+                // The handler alone, no screen: the contents packet that follows fills it, and clicks go to it
+                event.cancel();
+                int syncId = packet.getSyncId();
+                mc.execute(() -> {
+                    if (mc.player != null) mc.player.currentScreenHandler = type.create(syncId, mc.player.getInventory());
+                });
+            } else if (event.packet instanceof BlockEventS2CPacket packet) {
+                if (hidesAt(Vec3d.ofCenter(packet.getPos()))) event.cancel();
+            } else if (event.packet instanceof BlockUpdateS2CPacket packet) {
+                // A barrel shows that it is open through its block state
+                if (packet.getState().getBlock() instanceof BarrelBlock && hidesAt(Vec3d.ofCenter(packet.getPos()))) event.cancel();
+            } else if (event.packet instanceof PlaySoundS2CPacket packet) {
+                if (isContainerSound(packet.getSound()) && hidesAt(new Vec3d(packet.getX(), packet.getY(), packet.getZ()))) event.cancel();
+            }
+        }
+
         @EventHandler
         private void onTick(TickEvent.Post event) {
             if (phase == Phase.IDLE) return;
@@ -269,6 +339,8 @@ public class PearlLoad extends Module {
                 case WAIT_SCREEN -> takeFromChest();
                 case AWAIT_THROW -> awaitThrow();
                 case RESTORE -> restore();
+                case RETRIEVE_OPEN -> retrieveOpen();
+                case RETRIEVE_SCREEN -> retrieveFromChest();
                 default -> { }
             }
         }
@@ -298,6 +370,16 @@ public class PearlLoad extends Module {
         }
         triedChests.add(chest);
         openedChest = chest;
+        interactChest(chest);
+        setPhase(Phase.WAIT_SCREEN);
+    }
+
+    /** Right-clicks the chest; with hide-chest, its screen, lid and sound are kept from showing. */
+    private void interactChest(BlockPos chest) {
+        boolean hide = hideChest.get();
+        hiddenChest = hide ? chest : null;
+        hideUntil = hide ? Long.MAX_VALUE : 0;
+        expectHiddenOpen = hide;
 
         Vec3d center = Vec3d.ofCenter(chest);
         Vec3d eye = mc.player.getEyePos();
@@ -306,7 +388,30 @@ public class PearlLoad extends Module {
         BlockHitResult hit = new BlockHitResult(at, side, chest, false);
         Rotations.rotate(Rotations.getYaw(at), Rotations.getPitch(at), () -> mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit));
         screenTicks = 0;
-        setPhase(Phase.WAIT_SCREEN);
+    }
+
+    /** Closes the open chest, whether its screen is shown or only its handler is open. */
+    private void closeContainer() {
+        expectHiddenOpen = false;
+        if (mc.currentScreen instanceof HandledScreen<?>) {
+            mc.player.closeHandledScreen();
+        } else if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) {
+            mc.getNetworkHandler().sendPacket(new CloseHandledScreenC2SPacket(mc.player.currentScreenHandler.syncId));
+            mc.player.currentScreenHandler = mc.player.playerScreenHandler;
+        }
+        if (hiddenChest != null) hideUntil = System.currentTimeMillis() + HIDE_AFTER_CLOSE_MS;
+    }
+
+    /** Within the hidden chest (a double chest's sound plays between its halves). */
+    private boolean hidesAt(Vec3d pos) {
+        BlockPos chest = hiddenChest;
+        return chest != null && System.currentTimeMillis() < hideUntil && Vec3d.ofCenter(chest).squaredDistanceTo(pos) <= 1.5 * 1.5;
+    }
+
+    private static boolean isContainerSound(RegistryEntry<SoundEvent> sound) {
+        SoundEvent event = sound.value();
+        return event == SoundEvents.BLOCK_CHEST_OPEN || event == SoundEvents.BLOCK_CHEST_CLOSE
+            || event == SoundEvents.BLOCK_BARREL_OPEN || event == SoundEvents.BLOCK_BARREL_CLOSE;
     }
 
     private BlockPos nearestChest() {
@@ -341,14 +446,8 @@ public class PearlLoad extends Module {
             }
         }
         if (pearlId == -1) {
-            // A double chest's other half opens the same contents: it is skipped too
-            if (openedChest != null) {
-                for (Direction dir : Direction.Type.HORIZONTAL) {
-                    BlockPos other = openedChest.offset(dir);
-                    if (mc.world.getBlockEntity(other) instanceof ChestBlockEntity) triedChests.add(other);
-                }
-            }
-            mc.player.closeHandledScreen();
+            skipOtherHalf();
+            closeContainer();
             setPhase(Phase.OPEN_CHEST);
             return;
         }
@@ -359,8 +458,11 @@ public class PearlLoad extends Module {
         for (int i = 0; i < 9 && target == -1; i++) {
             if (inventory.getStack(i).isEmpty()) target = i;
         }
+        int pearlCount = handler.getSlot(pearlId).getStack().getCount();
         displacedTo = -1;
         displaced = ItemStack.EMPTY;
+        stashChest = null;
+        stashSlot = -1;
         if (target == -1) {
             // A full hotbar: the selected slot's item moves to a free spot in the inventory until the pearl is thrown
             target = prevSelected;
@@ -368,29 +470,67 @@ public class PearlLoad extends Module {
             for (int i = 9; i < 36 && free == -1; i++) {
                 if (inventory.getStack(i).isEmpty()) free = i;
             }
-            if (free == -1) {
-                warning("No free inventory slot for the ender pearl.");
-                mc.player.closeHandledScreen();
-                setPhase(Phase.IDLE);
-                return;
+            if (free != -1) {
+                displaced = inventory.getStack(target).copy();
+                displacedTo = free;
+                click(handler, playerSlotId(handler, target), 0);
+                click(handler, playerSlotId(handler, free), 0);
+            } else {
+                // The whole inventory is full: the item waits in this chest until the pearl is thrown
+                int slot = -1;
+                for (int i = 0; i < chestSize && slot == -1; i++) {
+                    if (handler.getSlot(i).getStack().isEmpty()) slot = i;
+                }
+                // A full chest with a single pearl: the item takes the pearl's place
+                if (slot == -1 && pearlCount == 1) slot = pearlId;
+                if (slot == -1) {
+                    warning("Inventory full and no room in the chest at %s for your item: trying another chest.", shortPos(openedChest));
+                    skipOtherHalf();
+                    closeContainer();
+                    setPhase(Phase.OPEN_CHEST);
+                    return;
+                }
+                displaced = inventory.getStack(target).copy();
+                stashChest = openedChest;
+                stashWorld = mc.world;
+                stashSlot = slot;
+                retrieveAttempts = 0;
+                retrieveWarned = false;
+                int targetId = playerSlotId(handler, target);
+                click(handler, targetId, 0);
+                click(handler, slot, 0);
+                if (slot == pearlId) {
+                    // The click swapped them: the single pearl is on the cursor now
+                    click(handler, targetId, 0);
+                    handOut(target);
+                    return;
+                }
             }
-            displaced = inventory.getStack(target).copy();
-            displacedTo = free;
-            click(handler, playerSlotId(handler, target), 0);
-            click(handler, playerSlotId(handler, free), 0);
         }
 
-        int pearlCount = handler.getSlot(pearlId).getStack().getCount();
         int targetId = playerSlotId(handler, target);
         // Pick up the stack, drop exactly one into the hotbar slot, put the rest back
         click(handler, pearlId, 0);
         click(handler, targetId, 1);
         if (pearlCount > 1) click(handler, pearlId, 0);
+        handOut(target);
+    }
 
-        mc.player.closeHandledScreen();
+    private void handOut(int target) {
+        closeContainer();
+        if (stashChest != null) info("Inventory full: your %s waits in the chest and comes back once the pearl is thrown.", stashName());
         pearlSlot = target;
         InvUtils.swap(target, false);
         setPhase(Phase.AWAIT_THROW);
+    }
+
+    /** A double chest's other half opens the same contents: it is skipped too. */
+    private void skipOtherHalf() {
+        if (openedChest == null) return;
+        for (Direction dir : Direction.Type.HORIZONTAL) {
+            BlockPos other = openedChest.offset(dir);
+            if (mc.world.getBlockEntity(other) instanceof ChestBlockEntity) triedChests.add(other);
+        }
     }
 
     private void awaitThrow() {
@@ -403,15 +543,90 @@ public class PearlLoad extends Module {
         if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) return;
         if (!mc.player.playerScreenHandler.getCursorStack().isEmpty()) return;
 
+        if (stashChest != null) {
+            setPhase(Phase.RETRIEVE_OPEN);
+            return;
+        }
         PlayerInventory inventory = mc.player.getInventory();
         if (displacedTo != -1 && inventory.getStack(pearlSlot).isEmpty()
             && ItemStack.areItemsAndComponentsEqual(inventory.getStack(displacedTo), displaced)) {
             InvUtils.move().from(displacedTo).toHotbar(pearlSlot);
         }
-        if (inventory.selectedSlot == pearlSlot && prevSelected != -1) InvUtils.swap(prevSelected, false);
-        displacedTo = -1;
-        displaced = ItemStack.EMPTY;
+        finishRestore();
+    }
+
+    private void finishRestore() {
+        if (mc.player.getInventory().selectedSlot == pearlSlot && prevSelected != -1) InvUtils.swap(prevSelected, false);
         setPhase(Phase.IDLE);
+    }
+
+    /** Goes back into the chest that holds the item the pearl pushed out of a full inventory. */
+    private void retrieveOpen() {
+        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) return;
+        if (!mc.player.playerScreenHandler.getCursorStack().isEmpty()) return;
+        if (mc.world != stashWorld) {
+            warning("Left the world with your %s still in the chest at %s.", stashName(), shortPos(stashChest));
+            finishRestore();
+            return;
+        }
+        if (!mc.player.canInteractWithBlockAt(stashChest, 0)) {
+            if (!retrieveWarned) warning("Come back to the chest at %s to get your %s back.", shortPos(stashChest), stashName());
+            retrieveWarned = true;
+            return;
+        }
+        BlockEntity entity = mc.world.getBlockEntity(stashChest);
+        if (!(entity instanceof ChestBlockEntity) && !(entity instanceof BarrelBlockEntity)) {
+            warning("The chest at %s that held your %s is gone.", shortPos(stashChest), stashName());
+            finishRestore();
+            return;
+        }
+        if (++retrieveAttempts > RETRIEVE_ATTEMPTS) {
+            warning("Couldn't open the chest at %s: your %s is still in it.", shortPos(stashChest), stashName());
+            finishRestore();
+            return;
+        }
+        interactChest(stashChest);
+        setPhase(Phase.RETRIEVE_SCREEN);
+    }
+
+    private void retrieveFromChest() {
+        ScreenHandler handler = mc.player.currentScreenHandler;
+        if (!(handler instanceof GenericContainerScreenHandler container)) {
+            if (phaseTicks > OPEN_TIMEOUT_TICKS) setPhase(Phase.RETRIEVE_OPEN);
+            return;
+        }
+        if (++screenTicks < READ_DELAY_TICKS) return;
+        if (!handler.getCursorStack().isEmpty()) return;
+
+        int chestSize = container.getRows() * 9;
+        int from = -1;
+        if (stashSlot >= 0 && stashSlot < chestSize && isStashed(handler.getSlot(stashSlot).getStack())) from = stashSlot;
+        for (int i = 0; i < chestSize && from == -1; i++) {
+            if (isStashed(handler.getSlot(i).getStack())) from = i;
+        }
+        if (from == -1) {
+            warning("Your %s is no longer in the chest at %s.", stashName(), shortPos(stashChest));
+        } else if (mc.player.getInventory().getStack(pearlSlot).isEmpty()) {
+            click(handler, from, 0);
+            click(handler, playerSlotId(handler, pearlSlot), 0);
+        } else {
+            // Something took the pearl's slot meanwhile: anywhere in the inventory
+            mc.interactionManager.clickSlot(handler.syncId, from, 0, SlotActionType.QUICK_MOVE, mc.player);
+        }
+        closeContainer();
+        finishRestore();
+    }
+
+    private boolean isStashed(ItemStack stack) {
+        return !stack.isEmpty() && ItemStack.areItemsAndComponentsEqual(stack, displaced);
+    }
+
+    private String stashName() {
+        return displaced.isEmpty() ? "item" : displaced.getName().getString();
+    }
+
+    private static String shortPos(BlockPos pos) {
+        return pos == null ? "?" : pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
     }
 
     /** The handler's slot id of the player's inventory index (0-8 hotbar, 9-35 main). */
