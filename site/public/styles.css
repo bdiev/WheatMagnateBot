@@ -14429,6 +14429,28 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   body.area-explorer-fullscreen .area-explorer-mobile-nav { visibility: hidden; }
 }
 
+/* On a phone the sections go by like reels: each fills the screen under the section bar, and a
+   swipe stops at the next one. A section longer than the screen scrolls through first; the page's
+   top (the header) is a stop too. Not while the map is full screen */
+@media (max-width: 980px) and (pointer: coarse) {
+  html:has(#tab-area-explorer.active):not(:has(body.area-explorer-fullscreen)) { scroll-snap-type: y mandatory; }
+  html:has(#tab-area-explorer.active) .topbar { scroll-snap-align: start; }
+  .area-explorer-layout {
+    --area-reel-top: calc(max(8px, env(safe-area-inset-top)) + 68px);
+    --area-reel-height: calc(100svh - var(--area-reel-top) - 8px);
+  }
+  .area-explorer-layout > .panel,
+  .area-explorer-side > .panel {
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    min-height: var(--area-reel-height);
+  }
+  /* The map takes what the section has left: the canvas fills its frame, so resizing it can't grow it */
+  .area-explorer-map-panel { display: flex; flex-direction: column; }
+  .area-explorer-map-panel > .area-explorer-map-wrap { flex: 1 1 auto; min-height: 300px; }
+  .area-explorer-map-panel .area-explorer-map { position: absolute; inset: 0; height: 100%; }
+}
+
 @media (max-width: 640px) {
   body:has(#tab-area-explorer.active) { min-width: 0; }
   .area-explorer-layout { gap: 10px; }
