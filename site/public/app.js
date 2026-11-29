@@ -299,7 +299,27 @@ function scheduleDashboardBrandVisibility() {
   dashboardBrandScrollFrame = requestAnimationFrame(updateDashboardBrandVisibility);
 }
 
+/**
+ * How far down the stuck header covers the page once it is compact (below the status bar), as
+ * --topbar-cover: bars that stick under it and the stops sections scroll to keep clear of it.
+ */
+function updateTopbarCover() {
+  const topbar = $('.topbar');
+  if (!topbar) return;
+  const shift = parseFloat(getComputedStyle(topbar).getPropertyValue('--dashboard-brand-collapse-shift')) || 0;
+  document.documentElement.style.setProperty('--topbar-cover', `${Math.max(0, Math.round(topbar.offsetHeight - shift))}px`);
+}
+
+function initializeTopbarCover() {
+  const topbar = $('.topbar');
+  if (!topbar) return;
+  updateTopbarCover();
+  if ('ResizeObserver' in window) new ResizeObserver(updateTopbarCover).observe(topbar);
+  else window.addEventListener('resize', updateTopbarCover, { passive: true });
+}
+
 function initializeDashboardBrandVisibility() {
+  initializeTopbarCover();
   const brand = $('.dashboard-brand');
   if (!brand) return;
   const scrollY = Math.max(0, window.scrollY);

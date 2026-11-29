@@ -14407,13 +14407,19 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   }
   .area-explorer-side { display: contents; }
   .area-explorer-map-button { width: 44px; height: 44px; }
+  /* The section bar sticks right under the site's header (it stays stuck on phones), and a section
+     jumped or swiped to starts under both */
+  .area-explorer-layout {
+    --area-nav-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-cover, 0px) + 6px);
+    --area-reel-top: calc(var(--area-nav-top) + 60px);
+  }
   .area-explorer-layout > .panel,
   .area-explorer-side > .panel,
-  .area-explorer-map-wrap { scroll-margin-top: calc(max(8px, env(safe-area-inset-top)) + 68px); }
+  .area-explorer-map-wrap { scroll-margin-top: var(--area-reel-top); }
   .area-explorer-mobile-nav {
     grid-area: nav;
     position: sticky;
-    top: max(8px, env(safe-area-inset-top));
+    top: var(--area-nav-top);
     z-index: 10;
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -14436,7 +14442,6 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   html:has(#tab-area-explorer.active):not(:has(body.area-explorer-fullscreen)) { scroll-snap-type: y mandatory; }
   html:has(#tab-area-explorer.active) .topbar { scroll-snap-align: start; }
   .area-explorer-layout {
-    --area-reel-top: calc(max(8px, env(safe-area-inset-top)) + 68px);
     --area-reel-height: calc(100svh - var(--area-reel-top) - 8px);
   }
   .area-explorer-layout > .panel,
