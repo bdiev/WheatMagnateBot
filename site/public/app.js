@@ -8630,6 +8630,101 @@ const AREA_EXPLORER_MARKER_MOBS = Object.freeze({
   'Named Cat': { mob: 'cat', fallback: '/items/Cod.png' }, 'Named Dog': { mob: 'wolf', fallback: '/items/Bone.png' }
 });
 
+// A player's banner drawn as it looks: its base colour and each layer, in the order put on. The
+// details name them in English, "Green Banner: black straight cross, red triangle top"; the flag is
+// the game's 20x40 face, every pattern a shape on it.
+const BANNER_DYE_COLORS = Object.freeze({
+  white: '#F9FFFE', orange: '#F9801D', magenta: '#C74EBD', light_blue: '#3AB3DA', yellow: '#FED83D', lime: '#80C71F',
+  pink: '#F38BAA', gray: '#474F52', light_gray: '#9D9D97', cyan: '#169C9C', purple: '#8932B8', blue: '#3C44AA',
+  brown: '#835432', green: '#5E7C16', red: '#B02E26', black: '#1D1D21'
+});
+const BANNER_PATTERN_SHAPES = Object.freeze({
+  base: '<rect width="20" height="40"/>',
+  square_bottom_left: '<rect y="26" width="10" height="14"/>',
+  square_bottom_right: '<rect x="10" y="26" width="10" height="14"/>',
+  square_top_left: '<rect width="10" height="14"/>',
+  square_top_right: '<rect x="10" width="10" height="14"/>',
+  stripe_bottom: '<rect y="27" width="20" height="13"/>',
+  stripe_top: '<rect width="20" height="13"/>',
+  stripe_left: '<rect width="6" height="40"/>',
+  stripe_right: '<rect x="14" width="6" height="40"/>',
+  stripe_center: '<rect x="7" width="6" height="40"/>',
+  stripe_middle: '<rect y="14" width="20" height="12"/>',
+  stripe_downright: '<path d="M0 0h4l16 36v4h-4L0 4z"/>',
+  stripe_downleft: '<path d="M20 0h-4L0 36v4h4L20 4z"/>',
+  small_stripes: '<path d="M1 0h3v40H1zM6 0h3v40H6zM11 0h3v40h-3zM16 0h3v40h-3z"/>',
+  cross: '<path d="M0 0h4l16 36v4h-4L0 4zM20 0h-4L0 36v4h4L20 4z"/>',
+  straight_cross: '<path d="M8 0h4v40H8zM0 18h20v4H0z"/>',
+  triangle_bottom: '<path d="M0 40h20L10 29z"/>',
+  triangle_top: '<path d="M0 0h20L10 11z"/>',
+  triangles_bottom: '<path d="M0 40V36l2.5-3 2.5 3 2.5-3 2.5 3 2.5-3 2.5 3 2.5-3 2.5 3v4z"/>',
+  triangles_top: '<path d="M0 0v4l2.5 3 2.5-3 2.5 3 2.5-3 2.5 3 2.5-3 2.5 3 2.5-3V0z"/>',
+  diagonal_left: '<path d="M0 0h20L0 40z"/>',
+  diagonal_right: '<path d="M0 0h20v40z"/>',
+  diagonal_up_left: '<path d="M0 0v40h20z"/>',
+  diagonal_up_right: '<path d="M20 0v40H0z"/>',
+  circle: '<circle cx="10" cy="20" r="4.5"/>',
+  rhombus: '<path d="M10 10l7 10-7 10-7-10z"/>',
+  half_vertical: '<rect width="10" height="40"/>',
+  half_vertical_right: '<rect x="10" width="10" height="40"/>',
+  half_horizontal: '<rect width="20" height="20"/>',
+  half_horizontal_bottom: '<rect y="20" width="20" height="20"/>',
+  border: '<path fill-rule="evenodd" d="M0 0h20v40H0zM1.5 1.5v37h17v-37z"/>',
+  curly_border: '<path fill-rule="evenodd" d="M0 0h20v40H0zM2 2l1 1.5L2 5l1 1.5L2 8l1 1.5L2 11l1 1.5L2 14l1 1.5L2 17l1 1.5L2 20l1 1.5L2 23l1 1.5L2 26l1 1.5L2 29l1 1.5L2 32l1 1.5L2 35l1 1.5L2 38h16l-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5L18 2z"/>',
+  gradient: '<rect width="20" height="40" fill="url(#gd)"/>',
+  gradient_up: '<rect width="20" height="40" fill="url(#gu)"/>',
+  bricks: '<path fill="none" stroke-width="1" d="M0 4.5h20M0 9.5h20M0 14.5h20M0 19.5h20M0 24.5h20M0 29.5h20M0 34.5h20M0 39.5h20M5 0v4.5M15 0v4.5M10 4.5v5M0 4.5v5M5 9.5v5M15 9.5v5M10 14.5v5M0 14.5v5M5 19.5v5M15 19.5v5M10 24.5v5M0 24.5v5M5 29.5v5M15 29.5v5M10 34.5v5M0 34.5v5"/>',
+  globe: '<path fill-rule="evenodd" d="M10 13a7 7 0 1 0 0 14 7 7 0 1 0 0-14zm-.75 1.6a5.5 5.5 0 0 0-4.65 4.65h4.65zm1.5 0v4.65h4.65a5.5 5.5 0 0 0-4.65-4.65zm-6.15 6.15a5.5 5.5 0 0 0 4.65 4.65v-4.65zm6.15 0v4.65a5.5 5.5 0 0 0 4.65-4.65z"/>',
+  creeper: '<path d="M4 11h4v4H4zM12 11h4v4h-4zM8 15h4v3H8zM6 17h8v6h-2v2h-1.5v-2h-1v2H8v-2H6z"/>',
+  skull: '<path fill-rule="evenodd" d="M6 9h8v6h-1v2H7v-2H6zM7.5 11v2h2v-2zM10.5 11v2h2v-2z"/><path fill="none" stroke-width="2" d="M4 19l12 8M16 19L4 27"/>',
+  flower: '<path fill-rule="evenodd" d="M10 15.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9zm0 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 1 1 0-3z"/><circle cx="10" cy="13" r="2"/><circle cx="10" cy="27" r="2"/><circle cx="3" cy="20" r="2"/><circle cx="17" cy="20" r="2"/><circle cx="5" cy="15" r="1.8"/><circle cx="15" cy="15" r="1.8"/><circle cx="5" cy="25" r="1.8"/><circle cx="15" cy="25" r="1.8"/>',
+  mojang: '<path d="M3 26V15c0-2 1.5-3 3-3 2 0 3 1.5 4 3 1-1.5 2-3 4-3 1.5 0 3 1 3 3v6h-3v-5.5c0-.5-.5-1-1-1s-1 .5-1.5 1.5L10 20l-1.5-4.5C8 14.5 7.5 14 7 14s-1 .5-1 1v11z"/>',
+  piglin: '<path fill-rule="evenodd" d="M5 17h10v7H5zM7 19v3h2v-3zM11 19v3h2v-3z"/><path d="M3 22h2v4H3zM15 22h2v4h-2z"/>',
+  flow: '<path fill="none" stroke-width="1.6" d="M10 20m0-1.2a1.2 1.2 0 1 1-1.2 1.2c0-2.5 2-4 4-4a4.5 4.5 0 0 1 4.5 4.5c0 3.5-3 6-6.5 6a7 7 0 0 1-7-7c0-4.5 3.5-8 8-8"/>',
+  guster: '<path fill="none" stroke-width="1.6" d="M4 15h9a2.5 2.5 0 1 0-2.5-2.5M3 20h13a2.5 2.5 0 1 1-2.5 2.5M5 25h7a2 2 0 1 1-2 2"/>'
+});
+
+/** "Green Banner: black straight cross, red triangle top" -> { base: 'green', layers: [['black', 'straight_cross'], ...] } */
+function parseBannerDesign(details) {
+  const text = String(details || '');
+  const colon = text.indexOf(':');
+  if (colon < 0) return null;
+  const id = words => words.trim().toLowerCase().replace(/\s+/g, '_');
+  const base = id(text.slice(0, colon).replace(/\bbanner\b/i, ''));
+  if (!BANNER_DYE_COLORS[base]) return null;
+  const dyes = Object.keys(BANNER_DYE_COLORS).sort((a, b) => b.length - a.length);
+  const layers = [];
+  for (const part of text.slice(colon + 1).split(',')) {
+    const layer = id(part);
+    if (!layer || layer === 'plain') continue;
+    const dye = dyes.find(color => layer.startsWith(`${color}_`));
+    if (dye && BANNER_PATTERN_SHAPES[layer.slice(dye.length + 1)]) layers.push([dye, layer.slice(dye.length + 1)]);
+  }
+  return { base, layers };
+}
+
+/** The banner as a picture: the flag on its crossbar, centred in a square for an icon; null if the details aren't a design. */
+function bannerDesignIconUrl(details) {
+  const design = parseBannerDesign(details);
+  if (!design) return null;
+  const gradients = new Set(design.layers.map(([dye, pattern]) => pattern.startsWith('gradient') ? dye : null).filter(Boolean));
+  const defs = [...gradients].map(dye => {
+    const color = BANNER_DYE_COLORS[dye];
+    return `<linearGradient id="gd-${dye}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient>`
+      + `<linearGradient id="gu-${dye}" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient>`;
+  }).join('');
+  const layers = design.layers.map(([dye, pattern]) => {
+    const color = BANNER_DYE_COLORS[dye];
+    const shape = BANNER_PATTERN_SHAPES[pattern].replace(/url\(#(g[du])\)/g, `url(#$1-${dye})`);
+    return `<g fill="${color}" stroke="${color}" stroke-width="0">${shape}</g>`;
+  }).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><defs>${defs}<clipPath id="f"><rect width="20" height="40"/></clipPath></defs>`
+    + '<rect x="10" y="0" width="24" height="2" fill="#6B4F2E"/>'
+    + `<g transform="translate(12 2)"><g clip-path="url(#f)"><rect width="20" height="40" fill="${BANNER_DYE_COLORS[design.base]}"/>${layers}</g>`
+    + '<rect width="20" height="40" fill="none" stroke="#000" stroke-opacity=".35" stroke-width=".6"/></g></svg>';
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 // Items the game names unlike their id: a filled map is just "Map", a writable book "Book and Quill"
 
 /** The site's own picture of an item, else the cached one from the icon service. */
@@ -8647,8 +8742,12 @@ function areaExplorerFindIcon(find) {
     key = itemIdForName(find.name).replace('_wall_', '_');
   }
   else if (find.kind === 'MARKER' && find.color !== undefined) key = `${AREA_EXPLORER_BANNER_DYES[find.color] || 'white'}_banner`;
-  // A player's banner shows its colour: its details start "Light Blue Banner: ..."
-  else if (find.kind === 'MARKER' && find.name === 'Banner') key = itemIdForName(String(find.details || 'White Banner').split(':')[0]);
+  // A player's banner shows its design, from its details "Light Blue Banner: ..."; its colour's item without one
+  else if (find.kind === 'MARKER' && find.name === 'Banner') {
+    const drawn = bannerDesignIconUrl(find.details);
+    if (drawn) return { src: drawn, fallback: areaExplorerIconUrl(itemIdForName(String(find.details).split(':')[0])) || fallback };
+    key = itemIdForName(String(find.details || 'White Banner').split(':')[0]);
+  }
   else if (find.kind === 'MARKER') key = AREA_EXPLORER_MARKER_ICONS[find.name] || normalizeItemIconKey(find.name);
   return { src: areaExplorerIconUrl(key) || fallback, fallback };
 }

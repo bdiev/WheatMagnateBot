@@ -501,6 +501,23 @@ function testLootIcons() {
     '/items/Golden_Apple.png', 'decorated names must use local item icons when available');
 }
 
+function testBannerDesigns() {
+  const start = source.indexOf('const BANNER_DYE_COLORS');
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(start, source.indexOf('/** "Green Banner', start)).replace(/^const /gm, 'var '), context);
+  for (const name of ['parseBannerDesign', 'bannerDesignIconUrl']) vm.runInContext(functionSource(name), context);
+  const design = context.parseBannerDesign('Green Banner: black straight cross, red triangle top, light gray triangle bottom, orange flower');
+  assert.equal(design.base, 'green');
+  assert.deepEqual([...design.layers.map(layer => layer.join(':'))], ['black:straight_cross', 'red:triangle_top', 'light_gray:triangle_bottom', 'orange:flower'],
+    'every layer keeps its colour, multi-word ones too, in the order put on');
+  assert.equal(context.parseBannerDesign('Light Blue Banner: plain').layers.length, 0, 'a plain banner has no layers');
+  assert.equal(context.parseBannerDesign('Banner'), null, 'no design without details');
+  const url = context.bannerDesignIconUrl('Red Banner: white gradient, black creeper');
+  assert.match(url, /^data:image\/svg\+xml,/);
+  const svg = decodeURIComponent(url.slice(url.indexOf(',') + 1));
+  assert.ok(svg.includes('#B02E26') && svg.includes('url(#gd-white)') && svg.includes('id="gd-white"'), 'the base colour and a gradient of its own dye are drawn');
+}
+
 function testMarkerTypes() {
   const { ae, context } = fixture();
   ae.visibleKinds = ['BASE', 'SIGN'];
@@ -895,6 +912,7 @@ function testRunTimeline() {
   testEmbeddedTouch();
   testEyeClickAndHold();
   testMarkerTypes();
+  testBannerDesigns();
   testLootIcons();
   testLocatePlayer();
   testCountsKeepUp();
