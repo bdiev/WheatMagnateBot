@@ -54,6 +54,9 @@ function testNormalization() {
   assert.equal(normalizeFind({ ...igloo, label: ' <---- \r\n\n---->' }, NOW), null, 'on its back either');
   assert.ok(normalizeFind({ ...igloo, details: '<----\n---->', label: 'Steve' }, NOW), 'a player wrote on the other side');
   assert.ok(normalizeFind({ ...igloo, details: '<----\nhome\n---->' }, NOW), 'a player changed it');
+  const banner = { kind: 'MARKER', x: 1, y: 70, z: 1, foundAt: NOW, name: 'Banner' };
+  assert.equal(normalizeFind({ ...banner, details: 'White Banner: plain' }, NOW), null, "a plain banner isn't kept");
+  assert.ok(normalizeFind({ ...banner, details: 'White Banner: orange flower' }, NOW), 'one with a pattern is');
 
   const item = normalizeFind({ kind: 'ITEM', x: 1, y: 2, z: 3, foundAt: '2026-10-05T10:00:00Z', name: 'Elytra', count: 0 }, NOW);
   assert.equal(item.count, 1, 'an item counts at least one');
@@ -1124,6 +1127,25 @@ async function testIglooSignMigration() {
   }
 }
 
+/** Migration 098 drops the plain banners already stored and keeps the ones with a pattern. */
+async function testPlainBannerMigration() {
+  const db = new PGlite();
+  try {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/067_area_explorer.sql'), 'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/070_area_explorer_markers.sql'), 'utf8'));
+    const finds = [['plain', 'Banner', 'White Banner: plain'], ['patterned', 'Banner', 'Green Banner: orange flower'], ['other', 'Spawner', 'plain']];
+    for (const [key, name, details] of finds) {
+      await db.query(`INSERT INTO area_explorer_finds (server, dimension, kind, x, y, z, found_at, name, label, details, dedupe_key)
+        VALUES ('s', 'overworld', 'MARKER', 0, 0, 0, NOW(), $1, '', $2, $3)`, [name, details, key]);
+    }
+    await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/098_area_explorer_drop_plain_banners.sql'), 'utf8'));
+    const { rows } = await db.query('SELECT dedupe_key FROM area_explorer_finds ORDER BY id');
+    assert.deepEqual(rows.map(row => row.dedupe_key), ['patterned', 'other']);
+  } finally {
+    await db.close();
+  }
+}
+
 /** A run's timeline: its last start, then its events and finds since - one mod's only. */
 async function testRunTimeline() {
   const db = new PGlite();
@@ -1181,6 +1203,7 @@ async function testRunTimeline() {
   await testRunLog();
   await testRunTimeline();
   await testIglooSignMigration();
+  await testPlainBannerMigration();
   await testCoverage();
   await testCleanNames();
   await testCommands();

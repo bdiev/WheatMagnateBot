@@ -66,6 +66,8 @@ public final class ExplorerRegressionTest {
         require(Banners.describe("light_blue", List.of("creeper:black", "border:white")).equals("Light Blue Banner: black creeper, white border"),
             "A banner reads as its colour and layers");
         require(Banners.describe("red", List.of()).equals("Red Banner: plain"), "A plain banner says so");
+        require(Banners.plain(Banners.describe("white", List.of())), "A plain banner is no find");
+        require(!Banners.plain(Banners.describe("white", List.of("flower:orange"))), "A banner with a pattern is a find");
     }
 
     /** A kept map picture reads back as written; blank maps aren't kept; only "<id>.map" files count. */

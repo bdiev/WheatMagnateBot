@@ -33,6 +33,11 @@ public final class Banners {
         return GENERATED.contains(key(base, layers));
     }
 
+    /** Whether the description is of a banner with no pattern on it: no find, there's nothing to see on it. */
+    public static boolean plain(String description) {
+        return description != null && description.endsWith(": plain");
+    }
+
     /** "Red Banner: black creeper, white border", "Lime Banner: plain" - in English whatever the game's language, for the site's search. */
     public static String describe(String base, List<String> layers) {
         List<String> parts = new ArrayList<>();

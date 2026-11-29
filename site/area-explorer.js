@@ -175,7 +175,12 @@ function normalizeFind(raw, now = Date.now()) {
     label: normalizeText(raw.label, 512, { keepNewlines: kind === 'SIGN' }),
     details: normalizeText(raw.details, 2000, { keepNewlines: kind === 'SIGN' })
   };
-  return isIglooSign(find) ? null : find;
+  return isIglooSign(find) || isPlainBanner(find) ? null : find;
+}
+
+/** A banner with no pattern on it ("White Banner: plain"): nothing to see, so it isn't kept. Migration 098 dropped the ones stored before. */
+function isPlainBanner(find) {
+  return find.kind === 'MARKER' && find.name === 'Banner' && /:\s*plain\s*$/i.test(find.details);
 }
 
 /** A sign side's text without its blank lines and the spaces around each line. */

@@ -505,17 +505,20 @@ function testBannerDesigns() {
   const start = source.indexOf('const BANNER_DYE_COLORS');
   const context = vm.createContext({});
   vm.runInContext(source.slice(start, source.indexOf('/** "Green Banner', start)).replace(/^const /gm, 'var '), context);
-  for (const name of ['parseBannerDesign', 'bannerDesignIconUrl']) vm.runInContext(functionSource(name), context);
+  // The digits and caches come in with parseBannerDesign: they follow it
+  for (const name of ['parseBannerDesign', 'decodeBannerMask', 'bannerDesignIconUrl']) vm.runInContext(functionSource(name), context);
+  const patterns = Object.keys(context.BANNER_PATTERN_MASKS);
+  assert.equal(patterns.length, 43, "the shading and every one of the game's 42 patterns besides the base");
+  for (const name of patterns) assert.equal(context.decodeBannerMask(name)?.length, 800, `${name} covers the 20x40 face`);
+  assert.ok(context.decodeBannerMask('border').slice(0, 20).every(value => value === 63), "a border's top row is all pattern");
+  assert.ok(context.decodeBannerMask('border')[21 * 20 + 10] === 0, 'and its middle none');
   const design = context.parseBannerDesign('Green Banner: black straight cross, red triangle top, light gray triangle bottom, orange flower');
   assert.equal(design.base, 'green');
   assert.deepEqual([...design.layers.map(layer => layer.join(':'))], ['black:straight_cross', 'red:triangle_top', 'light_gray:triangle_bottom', 'orange:flower'],
     'every layer keeps its colour, multi-word ones too, in the order put on');
   assert.equal(context.parseBannerDesign('Light Blue Banner: plain').layers.length, 0, 'a plain banner has no layers');
   assert.equal(context.parseBannerDesign('Banner'), null, 'no design without details');
-  const url = context.bannerDesignIconUrl('Red Banner: white gradient, black creeper');
-  assert.match(url, /^data:image\/svg\+xml,/);
-  const svg = decodeURIComponent(url.slice(url.indexOf(',') + 1));
-  assert.ok(svg.includes('#B02E26') && svg.includes('url(#gd-white)') && svg.includes('id="gd-white"'), 'the base colour and a gradient of its own dye are drawn');
+  assert.equal(context.bannerDesignIconUrl('Red Banner: black creeper'), null, 'no picture without a page to draw it on: the item icon stands in');
 }
 
 function testMarkerTypes() {

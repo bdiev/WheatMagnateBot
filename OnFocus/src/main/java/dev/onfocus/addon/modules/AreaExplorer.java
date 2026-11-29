@@ -3770,10 +3770,10 @@ public class AreaExplorer extends Module {
                         BlockState state = section.getBlockState(x, y, z);
                         String name = wanted.get(state.getBlock());
                         boolean banner = Marker.BANNER.title.equals(name);
-                        // A banner a structure put up is no find, and gives no base away
+                        // A banner a structure put up is no find, and gives no base away; a plain one is no find either
                         String design = (banner || bases) && state.getBlock() instanceof AbstractBannerBlock
                             ? playerBannerDesign(chunk, new BlockPos(baseX + x, baseY + y, baseZ + z)) : null;
-                        if (banner && design == null) name = null;
+                        if (banner && (design == null || Banners.plain(design))) name = null;
                         if (name != null && !found.containsKey(name)) {
                             found.put(name, new BlockPos(baseX + x, baseY + y, baseZ + z));
                             if (banner) bannerDesign = design;
