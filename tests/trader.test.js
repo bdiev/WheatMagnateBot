@@ -9,6 +9,7 @@ const { Vec3 } = require('vec3');
 const registry = require('prismarine-registry')('1.21.4');
 const Item = require('prismarine-item')(registry);
 const { createTrader: create, parseOffers, usesFromStock, tradeKey } = require('../features/trader');
+const { MinecraftBotRuntime } = require('../site/accounts/minecraft-bot-runtime');
 
 const fast = { settleMs: 0, idleIntervalMs: 40, retryDelayMs: 10, supplyRetryDelayMs: 10, merchantTimeoutMs: 60, containerTimeoutMs: 60, villagerWatchGapMs: 2, watchBackoffMs: 5, stockPollMs: 5, workPollMs: 2 };
 const createTrader = options => create({ ...fast, ...options });
@@ -2119,6 +2120,42 @@ async function main() {
     };
     return bot;
   }
+
+  await test('low food disconnects an account in the middle of a Trader climb', async () => {
+    const bot = twoFloorBot({ source: [stack('paper', 20)] });
+    const trader = createTrader({ climbTickMs: 1 });
+    const runtime = new MinecraftBotRuntime({
+      account: { id: 'trader-food-test', username: 'Trader' },
+      botFactory: () => bot,
+      moduleFactory: () => ({ trader })
+    });
+    let quitReason;
+    bot.quit = reason => { quitReason = reason; };
+    try {
+      await runtime.start();
+      bot.food = 13;
+      bot.emit('health');
+      trader.configure({ mode: 'floors', floors: [64, UPPER] });
+      await trader.scan();
+      trader.configure({ sources: [SOURCE], output: UPPER_OUTPUT });
+      trader.start();
+      await until(() => !bot.physicsEnabled && bot.entity.position.y < UPPER, 'climbing toward the source');
+
+      bot.food = 12;
+      bot.emit('health');
+
+      const movesAtExit = bot.moves.length;
+      assert.match(quitReason, /12\/20 and no safe food/);
+      assert.equal(runtime.getStatus().connected, false);
+      assert.equal(trader.getStatus().running, false);
+      runtime.scheduleReconnect();
+      assert.equal(runtime.reconnectTimer, null);
+      await until(() => bot.physicsEnabled, 'physics restored');
+      assert.equal(bot.moves.length, movesAtExit, 'Trader sends no more climb steps');
+    } finally {
+      await runtime.destroy();
+    }
+  });
 
   await test('after a restart a saved chest floor refused by the server falls back to the other floor', async () => {
     const stateFile = path.join(os.tmpdir(), `trader-source-floor-retry-${process.pid}.json`);

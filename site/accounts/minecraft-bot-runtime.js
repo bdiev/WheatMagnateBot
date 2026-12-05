@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { BotContext } = require('./bot-context');
 const { createModulesForBot } = require('./module-registry');
+const { findSafeFood, foodDisconnectReason, watchFoodDepletion } = require('../../minecraft/food-safety');
 const {
   getServerRestartDateParts,
   isRestartPreparationWindow,
@@ -17,13 +18,6 @@ const {
 
 const TASKS = new Set(['obsidian','observe','follow','kill_aura','stone_miner','trader','pearl_loader','chat','idle','paused']);
 const STABLE_CONNECTION_RESET_MS = 60_000;
-// Keep this list deliberately conservative. Raw meat, spider eyes and poisonous
-// potatoes are technically consumable, but are a poor choice for an unattended bot.
-const SAFE_FOOD_PRIORITY = [
-  'golden_carrot','cooked_beef','cooked_porkchop','cooked_mutton','cooked_chicken',
-  'cooked_rabbit','bread','baked_potato','pumpkin_pie','rabbit_stew','mushroom_stew',
-  'apple','carrot','melon_slice','cookie','dried_kelp'
-];
 
 function compactInventoryItem(item) {
   if (!item) return null;
@@ -61,7 +55,7 @@ class MinecraftBotRuntime extends BotContext {
     this.destroyed = false;
     this.startPromise = null;
     this.intentionalStop = false;
-    this.eating = false;
+    this.eatingBot = null;
     this.lastThreat = null;
     this.securityDisconnectPending = false;
     this.lastMonitorStatusAt = 0;
@@ -138,6 +132,15 @@ class MinecraftBotRuntime extends BotContext {
     this.intervals.add(timer);
   }
 
+  protectFromHunger(bot) {
+    if (this.bot !== bot || this.intentionalStop || this.safetyLockout) return false;
+    const reason = foodDisconnectReason(bot);
+    if (!reason) return false;
+    this.lastError = reason;
+    this.stop(reason, { finalTask: 'idle' }).catch(error => this.emit('monitor-error', error));
+    return true;
+  }
+
   protectFarmForScheduledRestart(bot = this.bot, date = this.now()) {
     const farmStatus = this.obsidianFarm?.getStatus?.();
     const dateParts = getServerRestartDateParts(date);
@@ -204,6 +207,7 @@ class MinecraftBotRuntime extends BotContext {
       try { bot.quit?.(`Non-whitelisted player nearby: ${threat.username}`); } catch { bot.end?.('Safety disconnect'); }
       return;
     }
+    if (this.protectFromHunger(bot)) return;
     const ping = botPingMs(bot);
     const farmBeforePingCheck = this.obsidianFarm?.getStatus?.() || {};
     if (!farmBeforePingCheck.desiredEnabled) {
@@ -235,6 +239,7 @@ class MinecraftBotRuntime extends BotContext {
     const restartNow = this.now();
     const restartDateParts = getServerRestartDateParts(restartNow);
     await this.protectFarmForScheduledRestart(bot, restartNow);
+    if (bot !== this.bot) return;
     const farmStatus = this.obsidianFarm?.getStatus?.();
     if (
       farmStatus?.desiredEnabled &&
@@ -245,19 +250,17 @@ class MinecraftBotRuntime extends BotContext {
     ) {
       this.retryDesiredObsidian(bot);
     }
-    if (!Number.isFinite(bot.food) || bot.food >= 18 || this.eating) return;
-    const items = bot.inventory?.items?.() || [];
-    const food = SAFE_FOOD_PRIORITY
-      .map(name => items.find(item => item?.name === name))
-      .find(Boolean);
+    if (!Number.isFinite(bot.food) || bot.food >= 18 || this.eatingBot === bot) return;
+    const food = findSafeFood(bot);
     if (!food || typeof bot.equip !== 'function' || typeof bot.consume !== 'function') return;
-    this.eating = true;
+    this.eatingBot = bot;
     try {
       await bot.equip(food,'hand');
       // The connection or hunger level may have changed while equip was pending.
       if (this.bot !== bot || !bot.entity || bot.food >= 20) return;
       await bot.consume();
     } catch (error) {
+      if (this.bot !== bot) return;
       // Consumption failures are normally transient (movement, lag, inventory
       // update). Surface them without taking the whole AFK monitor down.
       this.lastError = `Auto-eat failed: ${error?.message || String(error)}`;
@@ -267,7 +270,9 @@ class MinecraftBotRuntime extends BotContext {
         this.emit('status',this.getStatus());
       }
     }
-    finally { this.eating = false; }
+    finally {
+      if (this.eatingBot === bot) this.eatingBot = null;
+    }
   }
 
   retryDesiredObsidian(bot = this.bot) {
@@ -339,6 +344,7 @@ class MinecraftBotRuntime extends BotContext {
       });
     }).then(bot => {
       this.attachBot(bot);
+      watchFoodDepletion(bot, current => this.protectFromHunger(current));
       this.startedAt = new Date();
       this.status = 'connecting';
       bot.once?.('spawn', async () => {
@@ -449,7 +455,6 @@ class MinecraftBotRuntime extends BotContext {
     const bot = this.bot;
     this.detachBot(bot);
     this.spawnedAt = null;
-    if (this.authCacheStore) await this.authCacheStore.persist(this.account.id,this.authCachePath).catch(error => this.emit('auth-cache-error',error));
     this.bot = null;
     this.nearbySnapshot = [];
     this.status = finalStatus;
@@ -460,6 +465,7 @@ class MinecraftBotRuntime extends BotContext {
     }
     this.setLifecycle('offline');
     this.emit('status', this.getStatus());
+    if (this.authCacheStore) await this.authCacheStore.persist(this.account.id,this.authCachePath).catch(error => this.emit('auth-cache-error',error));
     return this.getStatus();
   }
 

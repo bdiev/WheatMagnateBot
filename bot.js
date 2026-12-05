@@ -29,6 +29,7 @@ const { NEW_PLAYER_WINDOW_DAYS } = require('./site/player-new-status');
 const { createPlayerSkinHistoryService } = require('./site/player-skin-history');
 const { preparePlayerHeadEmojiImage } = require('./discord/player-head-image');
 const { createMinecraftBot } = require('./minecraft');
+const { findSafeFood, foodDisconnectReason, watchFoodDepletion } = require('./minecraft/food-safety');
 const { dashedMinecraftUuid,resolveMinecraftProfile } = require('./minecraft/profile-identity');
 const {
   MAX_FARM_PING_MS,
@@ -10888,6 +10889,7 @@ function createBot() {
   }
 
   bot.on('entityUpdate', checkBotFireState);
+  watchFoodDepletion(createdBot, protectPrimaryFromHunger);
 
   bot.on('login', async () => {
     reachedLogin = true;
@@ -10923,6 +10925,7 @@ function createBot() {
       if(pool) await pool.query(`UPDATE bot_accounts SET username=$2,updated_at=NOW() WHERE id=$1::uuid`,[DEFAULT_ACCOUNT_ID,bot.username]).catch(()=>{});
       await recordSystemLog({level:'audit',category:'accounts',message:`Minecraft username updated from ${previousUsername} to ${bot.username}.`,details:{accountId:DEFAULT_ACCOUNT_ID,previousUsername,username:bot.username}}).catch(()=>{});
     }
+    if (bot !== createdBot) return;
     clearTimeout(connectionWatchdog);
     console.log('[Bot] Spawned.');
     setTimeout(() => {
@@ -10959,6 +10962,7 @@ function createBot() {
       category: 'minecraft',
       message: 'Minecraft bot spawned.'
     });
+    if (bot !== createdBot) return;
     reconnectTimestamp = 0; // Reset reconnect countdown when bot spawns
     clearIntervals();
     startFoodMonitor();
@@ -11484,16 +11488,32 @@ function clearIntervals() {
 }
 
 // -------------- FOOD MONITOR --------------
+function protectPrimaryFromHunger(currentBot) {
+  if (bot !== currentBot) return false;
+  const reason = foodDisconnectReason(currentBot);
+  if (!reason) return false;
+  shouldReconnect = false;
+  clearReconnectTimer();
+  clearResumeTimer();
+  setDisconnectReason(reason);
+  pauseMinecraftConnection(reason);
+  reportNotification('low_food', {
+    key: 'inventory', title: 'Emergency food exit', message: reason,
+    metadata: { food: currentBot.food, inventoryFood: Boolean(findSafeFood(currentBot)) }
+  });
+  return true;
+}
+
 function startFoodMonitor() {
   let lastFoodNotificationAt = 0;
   let lastFoodSignature = null;
   foodMonitorInterval = setInterval(async () => {
-    if (!bot || bot.food === undefined) return;
+    const currentBot = bot;
+    if (!currentBot || !Number.isFinite(currentBot.food) || protectPrimaryFromHunger(currentBot)) return;
     if (!runtimeSettings.autoEat) return;
 
-    const hasFood = bot.inventory.items().some(item =>
-      ['bread', 'apple', 'beef', 'golden_carrot'].some(n => item.name.includes(n))
-    );
+    const foodItem = findSafeFood(currentBot);
+    const hasFood = Boolean(foodItem);
     const foodSignature = `${bot.food}:${hasFood}`;
     const shouldEvaluateNotification = foodSignature !== lastFoodSignature || Date.now() - lastFoodNotificationAt >= 30_000;
     if (shouldEvaluateNotification) {
@@ -11514,25 +11534,26 @@ function startFoodMonitor() {
       metadata: { food: bot.food, inventoryFood: true }
     });
 
-    if (bot.food < 18 && !bot._isEating) {
-      bot._isEating = true;
-      await eatFood();
-      bot._isEating = false;
+    if (currentBot.food < 18 && !currentBot._isEating) {
+      currentBot._isEating = true;
+      try {
+        await eatFood(currentBot, foodItem);
+      } finally {
+        currentBot._isEating = false;
+      }
     }
   }, 1000);
 }
 
-async function eatFood() {
-  const foodItem = bot.inventory.items().find(item =>
-    ['bread', 'apple', 'beef', 'golden_carrot'].some(n => item.name.includes(n))
-  );
-  if (!foodItem) return;
+async function eatFood(currentBot, foodItem) {
   try {
-    console.log(`[Bot] Eating ${foodItem.name} (food: ${bot.food})`);
-    await bot.equip(foodItem, 'hand');
-    await bot.consume();
+    console.log(`[Bot] Eating ${foodItem.name} (food: ${currentBot.food})`);
+    await currentBot.equip(foodItem, 'hand');
+    if (bot !== currentBot || currentBot.food >= 20) return;
+    await currentBot.consume();
     console.log('[Bot] Ate.');
   } catch (err) {
+    if (bot !== currentBot) return;
     console.error('[Bot] Eat error:', err.message);
     sendDiscordNotification(`Eating ${foodItem.name} failed: \`${err.message}\``, 16711680);
   }
