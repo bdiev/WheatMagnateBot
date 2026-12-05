@@ -218,12 +218,35 @@ async function testService() {
     assert.equal(mapEvent.type, 'area_explorer_updated');
     assert.deepEqual(mapEvent.payload.mapTiles.tiles[0], [0, -3, 2], 'open dashboards hear which tiles changed');
 
-    // A region redrawn blank goes, and so do the tiles above it
+    // A fresh Xaero profile may send a blank region or draw only a few pixels of an existing one.
     res = recordingResponse();
     await service.handleModRequest(request('PUT', await regionPng({ fill: false }), auth), res, modUrl(-3, 2, DRAWN + 1000));
     assert.deepEqual(JSON.parse(res.body), { stored: false });
+    assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM area_explorer_region_dirty')).rows[0].count, 0);
+    assert.equal((await db.query(`SELECT COUNT(*)::int AS count FROM area_explorer_region_tiles WHERE dimension = 'overworld'`)).rows[0].count, MAX_LEVEL + 1);
+    assert.deepEqual((await service.regionIndex(scope)).regions, [[-3, 2, DRAWN]], 'a blank upload does not advance the drawing timestamp');
+
+    const partial = Buffer.alloc(REGION_PX * REGION_PX * 4);
+    const newColor = [180, 90, 30, 255];
+    const newAreaOffset = 400 * 4;
+    partial.set(newColor, 0);
+    partial.set(newColor, newAreaOffset);
+    const partialPng = await sharp(partial, { raw: { width: REGION_PX, height: REGION_PX, channels: 4 } }).png().toBuffer();
+    res = recordingResponse();
+    await service.handleModRequest(request('PUT', partialPng, auth), res, modUrl(-3, 2, DRAWN + 2000));
+    assert.deepEqual(JSON.parse(res.body), { stored: true });
+    const merged = (await db.query('SELECT data FROM area_explorer_region_tiles WHERE level = 0')).rows[0].data;
+    const pixels = await sharp(Buffer.from(merged)).ensureAlpha().raw().toBuffer();
+    assert.deepEqual([...pixels.subarray(0, 4)], newColor, 'newly drawn terrain updates overlapping pixels');
+    assert.deepEqual([...pixels.subarray(4, 8)], [40, 140, 60, 255], 'prior terrain survives even within the same chunk');
+    assert.deepEqual([...pixels.subarray(newAreaOffset, newAreaOffset + 4)], newColor, 'terrain from a newly explored chunk is added');
+    assert.equal((await service.exploredChunks(scope)).chunks[30000], 257);
     while (await service.processDirty({ settleMs: 0 }) || (await db.query('SELECT 1 FROM area_explorer_region_dirty')).rows.length) { /* keep going */ }
-    assert.equal((await db.query(`SELECT COUNT(*)::int AS count FROM area_explorer_region_tiles WHERE dimension = 'overworld'`)).rows[0].count, 0);
+    res = recordingResponse();
+    await service.handleRequest(request('GET'), res, tileUrl);
+    assert.notEqual(res.headers.ETag, etag, 'the zoomed-out tiles reflect the merged map');
+    assert.deepEqual(await service.putRegion(scope, -3, 2, DRAWN + 3000, partialPng), { stored: false, reason: 'unchanged' });
+    assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM area_explorer_region_dirty')).rows[0].count, 0);
 
     service.stop();
   } finally {
@@ -239,15 +262,11 @@ async function testNoStorageLimit() {
     await db.exec(migrationSql);
     // A legacy deployment setting must no longer restrict map growth.
     process.env.XAERO_MAP_MAX_BYTES = '1';
-    const pool = poolFor(db);
-    service = createXaeroRegionMapService({
-      pool: {
-        query(sql, params) {
-          assert.doesNotMatch(sql, /SUM\s*\(octet_length/i, 'uploads must not scan total map storage');
-          return pool.query(sql, params);
-        }
-      }
-    });
+    const query = (sql, params) => {
+      assert.doesNotMatch(sql, /SUM\s*\(octet_length/i, 'uploads must not scan total map storage');
+      return db.query(sql, params);
+    };
+    service = createXaeroRegionMapService({ pool: poolFor({ query }) });
     service.stop(); // Rebuild explicitly instead of using the background timer.
     const scope = { server: 'unlimited', dimension: 'overworld' };
     const png = await regionPng();

@@ -36,4 +36,4 @@ function encodeRegionTile(pixels, info) {
     .webp(LOSSLESS_OPTIONS).toBuffer();
 }
 
-module.exports = { compressStoredTile, encodeRegionTile, sameTilePixels, tileMatchesPixels };
+module.exports = { compressStoredTile, decodeTile, encodeRegionTile, sameTilePixels, tileMatchesPixels };

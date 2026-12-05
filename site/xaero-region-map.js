@@ -14,7 +14,7 @@
 
 const crypto = require('node:crypto');
 const sharp = require('sharp');
-const { encodeRegionTile, tileMatchesPixels } = require('./map-tile-compression');
+const { decodeTile, encodeRegionTile } = require('./map-tile-compression');
 
 const REGION_PX = 512;
 // The map covers at most 250,000 blocks from 0, 0 each way; the dashboard shows ±30k up to all of it
@@ -249,9 +249,9 @@ function createXaeroRegionMapService({
     pendingPublish.clear();
   }
 
-  async function markDirty(scope, level, x, z, dirtyAt = null) {
+  async function markDirty(scope, level, x, z, dirtyAt = null, db = pool) {
     if (level > MAX_LEVEL) return;
-    await pool.query(
+    await db.query(
       `INSERT INTO area_explorer_region_dirty (server, dimension, level, x, z, dirty_at)
        VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, NOW()))
        ON CONFLICT (server, dimension, level, x, z)
@@ -270,53 +270,70 @@ function createXaeroRegionMapService({
     return { regions: rows.rows.map(row => [row.x, row.z, Number(row.modified)]) };
   }
 
-  /** Stores one region from the mod, unless the site has it from the same or a later drawing. */
+  /** Applies a newer drawing, keeping previously mapped pixels wherever Xaero left a gap. */
   async function putRegion(scope, x, z, modifiedMs, png) {
-    const existing = (await pool.query(
-      `SELECT (EXTRACT(EPOCH FROM source_modified_at) * 1000)::bigint AS modified FROM area_explorer_region_tiles
-       WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
-      [scope.server, scope.dimension, x, z]
-    )).rows[0];
-    if (existing && Number(existing.modified) >= modifiedMs) return { stored: false, reason: 'up to date' };
-    const drawn = await regionPixelsFromPng(png);
-    // Saved again by Xaero with nothing new drawn: only its date moves on (the tile's data isn't
-    // rewritten), and nothing above it needs rebuilding. Pixels are compared before encoding, so
-    // an unchanged region costs one decode instead of an encode; any stored encoding is kept.
-    let unchanged = false;
-    if (drawn && existing) {
-      const saved = (await pool.query(
-        `SELECT data FROM area_explorer_region_tiles
-         WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
-        [scope.server, scope.dimension, x, z]
+    const coordinates = [scope.server, scope.dimension, x, z];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Serialize merges even when two clients upload a region that has no row yet.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['xaero-region', ...coordinates])]);
+      const existing = (await client.query(
+        `SELECT data, (EXTRACT(EPOCH FROM source_modified_at) * 1000)::bigint AS modified
+         FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
+        coordinates
       )).rows[0];
-      unchanged = Boolean(saved && await tileMatchesPixels(Buffer.from(saved.data), drawn.pixels, drawn.info));
-    }
-    if (unchanged) {
-      await pool.query(
-        `UPDATE area_explorer_region_tiles SET source_modified_at = to_timestamp($5 / 1000.0)
-         WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
-        [scope.server, scope.dimension, x, z, modifiedMs]
-      );
-      return { stored: false, reason: 'unchanged' };
-    }
-    const tile = drawn && await encodeRegionTile(drawn.pixels, drawn.info);
-    exploredCache.delete(`${scope.server}\u0000${scope.dimension}`);
-    if (!tile) {
-      if (existing) await pool.query('DELETE FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4', [scope.server, scope.dimension, x, z]);
-    } else {
-      await pool.query(
+      if (existing && Number(existing.modified) >= modifiedMs) {
+        await client.query('COMMIT');
+        return { stored: false, reason: 'up to date' };
+      }
+      const drawn = await regionPixelsFromPng(png);
+      if (!drawn) {
+        await client.query('COMMIT');
+        return { stored: false };
+      }
+      const { pixels, info } = drawn;
+      let mask = drawn.mask;
+      if (existing) {
+        const { data: saved } = await decodeTile(Buffer.from(existing.data));
+        for (let offset = 0; offset < pixels.length; offset += info.channels) {
+          const alpha = offset + info.channels - 1;
+          if (pixels[alpha] === 0 && saved[alpha] !== 0) {
+            saved.copy(pixels, offset, offset, offset + info.channels);
+          }
+        }
+        if (saved.equals(pixels)) {
+          await client.query(
+            `UPDATE area_explorer_region_tiles SET source_modified_at = to_timestamp($5 / 1000.0)
+             WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
+            [...coordinates, modifiedMs]
+          );
+          await client.query('COMMIT');
+          return { stored: false, reason: 'unchanged' };
+        }
+        mask = chunkMaskFromPixels(pixels, info.channels);
+      }
+      const tile = await encodeRegionTile(pixels, info);
+      await client.query(
         `INSERT INTO area_explorer_region_tiles (server, dimension, level, x, z, data, chunk_mask, source_modified_at, updated_at)
          VALUES ($1, $2, 0, $3, $4, $5, $6, to_timestamp($7 / 1000.0), NOW())
          ON CONFLICT (server, dimension, level, x, z)
          DO UPDATE SET data = EXCLUDED.data, chunk_mask = EXCLUDED.chunk_mask, source_modified_at = EXCLUDED.source_modified_at, updated_at = NOW()`,
-        [scope.server, scope.dimension, x, z, tile, drawn.mask, modifiedMs]
+        [...coordinates, tile, mask, modifiedMs]
       );
+      const parent = parentOf(0, x, z);
+      await markDirty(scope, parent.level, parent.x, parent.z, null, client);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
     }
-    const parent = parentOf(0, x, z);
-    await markDirty(scope, parent.level, parent.x, parent.z);
+    exploredCache.delete(`${scope.server}\u0000${scope.dimension}`);
     queuePublish(scope, 0, x, z);
     scheduleWorker(DIRTY_SETTLE_MS);
-    return { stored: Boolean(tile) };
+    return { stored: true };
   }
 
   /** Rebuilds one dirty tile from the four under it, and marks the one above it. */
