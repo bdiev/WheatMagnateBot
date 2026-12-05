@@ -382,6 +382,15 @@ public final class ExplorerRegressionTest {
         com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         java.util.Set<String> received = java.util.concurrent.ConcurrentHashMap.newKeySet();
         AtomicInteger requests = new AtomicInteger();
+        server.createContext("/api/area-explorer/mod/base-number", exchange -> {
+            boolean correct = "GET".equals(exchange.getRequestMethod())
+                && "Bearer token".equals(exchange.getRequestHeaders().getFirst("Authorization"))
+                && "server=test.server:25565&dimension=overworld".equals(exchange.getRequestURI().getQuery());
+            byte[] answer = "{\"highestBaseNumber\":\"120\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(correct ? 200 : 400, answer.length);
+            exchange.getResponseBody().write(answer);
+            exchange.close();
+        });
         server.createContext("/api/area-explorer/ingest", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             // The site is down for a while in the middle
@@ -407,6 +416,8 @@ public final class ExplorerRegressionTest {
             for (int i = 0; i < total; i++) archive.add(new FindsArchive.Find(FindsArchive.Kind.SIGN, i, 64, -i, at, "Oak Sign", 0, "", "sign " + i));
             archive.write();
             SiteSync sync = new SiteSync();
+            require(sync.fetchHighestBaseNumber(site, "token", new SiteSync.Scope("test.server:25565", "overworld")).join() == 120,
+                "A fresh client reads the highest known base number with the token and current scope");
             SiteSync.Scope scope = new SiteSync.Scope("test.server", "overworld");
             require(sync.track(scope, archive, site) == total, "Every find of the file is waiting the first time");
             List<String> problems = new java.util.ArrayList<>();

@@ -637,6 +637,23 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     sendJson(res, 200, await modFavorites(server, String(url.searchParams.get('version') || '').slice(0, 64)));
   }
 
+  async function handleBaseNumber(req, res, url) {
+    if (req.method !== 'GET') return sendError(res, 405, 'Use GET.');
+    const token = await authenticate(req);
+    if (!token) return sendError(res, 401, 'A valid Area Explorer token is required.');
+    if (!enforceRateLimit(req, res, 'area_explorer_base_number', `token:${token.id}`, { limit: 60, windowMs: 60_000 })) return;
+    const server = normalizeScopeName(url.searchParams.get('server'), 128);
+    const dimension = normalizeScopeName(url.searchParams.get('dimension'), 64);
+    if (!server || !dimension) return sendError(res, 400, 'server and dimension are required.');
+    const { rows } = await pool.query(
+      `SELECT COALESCE(MAX(substring(name from '^Base #([0-9]{1,18})$')::bigint), 0)::text AS number
+       FROM area_explorer_finds
+       WHERE server IN ($1, $1 || ':25565') AND dimension = $2 AND kind = 'BASE'`,
+      [server.replace(/:25565$/, ''), dimension]
+    );
+    sendJson(res, 200, { highestBaseNumber: rows[0].number });
+  }
+
   /** Command rows with their mod's token name, for the page. */
   async function commandRows(ids) {
     if (!ids.length) return [];
@@ -1465,7 +1482,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     return null;
   }
 
-  return { authenticate, ingest, handleIngest, handleFavorites, modFavorites, handleApi, getSummary, getHighlights, setHighlights, getEvents, getCoverage, getRun, createCommand, createWaypoint, listCommands, getFinds, getMapPoints, getFind, setFavorite, getPlayerSigns, removeFind, listTokens, createToken, revokeToken };
+  return { authenticate, ingest, handleIngest, handleFavorites, handleBaseNumber, modFavorites, handleApi, getSummary, getHighlights, setHighlights, getEvents, getCoverage, getRun, createCommand, createWaypoint, listCommands, getFinds, getMapPoints, getFind, setFavorite, getPlayerSigns, removeFind, listTokens, createToken, revokeToken };
 }
 
 module.exports = {

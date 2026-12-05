@@ -7192,11 +7192,12 @@ async function requestHandler(req, res) {
     }
     return;
   }
-  // The mod asking for its favorites: the same API token, no browser either
-  if (url.pathname === '/api/area-explorer/mod/favorites') {
+  if (url.pathname === '/api/area-explorer/mod/favorites' || url.pathname === '/api/area-explorer/mod/base-number') {
     try {
       if (!pool) { sendError(res, 503, 'Area Explorer needs the database.'); return; }
-      await getAreaExplorerService().handleFavorites(req, res, url);
+      const service = getAreaExplorerService();
+      if (url.pathname.endsWith('/favorites')) await service.handleFavorites(req, res, url);
+      else await service.handleBaseNumber(req, res, url);
     } catch (err) {
       const safe = publicError(err);
       if (!res.headersSent) sendError(res, safe.statusCode, safe.message);

@@ -1049,6 +1049,21 @@ async function testModFavorites() {
     await service.setFavorite(admin, await idOf('Base'), false);
     await service.removeFind(admin, await idOf('Elytra'));
     assert.deepEqual((await check(starred.version)).markers, [], 'unstarred or taken off the site: out of the list');
+
+    await service.ingest(token, { ...scope, finds: [find('BASE', 'Base #99', 3000), find('BASE', 'Base #1', 4000), find('MARKER', 'Base #901', 5000)] }, NOW);
+    await service.ingest(token, { ...scope, server: 'oldfrog.org:25565', finds: [find('BASE', 'Base #120', 6000)] }, NOW);
+    await service.ingest(token, { ...scope, dimension: 'the_nether', finds: [find('BASE', 'Base #999', 7000)] }, NOW);
+    await service.ingest(token, { ...scope, server: 'other.org', finds: [find('BASE', 'Base #9000', 8000)] }, NOW);
+    await service.removeFind(admin, await idOf('Base #120'));
+    const askNumber = async (query, authorization = `Bearer ${created.token}`) => {
+      await service.handleBaseNumber({ method: 'GET', headers: { authorization } }, {}, new URL(`http://x/api/area-explorer/mod/base-number?${query}`));
+      return answer;
+    };
+    const baseQuery = 'server=OldFrog.org:25565&dimension=overworld';
+    assert.equal((await askNumber(baseQuery, 'Bearer aex_wrong')).statusCode, 401);
+    assert.equal((await askNumber('server=oldfrog.org')).statusCode, 400);
+    assert.deepEqual((await askNumber(baseQuery)).payload, { highestBaseNumber: '120' }, 'continue past prior base numbers, including a removed find');
+    assert.deepEqual((await askNumber('server=oldfrog.org&dimension=the_end')).payload, { highestBaseNumber: '0' });
   } finally {
     await db.close();
   }

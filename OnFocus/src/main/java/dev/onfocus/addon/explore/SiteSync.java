@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -74,6 +76,24 @@ public final class SiteSync {
     private final AtomicReference<LiveUpload> latestLive = new AtomicReference<>();
     private final AtomicBoolean favoritesInFlight = new AtomicBoolean();
     private volatile String lastFavoritesProblem;
+
+    public CompletableFuture<Long> fetchHighestBaseNumber(String site, String token, Scope scope) {
+        try {
+            String query = "?server=" + URLEncoder.encode(scope.server(), StandardCharsets.UTF_8)
+                + "&dimension=" + URLEncoder.encode(scope.dimension(), StandardCharsets.UTF_8);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(site.replaceAll("/+$", "") + "/api/area-explorer/mod/base-number" + query))
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer " + token)
+                .GET()
+                .build();
+            return http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).thenApply(response -> {
+                if (response.statusCode() != 200) throw new IllegalStateException("HTTP " + response.statusCode());
+                return Long.parseLong(JsonParser.parseString(response.body()).getAsJsonObject().get("highestBaseNumber").getAsString());
+            });
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
 
     /**
      * Asks the site for the finds administrators starred on a server

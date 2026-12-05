@@ -774,6 +774,16 @@ public class AreaExplorer extends Module {
     private final Setting<SettingColor> basesColor = sgMarkers.add(colorSetting("bases-color", BASES_GROUP,
         new SettingColor(255, 255, 85), () -> autoMarkers.get() && markBases.get()));
 
+    private final Setting<Integer> firstBaseNumber = sgMarkers.add(new IntSetting.Builder()
+        .name("first-base-number")
+        .description("Minimum number for a newly discovered base in this profile. With site-sync, numbering also continues after the site's highest number. Set a number above 1 to use local numbering if the site is unavailable.")
+        .defaultValue(1)
+        .range(1, Integer.MAX_VALUE)
+        .noSlider()
+        .visible(() -> autoMarkers.get() && markBases.get())
+        .build()
+    );
+
     private final Setting<Integer> baseScore = sgMarkers.add(new IntSetting.Builder()
         .name("base-score")
         .description("Score a place needs to be marked as a base. An ender chest is 10, a beacon 15, a shulker box 8, a double chest 3, a framed map 4. Lower finds more, villages and dungeons included.")
@@ -1181,6 +1191,9 @@ public class AreaExplorer extends Module {
     private static final int BASE_CONFIRM_TICKS = 10 * 20;
     /** Chunks around which a base scored, and the tick they first did. */
     private final Long2IntOpenHashMap baseCandidates = new Long2IntOpenHashMap();
+    private record BaseNumberLookup(String site, SiteSync.Scope scope, CompletableFuture<Long> result) {}
+    private BaseNumberLookup baseNumberLookup;
+    private long retryBaseNumberAt;
     private int baseTicks;
 
     /**
@@ -2125,6 +2138,8 @@ public class AreaExplorer extends Module {
         withheld = null;
         baseChunks.clear();
         baseCandidates.clear();
+        baseNumberLookup = null;
+        retryBaseNumberAt = 0;
         scoredEntities.clear();
         markedItems.clear();
         markedPets.clear();
@@ -3864,33 +3879,63 @@ public class AreaExplorer extends Module {
     private void confirmBaseCandidates() {
         baseTicks++;
         if (baseCandidates.isEmpty() || baseTicks % 20 != 0) return;
+        long siteNumber = highestSiteBaseNumber();
+        if (siteNumber < 0) return;
         for (long key : new LongArrayList(baseCandidates.keySet())) {
             if (baseTicks - baseCandidates.get(key) < BASE_CONFIRM_TICKS) continue;
             baseCandidates.remove(key);
             BaseClues.Score score = scoreAround(new ChunkPos(key));
-            if (score.total() >= baseScore.get()) markBase(score);
+            if (score.total() >= baseScore.get()) markBase(score, siteNumber);
             else log("Base candidate near %d, %d dropped on the recheck, score %.0f now: %s", score.centre().getX(), score.centre().getZ(), score.total(), score.summary());
         }
     }
 
+    /** A negative result leaves the candidates queued until the site's numbering is known. */
+    private long highestSiteBaseNumber() {
+        String site = siteTarget();
+        if (site == null || mc.getCurrentServerEntry() == null) return 0;
+        SiteSync.Scope scope = archiveSpot().scope();
+        if (baseNumberLookup == null || !site.equals(baseNumberLookup.site()) || !scope.equals(baseNumberLookup.scope())) {
+            baseNumberLookup = new BaseNumberLookup(site, scope, SITE.fetchHighestBaseNumber(site, siteToken.get().trim(), scope));
+            retryBaseNumberAt = 0;
+        }
+        CompletableFuture<Long> result = baseNumberLookup.result();
+        if (!result.isDone()) return -1;
+        try {
+            return result.join();
+        } catch (CompletionException e) {
+            long now = System.currentTimeMillis();
+            if (retryBaseNumberAt == 0) {
+                FILE_LOG.warn("Couldn't read the site's highest base number for %s: %s".formatted(scope, e.getCause().getMessage()));
+                warning("Couldn't read the site's highest base number. Update the site or set first-base-number above 1 to continue locally.");
+                retryBaseNumberAt = now + 30_000;
+            } else if (now >= retryBaseNumberAt) {
+                baseNumberLookup = null;
+            }
+            return firstBaseNumber.get() > 1 ? 0 : -1;
+        }
+    }
+
     /** Marks the base unless it has its marker already. */
-    private void markBase(BaseClues.Score score) {
+    private void markBase(BaseClues.Score score, long siteNumber) {
         int r = baseRadius.get();
         BlockPos centre = score.centre();
         long spacing = Math.max(markerSpacing.get(), r);
         List<XaeroWaypoints.Spot> existing = existingMarkers();
-        int number = 0;
+        long highestNumber = Math.max(siteNumber, firstBaseNumber.get() - 1L);
         for (XaeroWaypoints.Spot spot : existing) {
             if (!spot.name().startsWith(BASE_PREFIX)) continue;
             try {
-                number = Math.max(number, Integer.parseInt(spot.name().substring(BASE_PREFIX.length()).trim()));
+                long number = Long.parseLong(spot.name().substring(BASE_PREFIX.length()).trim());
+                if (number < Long.MAX_VALUE) highestNumber = Math.max(highestNumber, number);
             } catch (NumberFormatException ignored) {
             }
             if (near(spot, centre, spacing)) return; // this base already has its marker
         }
 
-        String name = BASE_PREFIX + (number + 1);
-        if (!addMarker(BASES_GROUP, name, "B" + (number + 1), "star", basesColor.get(), centre)) return;
+        long nextNumber = highestNumber + 1;
+        String name = BASE_PREFIX + nextNumber;
+        if (!addMarker(BASES_GROUP, name, "B" + nextNumber, "star", basesColor.get(), centre)) return;
         int points = (int) Math.round(score.total());
         report("Marked (highlight)%s(default) at (highlight)%d, %d, %d(default), score (highlight)%d(default): %s.",
             name, centre.getX(), centre.getY(), centre.getZ(), points, score.summary());
