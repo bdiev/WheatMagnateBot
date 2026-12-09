@@ -8,7 +8,7 @@
 
 const HANDOFF_TIMEOUT_MS = 3 * 60_000;
 const HANDOFF_SWEEP_MS = 30_000;
-const ACTIONS = new Set(['begin', 'heartbeat', 'end']);
+const ACTIONS = new Set(['begin', 'heartbeat', 'status', 'end']);
 
 function cleanUsername(value) {
   const username = String(value || '').trim();
@@ -50,7 +50,11 @@ function createBotHandoffService({
     if (handoff.inserted) {
       if (account.enabled) {
         await setAccountEnabled(account.id, false);
-        await queueAccountCommand(account.id, 'account_stop');
+        const queued = await queueAccountCommand(account.id, 'account_stop');
+        const commandId = queued?.command?.id;
+        if (commandId != null) {
+          await pool.query('UPDATE bot_account_handoffs SET stop_command_id = $2 WHERE account_id = $1::uuid', [account.id, commandId]);
+        }
       }
       await recordSystemLog({
         level: 'audit', category: 'accounts', actor: tokenName || 'OnFocus',
@@ -58,7 +62,23 @@ function createBotHandoffService({
         details: { accountId: account.id, server, wasEnabled: Boolean(account.enabled) }
       });
     }
-    return { account: label(account), wasOnline: handoff.was_enabled, started: handoff.inserted };
+    return { account: label(account), wasOnline: handoff.was_enabled, started: handoff.inserted, ready: await ready(account.id) };
+  }
+
+  /**
+   * Whether the bot is out of the game, so the player can log in without it coming back: it was
+   * offline anyway, or the command that took it offline has been carried out (or failed for good).
+   */
+  async function ready(accountId) {
+    const { rows } = await pool.query(
+      `SELECT h.was_enabled, h.stop_command_id, c.status FROM bot_account_handoffs h
+       LEFT JOIN bot_commands c ON c.id = h.stop_command_id
+       WHERE h.account_id = $1::uuid`,
+      [accountId]
+    );
+    const row = rows[0];
+    if (!row || !row.was_enabled || row.stop_command_id == null || row.status == null) return true;
+    return row.status === 'done' || row.status === 'failed';
   }
 
   /** The person left (or went silent): the bot comes back if it was enabled before. */
@@ -100,12 +120,12 @@ function createBotHandoffService({
     return released;
   }
 
-  /** {@code POST /api/mod/bot-handoff}: {action: begin | heartbeat | end, username, uuid?, server?}, with a mod token. */
+  /** {@code POST /api/mod/bot-handoff}: {action: begin | heartbeat | status | end, username, uuid?, server?}, with a mod token. */
   async function handleRequest(req, res) {
     if (req.method !== 'POST') return sendError(res, 405, 'Use POST.');
     const token = await authenticate(req);
     if (!token) return sendError(res, 401, 'A valid mod token is required.');
-    if (!enforceRateLimit(req, res, 'bot_handoff', `token:${token.id}`, { limit: 60, windowMs: 60_000 })) return;
+    if (!enforceRateLimit(req, res, 'bot_handoff', `token:${token.id}`, { limit: 240, windowMs: 60_000 })) return;
     const body = await readJsonBody(req, 4 * 1024);
     const action = String(body.action || '');
     const username = cleanUsername(body.username);
@@ -113,6 +133,8 @@ function createBotHandoffService({
     const account = await findAccount(username);
     if (!account) return sendJson(res, 200, { account: null });
     if (action === 'end') return sendJson(res, 200, await release(account.id, 'the player left'));
+    // Asked again and again while the mod holds the connection: only reads
+    if (action === 'status') return sendJson(res, 200, { account: label(account), ready: await ready(account.id) });
     const server = String(body.server || '').trim().slice(0, 128) || null;
     sendJson(res, 200, await begin(account, { uuid: cleanUuid(body.uuid), server, tokenId: token.id, tokenName: token.name }));
   }

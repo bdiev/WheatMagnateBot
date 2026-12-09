@@ -21,7 +21,9 @@ async function run() {
       role TEXT, is_default BOOLEAN NOT NULL DEFAULT FALSE, sort_order INTEGER NOT NULL DEFAULT 0,
       deleted_at TIMESTAMPTZ
     )`);
+    await db.exec(`CREATE TABLE bot_commands (id BIGSERIAL PRIMARY KEY, account_id UUID, command_type TEXT, status TEXT NOT NULL DEFAULT 'pending')`);
     await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/099_bot_account_handoffs.sql'), 'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/100_bot_account_handoff_stop_command.sql'), 'utf8'));
     await db.query(`INSERT INTO bot_accounts (id, username, display_name, enabled, is_default) VALUES
       ($1, 'WheatMagnate', 'Wheat', TRUE, TRUE), ($2, 'SpareBot', 'Spare', FALSE, FALSE)`, [ONLINE_BOT, OFFLINE_BOT]);
 
@@ -37,7 +39,11 @@ async function run() {
       sendError: (res, statusCode, message) => Object.assign(res, { statusCode, body: { error: message } }),
       enforceRateLimit: () => true,
       setAccountEnabled: setEnabled,
-      queueAccountCommand: async (id, type) => commands.push([id, type]),
+      queueAccountCommand: async (id, type) => {
+        commands.push([id, type]);
+        const { rows } = await db.query('INSERT INTO bot_commands (account_id, command_type) VALUES ($1, $2) RETURNING id', [id, type]);
+        return { command: { id: String(rows[0].id) } };
+      },
       timeoutMs: 1_000
     });
     const call = async (payload, authorization = 'Bearer good') => {
@@ -54,7 +60,11 @@ async function run() {
 
     // An online bot steps out, and a second begin (a reconnect) doesn't stop it again
     let res = await call({ action: 'begin', username: 'wheatmagnate', server: 'example.org' });
-    assert.deepEqual(res.body, { account: 'Wheat', wasOnline: true, started: true });
+    assert.deepEqual(res.body, { account: 'Wheat', wasOnline: true, started: true, ready: false });
+    // Not ready until the bot has carried out the stop
+    assert.deepEqual((await call({ action: 'status', username: 'WheatMagnate' })).body, { account: 'Wheat', ready: false });
+    await db.exec("UPDATE bot_commands SET status = 'done' WHERE command_type = 'account_stop'");
+    assert.equal((await call({ action: 'status', username: 'WheatMagnate' })).body.ready, true);
     assert.equal(await enabled(ONLINE_BOT), false);
     res = await call({ action: 'heartbeat', username: 'WheatMagnate' });
     assert.equal(res.body.started, false);
@@ -71,6 +81,7 @@ async function run() {
     commands.length = 0;
     res = await call({ action: 'begin', username: 'SpareBot' });
     assert.equal(res.body.wasOnline, false);
+    assert.equal(res.body.ready, true);
     res = await call({ action: 'end', username: 'SpareBot' });
     assert.equal(res.body.restarted, false);
     assert.equal(await enabled(OFFLINE_BOT), false);
