@@ -80,6 +80,9 @@ public class BotHandoff extends Module {
 
     public BotHandoff() {
         super(OnFocusAddon.CATEGORY, "bot-handoff", "Playing as one of the site's bots: it leaves the server before you join and comes back when you leave, if it was online before.");
+        // Meteor only ticks modules in a world otherwise: the held connection waits in the menus,
+        // and leaving the server (back to the menus) is what tells the site the bot can come back
+        runInMainMenu = true;
     }
 
     /** Always on: a bot left to come back mid-game would kick you, so a toggle only ever turns it on. */
