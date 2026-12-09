@@ -15,6 +15,7 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.client.gui.screen.ingame.ShulkerBoxScreen;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.ContainerComponent;
 import net.minecraft.component.type.EquippableComponent;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.BlockItem;
@@ -53,7 +54,9 @@ import java.util.Set;
  * opens it by itself, so placing is all it takes.
  * <p>
  * Armor can't be clicked while a container is open, so it's taken off (or put on) with the shulker
- * closed, and the shulker is opened again for the rest.
+ * closed, and the shulker is opened again for the rest. When a shulker is clearly going to be packed
+ * (an empty one placed, or one known to be a gear shulker clicked) and the inventory has room, the
+ * armor comes off before it's opened, so it's all packed at one opening.
  * <p>
  * The gear shulker's screen isn't shown (hide-screen): the shulker is open all the same, only out of
  * sight, and is closed as soon as the work is done - a click is all it takes to dress or undress.
@@ -141,6 +144,12 @@ public class SetShulker extends Module {
     /** A gear shulker opened without its screen: its handler's sync id (-1 when none) and its name. */
     private int hiddenSyncId = -1;
     private String hiddenName;
+    /** Where gear shulkers have been opened: placed shulkers' names don't reach the client, so these are remembered. */
+    private final Set<BlockPos> gearAt = new HashSet<>();
+    /** Whether the gear shulker being placed is empty, so it's going to be packed. */
+    private boolean placingEmpty;
+    /** Set while the module itself clicks a shulker, so the click isn't taken for the player's. */
+    private boolean ownOpen;
     private int settle;
     /** Armor taken off for packing: inventory index it's in now -> armor index it came from. */
     private final Map<Integer, Integer> stripped = new LinkedHashMap<>();
@@ -182,6 +191,8 @@ public class SetShulker extends Module {
         handledSyncId = -1;
         hiddenSyncId = -1;
         hiddenName = null;
+        gearAt.clear();
+        placingEmpty = false;
         settle = 0;
         workingOn = null;
         endWork();
@@ -226,13 +237,21 @@ public class SetShulker extends Module {
         ItemStack held = mc.player.getStackInHand(event.hand);
         boolean placesInstead = mc.player.isSneaking() && !held.isEmpty();
 
+        if (ownOpen) return;
         if (mc.world.getBlockState(pos).getBlock() instanceof ShulkerBoxBlock && !placesInstead) {
             // Opening a shulker: remember where, in case packing has to close and reopen it
             shulkerPos = pos.toImmutable();
+            // A known gear shulker opened with armor on is most likely to be packed: the armor comes
+            // off first, so it all goes in at one opening
+            if (!busy() && gearAt.contains(shulkerPos) && canStripFirst()) {
+                event.cancel();
+                stripThenOpen(shulkerPos);
+            }
             return;
         }
         if (!autoOpen.get() || !isGearShulker(held)) return;
         placing = (mc.world.getBlockState(pos).isReplaceable() ? pos : pos.offset(event.result.getSide())).toImmutable();
+        placingEmpty = isEmptyShulker(held);
         placeWatch = PLACE_WATCH_TICKS;
     }
 
@@ -256,7 +275,9 @@ public class SetShulker extends Module {
             handledSyncId = -1;
             settle = 0;
             if (mc.player.currentScreenHandler.syncId != hiddenSyncId) hiddenSyncId = -1;
-            if (openWait > 0 && --openWait == 0) openFailed();
+            // A shulker opened while waiting for ours, but not a gear one
+            if (openWait > 0 && !stripped.isEmpty() && resume == Resume.NONE && mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler) openFailed();
+            else if (openWait > 0 && --openWait == 0) openFailed();
             return;
         }
 
@@ -280,19 +301,62 @@ public class SetShulker extends Module {
         placeWatch--;
         if (mc.currentScreen != null || !(mc.world.getBlockState(placing).getBlock() instanceof ShulkerBoxBlock)) return;
         placeWatch = 0;
-        open(placing);
+        // An empty one is going to be packed: take the armor off first, so it all goes in at one opening
+        if (placingEmpty && canStripFirst()) stripThenOpen(placing);
+        else open(placing);
+    }
+
+    /** True if armor is worn and there's a free inventory slot for every piece, plus room left to unpack into. */
+    private boolean canStripFirst() {
+        int worn = 0, free = 0;
+        for (int a = ARMOR_FEET; a <= ARMOR_HEAD; a++) if (!inv(a).isEmpty()) worn++;
+        for (int i = 0; i < 36; i++) if (inv(i).isEmpty()) free++;
+        return worn > 0 && free >= worn;
+    }
+
+    /** Takes the armor off with no container open, then opens the shulker to pack it all at once. */
+    private void stripThenOpen(BlockPos pos) {
+        shulkerPos = pos;
+        for (int a = ARMOR_HEAD; a >= ARMOR_FEET; a--) {
+            int armor = a;
+            if (!inv(armor).isEmpty()) queue(0, () -> takeOff(armor));
+        }
+        onDone = () -> {
+            if (!open(pos)) openFailed();
+        };
+    }
+
+    /** Puts back on the armor taken off in advance, when the shulker turned out not to be packed. */
+    private void putStrippedBack() {
+        Map<Integer, Integer> back = new LinkedHashMap<>(stripped);
+        stripped.clear();
+        queueEquip(back);
     }
 
     private boolean open(BlockPos pos) {
         if (!mc.player.canInteractWithBlockAt(pos, 0)) return false;
         shulkerPos = pos;
-        mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false));
+        ownOpen = true;
+        try {
+            mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false));
+        } finally {
+            ownOpen = false;
+        }
         openWait = OPEN_TIMEOUT_TICKS;
         return true;
     }
 
     private void openFailed() {
-        if (resume == Resume.NONE) return;
+        openWait = 0;
+        if (resume == Resume.NONE) {
+            if (stripped.isEmpty()) return;
+            // Not a gear shulker after all, or it didn't open: the armor goes back on
+            if (shulkerPos != null) gearAt.remove(shulkerPos);
+            if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) mc.player.closeHandledScreen();
+            warning("The gear shulker didn't open - putting the armor back on.");
+            putStrippedBack();
+            return;
+        }
         if (resume == Resume.PACK) {
             savePacked();
             warning("Couldn't open the shulker again - the armor taken off is left in your inventory.");
@@ -320,10 +384,25 @@ public class SetShulker extends Module {
         }
 
         workingOn = name;
+        if (shulkerPos != null) gearAt.add(shulkerPos);
         boolean empty = true;
         for (int s = 0; s < SHULKER_SLOTS && empty; s++) empty = !handler.getSlot(s).hasStack();
-        if (empty) pack(handler, name);
-        else unpack(handler, name);
+        if (empty) {
+            pack(handler, name);
+            return;
+        }
+        if (!stripped.isEmpty() && canReopen()) {
+            // The armor came off for packing, but there's something to unpack: it goes back on first
+            BlockPos pos = shulkerPos;
+            resume = Resume.UNPACK;
+            mc.player.closeHandledScreen();
+            putStrippedBack();
+            onDone = () -> {
+                if (!open(pos)) openFailed();
+            };
+            return;
+        }
+        unpack(handler, name);
     }
 
     /**
@@ -337,7 +416,7 @@ public class SetShulker extends Module {
             List<Integer> worn = new ArrayList<>();
             for (int a = ARMOR_HEAD; a >= ARMOR_FEET; a--) if (!inv(a).isEmpty()) worn.add(a);
             // The gear's going away: a totem put back in the offhand meanwhile would only get in the way
-            if (!worn.isEmpty() || !carried().isEmpty()) Modules.get().get(AutoTotem.class).followSetShulker(false);
+            if (!worn.isEmpty() || !stripped.isEmpty() || !carried().isEmpty()) Modules.get().get(AutoTotem.class).followSetShulker(false);
             if (!worn.isEmpty() && canReopen()) {
                 resume = Resume.PACK;
                 for (int[] m : carried()) queue(sync, () -> packOne(handler, m[0], m[1], worn.size()));
@@ -615,6 +694,11 @@ public class SetShulker extends Module {
         if (!(stack.getItem() instanceof BlockItem item) || !(item.getBlock() instanceof ShulkerBoxBlock)) return false;
         Text name = stack.get(DataComponentTypes.CUSTOM_NAME);
         return name != null && matches(name.getString());
+    }
+
+    private static boolean isEmptyShulker(ItemStack stack) {
+        ContainerComponent contents = stack.get(DataComponentTypes.CONTAINER);
+        return contents == null || contents.streamNonEmpty().findAny().isEmpty();
     }
 
     private boolean matches(String name) {
