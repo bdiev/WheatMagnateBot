@@ -2,6 +2,7 @@ package dev.onfocus.addon.modules;
 
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.entity.player.InteractBlockEvent;
+import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
@@ -24,6 +25,7 @@ import net.minecraft.nbt.NbtElement;
 import net.minecraft.nbt.NbtList;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
@@ -52,6 +54,9 @@ import java.util.Set;
  * <p>
  * Armor can't be clicked while a container is open, so it's taken off (or put on) with the shulker
  * closed, and the shulker is opened again for the rest.
+ * <p>
+ * The gear shulker's screen isn't shown (hide-screen): the shulker is open all the same, only out of
+ * sight, and is closed as soon as the work is done - a click is all it takes to dress or undress.
  * <p>
  * Always on: it does nothing until a shulker with the keyword is opened, and turning it off is ignored.
  * <p>
@@ -91,10 +96,18 @@ public class SetShulker extends Module {
         .build()
     );
 
+    private final Setting<Boolean> hideScreen = sgGeneral.add(new BoolSetting.Builder()
+        .name("hide-screen")
+        .description("Doesn't show the gear shulker's screen: click it and it packs or unpacks on its own, then closes.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> closeWhenDone = sgGeneral.add(new BoolSetting.Builder()
         .name("close-when-done")
-        .description("Closes the shulker once everything is packed or unpacked.")
+        .description("Closes the shulker once everything is packed or unpacked (always, when the screen is hidden).")
         .defaultValue(true)
+        .visible(() -> !hideScreen.get())
         .build()
     );
 
@@ -125,6 +138,9 @@ public class SetShulker extends Module {
     private int openWait;
     /** The shulker screen already dealt with, so it isn't packed or unpacked twice. */
     private int handledSyncId = -1;
+    /** A gear shulker opened without its screen: its handler's sync id (-1 when none) and its name. */
+    private int hiddenSyncId = -1;
+    private String hiddenName;
     private int settle;
     /** Armor taken off for packing: inventory index it's in now -> armor index it came from. */
     private final Map<Integer, Integer> stripped = new LinkedHashMap<>();
@@ -164,9 +180,43 @@ public class SetShulker extends Module {
         placeWatch = 0;
         openWait = 0;
         handledSyncId = -1;
+        hiddenSyncId = -1;
+        hiddenName = null;
         settle = 0;
         workingOn = null;
         endWork();
+    }
+
+    /**
+     * A gear shulker's screen is kept from showing: its handler is already the player's current one
+     * (the client sets it before the screen), so the items still sync and can be clicked as usual.
+     */
+    @EventHandler
+    private void onOpenScreen(OpenScreenEvent event) {
+        if (!hideScreen.get() || mc.player == null) return;
+        if (!(event.screen instanceof ShulkerBoxScreen screen) || !matches(screen.getTitle().getString())) return;
+        ScreenHandler handler = screen.getScreenHandler();
+        if (mc.player.currentScreenHandler != handler) return;
+        hiddenSyncId = handler.syncId;
+        hiddenName = screen.getTitle().getString();
+        event.cancel();
+    }
+
+    /** The name of the gear shulker open right now, shown or hidden; null if none is. */
+    private String openShulker() {
+        ScreenHandler handler = mc.player.currentScreenHandler;
+        if (handler instanceof ShulkerBoxScreenHandler && handler.syncId == hiddenSyncId) return hiddenName;
+        if (mc.currentScreen instanceof ShulkerBoxScreen s && s.getScreenHandler() == handler && matches(s.getTitle().getString())) return s.getTitle().getString();
+        return null;
+    }
+
+    private boolean hidden() {
+        return mc.player.currentScreenHandler.syncId == hiddenSyncId && hiddenSyncId != -1;
+    }
+
+    /** Closes the gear shulker if it's still open. */
+    private void closeShulker() {
+        if (mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler) mc.player.closeHandledScreen();
     }
 
     @EventHandler
@@ -201,21 +251,26 @@ public class SetShulker extends Module {
 
         tickPlacing();
 
-        ShulkerBoxScreen screen = mc.currentScreen instanceof ShulkerBoxScreen s && matches(s.getTitle().getString()) ? s : null;
-        if (screen == null) {
+        String name = openShulker();
+        if (name == null) {
             handledSyncId = -1;
             settle = 0;
+            if (mc.player.currentScreenHandler.syncId != hiddenSyncId) hiddenSyncId = -1;
             if (openWait > 0 && --openWait == 0) openFailed();
             return;
         }
 
-        ScreenHandler handler = screen.getScreenHandler();
-        if (handler.syncId == handledSyncId) return;
+        ScreenHandler handler = mc.player.currentScreenHandler;
+        if (handler.syncId == handledSyncId) {
+            // A hidden shulker is never left open once it's dealt with: nobody could see it to close it
+            if (hidden()) closeShulker();
+            return;
+        }
         if (++settle < SETTLE_TICKS) return;
         handledSyncId = handler.syncId;
         settle = 0;
         openWait = 0;
-        decide(handler, screen.getTitle().getString());
+        decide(handler, name);
     }
 
     // ---- Opening ----
@@ -332,7 +387,7 @@ public class SetShulker extends Module {
         if (left > 0) warning("%d items stayed with you: the shulker has 27 slots, and shulkers don't go in.", left);
         savePacked();
         endWork();
-        if (any && closeWhenDone.get()) mc.player.closeHandledScreen();
+        if (hidden() || (any && closeWhenDone.get())) closeShulker();
     }
 
     private void savePacked() {
@@ -466,7 +521,7 @@ public class SetShulker extends Module {
         if (leftBehind > 0) warning("%d items stayed in the shulker: no room for them.", leftBehind);
         if (unpacked > 0) Modules.get().get(AutoTotem.class).followSetShulker(true);
         endWork();
-        if (closeWhenDone.get() && mc.currentScreen instanceof ShulkerBoxScreen) mc.player.closeHandledScreen();
+        if (hidden() || closeWhenDone.get()) closeShulker();
     }
 
     /** Moves an item to its place in the inventory; a place of -1, or one that's taken, means any free slot. */
@@ -551,6 +606,7 @@ public class SetShulker extends Module {
         savePacked();
         warning(stripped.isEmpty() ? "Interrupted - the screen closed or an item is on the cursor." : "Interrupted - the armor taken off is left in your inventory.");
         endWork();
+        if (hidden()) closeShulker();
     }
 
     // ---- Helpers ----
