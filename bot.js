@@ -210,6 +210,9 @@ const BOT_CHAT_STATUS_EMOJIS_FILE = path.resolve('data', 'bot_chat_status_emojis
 const PLAYER_HEAD_EMOJIS_FILE = path.resolve('data', 'player_head_emojis.json');
 const PLAYER_HEAD_SKIN_HASHES_FILE = path.resolve('data', 'player_head_skin_hashes.json');
 const PLAYER_HEAD_EMOJI_REDRAWS_FILE = path.resolve('data', 'player_head_emoji_redraws.json');
+// Players in a row whose heads couldn't be fetched from any source before a synchronization
+// run gives up until the next one
+const PLAYER_HEAD_SYNC_MAX_CONSECUTIVE_FAILURES = 5;
 const PLAYER_HEAD_SKIN_SYNC_INTERVAL_MS = Math.max(
   5 * 60_000,
   Number(process.env.PLAYER_HEAD_SKIN_SYNC_INTERVAL_MS) || 30 * 60_000
@@ -721,28 +724,48 @@ async function backfillExistingPlayerProfiles() {
   }
 }
 
+// A source that can't be reached (network error, timeout) or refuses (HTTP errors such as
+// NameMC's 429) gives its result as an error, so the next source is tried instead of the
+// whole head failing.
+async function tryPlayerHeadSource(imageUrl, source) {
+  try {
+    return await fetchPlayerHeadImageBuffer(imageUrl, source);
+  } catch (error) {
+    const reason = error?.cause?.code || error?.cause?.message || error?.message || String(error);
+    return { error: new Error(`${source}: ${reason}`) };
+  }
+}
+
 async function fetchPlayerHeadImage(username) {
   const namemcUrl = `https://render.namemc.com/skin/2d/face.png?skin=${encodeURIComponent(username)}&scale=8`;
-  const namemcResult = await fetchPlayerHeadImageBuffer(namemcUrl, 'NameMC');
-  if (namemcResult.imageBuffer || namemcResult.status !== 404) return namemcResult;
+  const namemcResult = await tryPlayerHeadSource(namemcUrl, 'NameMC');
+  if (namemcResult.imageBuffer) return namemcResult;
 
-  const profile = await resolveMinecraftProfile(username);
-  if (!profile) return namemcResult;
-
-  const fallbackUrls = [
-    `https://minotar.net/helm/${profile.id}/64`,
-    `https://mc-heads.net/avatar/${profile.id}/64`
+  // NameMC failed for any reason: by name first, then by UUID if Mojang can resolve it
+  const sources = [
+    [`https://minotar.net/helm/${encodeURIComponent(username)}/64`, 'minotar.net'],
+    [`https://mc-heads.net/avatar/${encodeURIComponent(username)}/64`, 'mc-heads.net']
   ];
-  let lastError = namemcResult.error;
-
-  for (const fallbackUrl of fallbackUrls) {
-    const source = new URL(fallbackUrl).hostname;
-    const result = await fetchPlayerHeadImageBuffer(fallbackUrl, source);
+  const errors = [namemcResult.error];
+  for (const [url, source] of sources) {
+    const result = await tryPlayerHeadSource(url, source);
     if (result.imageBuffer) return result;
-    lastError = result.error;
+    errors.push(result.error);
   }
 
-  return { error: lastError };
+  const profile = await resolveMinecraftProfile(username).catch(() => null);
+  if (profile?.id) {
+    for (const [url, source] of [
+      [`https://minotar.net/helm/${profile.id}/64`, 'minotar.net'],
+      [`https://mc-heads.net/avatar/${profile.id}/64`, 'mc-heads.net']
+    ]) {
+      const result = await tryPlayerHeadSource(url, source);
+      if (result.imageBuffer) return result;
+      errors.push(result.error);
+    }
+  }
+
+  return { error: new Error(errors.filter(Boolean).map(error => error.message).join('; ') || 'No player head image was returned') };
 }
 
 function hashPlayerHeadImage(imageBuffer) {
@@ -899,13 +922,37 @@ async function reconcileWhitelistedPlayerHeadEmojis() {
     const emojiManager = await getPlayerHeadApplicationEmojiManager();
     if (!emojiManager) return;
     let applicationEmojis = await emojiManager.fetch();
-    for (const username of whitelistByKey.values()) {
+    // One summary line per run instead of a line per player: when the skin services are
+    // down every player fails the same way
+    const failures = new Map();
+    let consecutiveFailures = 0;
+    let skipped = 0;
+    const players = [...whitelistByKey.values()];
+    for (let index = 0; index < players.length; index += 1) {
+      const username = players[index];
       try {
-        await synchronizePlayerHeadEmoji(username, { applicationEmojis });
-        applicationEmojis = await emojiManager.fetch();
+        const result = await synchronizePlayerHeadEmoji(username, { applicationEmojis });
+        consecutiveFailures = 0;
+        if (result?.changed) applicationEmojis = await emojiManager.fetch();
       } catch (err) {
-        console.warn(`[PlayerHeads] Could not synchronize ${username}:`, err.message);
+        consecutiveFailures += 1;
+        const reason = String(err?.message || err).slice(0, 300);
+        if (!failures.has(reason)) failures.set(reason, []);
+        failures.get(reason).push(username);
+        // Every source unreachable for several players in a row: the rest would fail too
+        if (consecutiveFailures >= PLAYER_HEAD_SYNC_MAX_CONSECUTIVE_FAILURES) {
+          skipped = players.length - index - 1;
+          break;
+        }
       }
+    }
+    for (const [reason, usernames] of failures) {
+      const shown = usernames.slice(0, 5).join(', ');
+      const more = usernames.length > 5 ? ` and ${usernames.length - 5} more` : '';
+      console.warn(`[PlayerHeads] Could not synchronize ${usernames.length} player(s) (${shown}${more}): ${reason}`);
+    }
+    if (skipped) {
+      console.warn(`[PlayerHeads] Skin services look unreachable; skipped the remaining ${skipped} player(s) until the next synchronization.`);
     }
   })().finally(() => {
     playerHeadEmojiSyncPromise = null;
