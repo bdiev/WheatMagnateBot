@@ -5275,6 +5275,16 @@ public class AreaExplorer extends Module {
         retrySite();
     }
 
+    /** The site address set here, for other modules that talk to the site. */
+    public String siteUrlSetting() {
+        return siteUrl.get();
+    }
+
+    /** The site token set here, for other modules that talk to the site. */
+    public String siteTokenSetting() {
+        return siteToken.get();
+    }
+
     /** The site's address with site-sync on and set up, else null. */
     private String siteTarget() {
         if (!siteSync.get()) return null;

@@ -23,6 +23,7 @@ import dev.onfocus.addon.modules.MapArtCopier;
 import dev.onfocus.addon.modules.MapArtSorter;
 import dev.onfocus.addon.modules.MapPainter;
 import dev.onfocus.addon.modules.MapPreview;
+import dev.onfocus.addon.modules.BotHandoff;
 import dev.onfocus.addon.modules.PearlLoad;
 import dev.onfocus.addon.modules.RandomPath;
 import dev.onfocus.addon.modules.SetShulker;
@@ -73,6 +74,9 @@ public class OnFocusAddon extends MeteorAddon {
         SetShulker setShulker = new SetShulker();
         Modules.get().add(setShulker);
         setShulker.toggle();
+        BotHandoff botHandoff = new BotHandoff();
+        Modules.get().add(botHandoff);
+        botHandoff.toggle();
 
         Commands.add(new RegroupMarkersCommand());
         Commands.add(new LootMarkersCommand());

@@ -24,6 +24,7 @@ const { KILL_AURA_MOBS, normalizeKillAuraTargets } = require('./kill-aura-catalo
 const { isValidKillAuraRange, normalizeKillAuraRange } = require('./kill-aura-range');
 const { createResourceRequestService } = require('./resource-requests');
 const { createAreaExplorerService } = require('./area-explorer');
+const { HANDOFF_SWEEP_MS, createBotHandoffService } = require('./bot-handoff');
 const { createXaeroRegionMapService } = require('./xaero-region-map');
 const { normalizeGreenChatMessage } = require('./chat-message-normalization');
 const { NEW_PLAYER_WINDOW_DAYS, isNewPlayerRegistration } = require('./player-new-status');
@@ -99,6 +100,8 @@ let liveDashboardRequest = null;
 let accountRegistry = null;
 let resourceRequestService = null;
 let areaExplorerService = null;
+let botHandoffService = null;
+let botHandoffTimer = null;
 let xaeroRegionMapService = null;
 const loadMinecraftAvatar = createMinecraftAvatarLoader();
 const minecraftSkinCache = new Map();
@@ -4028,6 +4031,8 @@ async function handleAccountsApi(req, currentUser, url) {
     let persistedAccount = account;
     if (action === 'start' || action === 'stop') {
       persistedAccount = await registry.update(accountId, { enabled:action === 'start' });
+      // A Start or Stop by hand while someone plays as the bot is the final word: nothing is given back later
+      await getBotHandoffService().forget(accountId);
     }
     const queued = await queueBotCommand(currentUser, `account_${action}`, { accountId }, { source:'site',accountId,idempotencyKey:String(req.headers['idempotency-key'] || '').slice(0,128) || null });
     await recordSystemLog({level:'audit',category:'accounts',actor:currentUser.username,message:`Queued ${action} for Minecraft account ${account.displayName}.`,details:{accountId,commandId:queued.command.id,enabled:persistedAccount.enabled}});
@@ -6672,6 +6677,33 @@ function getAreaExplorerService() {
   return areaExplorerService;
 }
 
+function getBotHandoffService() {
+  if (!botHandoffService) {
+    botHandoffService = createBotHandoffService({
+      pool, readJsonBody, sendJson, sendError, enforceRateLimit, recordSystemLog,
+      authenticate: req => getAreaExplorerService().authenticate(req),
+      setAccountEnabled: async (accountId, enabled) => {
+        const registry = await getAccountRegistry();
+        if (!registry.get(accountId)) await registry.load();
+        await registry.update(accountId, { enabled });
+      },
+      queueAccountCommand: (accountId, commandType) =>
+        queueBotCommand({ username: 'OnFocus' }, commandType, { accountId }, { source: 'mod', accountId })
+    });
+  }
+  return botHandoffService;
+}
+
+// Bots whose players stopped checking in from the mod come back online
+function startBotHandoffExpiry() {
+  if (!pool || botHandoffTimer) return;
+  const run = () => getBotHandoffService().expireStale()
+    .catch(err => console.error('[BotHandoff] Expiry failed:', err.message));
+  run();
+  botHandoffTimer = setInterval(run, HANDOFF_SWEEP_MS);
+  botHandoffTimer.unref?.();
+}
+
 function getXaeroRegionMapService() {
   if (!xaeroRegionMapService) {
     xaeroRegionMapService = createXaeroRegionMapService({
@@ -7211,6 +7243,17 @@ async function requestHandler(req, res) {
     }
     return;
   }
+  // A person playing as one of the bots, from the mod: the same API token
+  if (url.pathname === '/api/mod/bot-handoff') {
+    try {
+      if (!pool) { sendError(res, 503, 'Bot handoff needs the database.'); return; }
+      await getBotHandoffService().handleRequest(req, res);
+    } catch (err) {
+      const safe = publicError(err);
+      if (!res.headersSent) sendError(res, safe.statusCode, safe.message);
+    }
+    return;
+  }
   // The mod's map regions: the same API token, no browser either
   if (url.pathname.startsWith('/api/area-explorer/mod/')) {
     try {
@@ -7606,6 +7649,7 @@ async function startSiteServer() {
     startDatabaseEventPoller();
     startLogRetention();
     startPlayerPresenceExpiry();
+    startBotHandoffExpiry();
     if (pool) getXaeroRegionMapService().start();
   }
 }
