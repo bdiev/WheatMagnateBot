@@ -18,7 +18,7 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
 /**
  * A fresh Microsoft session when a server turns the old one away. The game's access token lasts
  * about a day; past that every join fails with "Invalid session" however often it's retried. The
- * login made with {@code .ms-login} (kept in onfocus/microsoft-login.json) is renewed for it; with
+ * login saved for the active Minecraft profile is renewed for it; with
  * none for the player in game, a Microsoft account of theirs on Meteor's Accounts screen is.
  */
 public final class SessionRefresh {
@@ -58,38 +58,59 @@ public final class SessionRefresh {
         long now = System.currentTimeMillis();
         if (!due(now)) return false;
         lastAttemptAt = now;
-        String username = mc.getSession().getUsername();
-        MicrosoftLogin.Saved saved = MicrosoftLogin.load();
-        if (saved != null && saved.username().equalsIgnoreCase(username)) {
+        Session session = mc.getSession();
+        String username = session.getUsername();
+        UUID profileId = session.getUuidOrNull();
+        MicrosoftLogin.Saved saved = null;
+        String readError = null;
+        if (profileId != null) {
+            try {
+                saved = MicrosoftLogin.load(profileId);
+            } catch (IOException e) {
+                readError = "Couldn't read the saved login for %s: %s".formatted(username, e.getMessage());
+            }
+        }
+        if (saved != null) {
+            MicrosoftLogin.Saved login = saved;
             run(done, () -> {
-                MicrosoftLogin.Tokens tokens = MicrosoftLogin.refresh(saved.refreshToken());
+                MicrosoftLogin.Tokens tokens = MicrosoftLogin.refresh(login.refreshToken());
+                // Keep the rotated token even if Xbox or Minecraft is temporarily unavailable.
+                keepLogin(new MicrosoftLogin.Saved(login.username(), login.uuid(), tokens.refreshToken()));
                 MicrosoftLogin.Profile profile = MicrosoftLogin.minecraftProfile(tokens.accessToken());
-                // The refresh token is replaced on each use: the new one has to be kept
-                MicrosoftLogin.save(new MicrosoftLogin.Saved(profile.username(), profile.uuid(), tokens.refreshToken()));
+                requireProfile(profileId, profile);
                 return profile;
-            }, "Refreshed the Microsoft session for %s");
+            }, "Refreshed the Microsoft session for %s", session);
             return true;
         }
-        MicrosoftAccount account = meteorAccount(username);
+        MicrosoftAccount account = meteorAccount(profileId);
         if (account == null) {
-            done.accept(new Result(false, ("No saved login for %s, so the session can't be refreshed: run .ms-login in game once "
-                + "and later refreshes are automatic").formatted(username)));
+            done.accept(new Result(false, readError != null ? readError : "No saved Microsoft login for %s".formatted(username)));
             return true;
         }
         running = true;
         MeteorExecutor.execute(() -> {
-            Result result;
             try {
-                if (!account.fetchInfo()) result = new Result(false, "Meteor's saved Microsoft login for %s was refused: run .ms-login in game instead".formatted(username));
-                else if (!account.login()) result = new Result(false, "Got a new Microsoft token for %s, but the game didn't take it".formatted(username));
-                else {
-                    Accounts.get().save();
-                    result = new Result(true, "Refreshed the Microsoft session for %s (Meteor's account)".formatted(account.getUsername()));
+                if (!account.fetchInfo()) {
+                    finish(done, new Result(false, "Meteor's saved Microsoft login for %s was refused".formatted(username)));
+                    return;
                 }
+                mc.execute(() -> {
+                    try {
+                        Accounts.get().save();
+                        if (mc.getSession() != session || !matchesProfile(profileId, account.getCache().uuid)) {
+                            finish(done, new Result(false, "The Minecraft profile changed during refresh"));
+                        } else if (account.login()) {
+                            finish(done, new Result(true, "Refreshed the Microsoft session for %s (Meteor's account)".formatted(account.getUsername())));
+                        } else {
+                            finish(done, new Result(false, "The game couldn't apply the new session for %s".formatted(username)));
+                        }
+                    } catch (RuntimeException e) {
+                        finish(done, new Result(false, "Refreshing the session for %s failed: %s".formatted(username, e.getMessage())));
+                    }
+                });
             } catch (RuntimeException e) {
-                result = new Result(false, "Refreshing the session for %s failed: %s".formatted(username, e.getMessage()));
+                finish(done, new Result(false, "Refreshing the session for %s failed: %s".formatted(username, e.getMessage())));
             }
-            finish(done, result);
         });
         return true;
     }
@@ -99,15 +120,24 @@ public final class SessionRefresh {
      * The game switches to the account logged in, and the login is kept for refreshing it later.
      */
     public static boolean login(Consumer<MicrosoftLogin.DeviceCode> code, Consumer<Result> done) {
+        return login(code, done, null);
+    }
+
+    public static boolean loginForCurrentProfile(Consumer<MicrosoftLogin.DeviceCode> code, Consumer<Result> done) {
+        return login(code, done, mc.getSession());
+    }
+
+    private static boolean login(Consumer<MicrosoftLogin.DeviceCode> code, Consumer<Result> done, Session expectedSession) {
         if (running) return false;
         run(done, () -> {
             MicrosoftLogin.DeviceCode deviceCode = MicrosoftLogin.requestCode();
             mc.execute(() -> code.accept(deviceCode));
             MicrosoftLogin.Tokens tokens = MicrosoftLogin.awaitApproval(deviceCode);
             MicrosoftLogin.Profile profile = MicrosoftLogin.minecraftProfile(tokens.accessToken());
-            MicrosoftLogin.save(new MicrosoftLogin.Saved(profile.username(), profile.uuid(), tokens.refreshToken()));
+            if (expectedSession != null) requireProfile(expectedSession.getUuidOrNull(), profile);
+            keepLogin(new MicrosoftLogin.Saved(profile.username(), profile.uuid(), tokens.refreshToken()));
             return profile;
-        }, "Logged in as %s: the session now refreshes by itself when it runs out");
+        }, "Logged in as %s: the session now refreshes by itself when it runs out", expectedSession);
         return true;
     }
 
@@ -116,21 +146,25 @@ public final class SessionRefresh {
     }
 
     /** Runs a login off the game's thread, then puts its session in the game on it. */
-    private static void run(Consumer<Result> done, Step step, String success) {
+    private static void run(Consumer<Result> done, Step step, String success, Session expectedSession) {
         running = true;
         Thread thread = new Thread(() -> {
             try {
                 MicrosoftLogin.Profile profile = step.get();
                 mc.execute(() -> {
-                    try {
-                        Account.setSession(new Session(profile.username(), UUID.fromString(dashed(profile.uuid())), profile.accessToken(),
-                            Optional.empty(), Optional.empty(), Session.AccountType.MSA));
-                        running = false;
-                        done.accept(new Result(true, success.formatted(profile.username())));
-                    } catch (RuntimeException e) {
-                        running = false;
-                        done.accept(new Result(false, "Got a new Microsoft token for %s, but the game didn't take it: %s".formatted(profile.username(), e.getMessage())));
+                    if (expectedSession != null && mc.getSession() != expectedSession) {
+                        finish(done, new Result(false, "The Minecraft profile changed during login"));
+                        return;
                     }
+                    Result result;
+                    try {
+                        Account.setSession(new Session(profile.username(), MicrosoftLogin.profileId(profile.uuid()), profile.accessToken(),
+                            Optional.empty(), Optional.empty(), Session.AccountType.MSA));
+                        result = new Result(true, success.formatted(profile.username()));
+                    } catch (RuntimeException e) {
+                        result = new Result(false, "Got a new Microsoft token for %s, but the game didn't take it: %s".formatted(profile.username(), e.getMessage()));
+                    }
+                    finish(done, result);
                 });
             } catch (MicrosoftLogin.LoginException e) {
                 finish(done, new Result(false, e.getMessage()));
@@ -154,16 +188,34 @@ public final class SessionRefresh {
         });
     }
 
-    private static MicrosoftAccount meteorAccount(String username) {
+    private static MicrosoftAccount meteorAccount(UUID profileId) {
         for (Account<?> candidate : Accounts.get()) {
-            if (candidate instanceof MicrosoftAccount microsoft && microsoft.getUsername().equalsIgnoreCase(username)) return microsoft;
+            if (candidate instanceof MicrosoftAccount microsoft && matchesProfile(profileId, microsoft.getCache().uuid)) return microsoft;
         }
         return null;
     }
 
-    /** Minecraft's profile id comes without dashes. */
-    static String dashed(String uuid) {
-        if (uuid.length() != 32) return uuid;
-        return uuid.substring(0, 8) + "-" + uuid.substring(8, 12) + "-" + uuid.substring(12, 16) + "-" + uuid.substring(16, 20) + "-" + uuid.substring(20);
+    private static boolean matchesProfile(UUID profileId, String candidate) {
+        if (profileId == null || candidate == null) return false;
+        try {
+            return profileId.equals(MicrosoftLogin.profileId(candidate));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static void requireProfile(UUID profileId, MicrosoftLogin.Profile profile) throws MicrosoftLogin.LoginException {
+        if (!matchesProfile(profileId, profile.uuid())) {
+            throw new MicrosoftLogin.LoginException("Signed in as %s. Approve access with the Microsoft account for the current Minecraft profile."
+                .formatted(profile.username()));
+        }
+    }
+
+    private static void keepLogin(MicrosoftLogin.Saved login) throws MicrosoftLogin.LoginException {
+        try {
+            MicrosoftLogin.save(login);
+        } catch (IOException e) {
+            throw new MicrosoftLogin.LoginException("Couldn't save the Microsoft login: " + e.getMessage());
+        }
     }
 }

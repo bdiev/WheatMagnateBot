@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const { RateLimiter, configuredOrigins, requestIsHttps, resolveStaticPath, securityHeaders, validateOrigin, verifyCsrfToken } = require('../security');
+const { RateLimiter, clientIp, configuredOrigins, requestIsHttps, resolveStaticPath, securityHeaders, validateOrigin, verifyCsrfToken } = require('../security');
 const { adminReadRateLimitSubject, assertAdminUser, changeSitePassword, csrfTokenForSessionHash, hashPassword, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, registrationDefaults, server, shouldRecordStaticSecurityEvent, validatePasswordChange, verifyPassword } = require('../server');
 
 function request(method, headers = {}, encrypted = false) {
@@ -142,7 +142,7 @@ function testPasswordChangeValidation() {
     currentPassword: 'old password', newPassword: 'new password', confirmPassword: 'new password'
   }), { currentPassword: 'old password', newPassword: 'new password' });
   assert.throws(() => validatePasswordChange({ currentPassword: '', newPassword: 'new password', confirmPassword: 'new password' }), /Current password is required/);
-  assert.throws(() => validatePasswordChange({ currentPassword: 'old password', newPassword: 'short', confirmPassword: 'short' }), /between 6 and 256/);
+  assert.throws(() => validatePasswordChange({ currentPassword: 'old password', newPassword: 'short', confirmPassword: 'short' }), /between 10 and 256/);
   assert.throws(() => validatePasswordChange({ currentPassword: 'old password', newPassword: 'new password', confirmPassword: 'different' }), /does not match/);
   assert.throws(() => validatePasswordChange({ currentPassword: 'same password', newPassword: 'same password', confirmPassword: 'same password' }), /must be different/);
 }
@@ -255,6 +255,10 @@ async function testHttpBoundary() {
   testCsrfTokenIsStablePerSession();
   testSiteBindsBeforeDatabaseInitialization();
   await testHttpBoundary();
+  // Rate limits key on the address the trusted proxy appended, not on what the client put in front of it
+  const forwardedRequest = { headers: { 'x-forwarded-for': '6.6.6.6, 10.0.0.9, 203.0.113.7' }, socket: { remoteAddress: '172.18.0.2' } };
+  assert.equal(clientIp(forwardedRequest, true), '203.0.113.7');
+  assert.equal(clientIp(forwardedRequest, false), '172.18.0.2');
   console.log('Security hardening tests passed.');
 })().catch(err => {
   console.error(err);

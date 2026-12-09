@@ -40,15 +40,25 @@ public class MicrosoftLoginCommand extends Command {
             return SINGLE_SUCCESS;
         });
         builder.then(literal("status").executes(context -> {
-            MicrosoftLogin.Saved saved = MicrosoftLogin.load();
-            if (saved == null) info("No login kept: run .ms-login to make one.");
-            else info("Login kept for (highlight)%s(default): its session is refreshed when a server says it's invalid.", saved.username());
+            try {
+                var profileId = mc.getSession().getUuidOrNull();
+                MicrosoftLogin.Saved saved = profileId == null ? null : MicrosoftLogin.load(profileId);
+                if (saved == null) info("No login kept for %s: run .ms-login to make one.", mc.getSession().getUsername());
+                else info("Login kept for (highlight)%s(default): its session is refreshed when a server says it's invalid.", saved.username());
+            } catch (IOException e) {
+                error("Couldn't read the kept login: %s", e.getMessage());
+            }
             return SINGLE_SUCCESS;
         }));
         builder.then(literal("forget").executes(context -> {
+            if (SessionRefresh.running()) {
+                error("Wait for the Microsoft sign-in or refresh to finish before forgetting the login.");
+                return SINGLE_SUCCESS;
+            }
             try {
-                if (MicrosoftLogin.forget()) info("The kept login is deleted.");
-                else info("No login was kept.");
+                var profileId = mc.getSession().getUuidOrNull();
+                if (profileId != null && MicrosoftLogin.forget(profileId)) info("The kept login for the current profile is deleted.");
+                else info("No login was kept for the current profile.");
             } catch (IOException e) {
                 error("Couldn't delete the kept login: %s", e.getMessage());
             }

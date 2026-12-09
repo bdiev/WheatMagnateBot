@@ -11,6 +11,7 @@ import xaero.map.WorldMapSession;
 import xaero.map.region.MapRegion;
 import xaero.map.region.MapTile;
 import xaero.map.region.MapTileChunk;
+import xaero.map.world.MapWorld;
 
 import java.io.File;
 import java.io.IOException;
@@ -105,10 +106,8 @@ public class XaeroMappedChunkScan {
      * regions don't know per chunk) - that is not the same as "not drawn", read the file instead.
      */
     public static int mapState(int chunkX, int chunkZ) {
-        WorldMapSession session = WorldMapSession.getCurrentSession();
-        if (session == null || !session.isUsable()) return UNKNOWN;
-        MapProcessor processor = session.getMapProcessor();
-        if (processor == null || processor.getMapWorld() == null) return UNKNOWN;
+        MapProcessor processor = readyProcessor();
+        if (processor == null) return UNKNOWN;
 
         int caveLayer = SURFACE_LAYER;
         MapRegion region = processor.getLeafMapRegion(caveLayer, chunkX >> 5, chunkZ >> 5, false);
@@ -120,6 +119,15 @@ public class XaeroMappedChunkScan {
         MapTile tile = tileChunk.getTile(chunkX & 3, chunkZ & 3);
         if (tile == null || !tile.isLoaded()) return NOT_MAPPED;
         return drawnRecently(staleRegions(processor), tile, chunkX, chunkZ) ? MAPPED : NOT_MAPPED;
+    }
+
+    /** Xaero can have a map world before its current dimension is selected on join. */
+    private static MapProcessor readyProcessor() {
+        WorldMapSession session = WorldMapSession.getCurrentSession();
+        if (session == null || !session.isUsable()) return null;
+        MapProcessor processor = session.getMapProcessor();
+        MapWorld world = processor == null ? null : processor.getMapWorld();
+        return world != null && world.getCurrentDimension() != null ? processor : null;
     }
 
     /**
@@ -198,11 +206,8 @@ public class XaeroMappedChunkScan {
      * that is plainly visible from cached textures.
      */
     public boolean regionIndexReady() {
-        WorldMapSession session = WorldMapSession.getCurrentSession();
-        if (session == null || !session.isUsable()) return false;
-        MapProcessor processor = session.getMapProcessor();
-        return processor != null && processor.getMapWorld() != null
-            && processor.getMapSaveLoad().isRegionDetectionComplete();
+        MapProcessor processor = readyProcessor();
+        return processor != null && processor.getMapSaveLoad().isRegionDetectionComplete();
     }
 
     /** Stops background reads whose results nobody will pick up any more. */
@@ -228,10 +233,8 @@ public class XaeroMappedChunkScan {
         }
         if (pendingRegions.isEmpty()) return true;
 
-        WorldMapSession session = WorldMapSession.getCurrentSession();
-        if (session == null || !session.isUsable()) return false;
-        MapProcessor processor = session.getMapProcessor();
-        if (processor == null || processor.getMapWorld() == null) return false;
+        MapProcessor processor = readyProcessor();
+        if (processor == null) return false;
         // Do not turn "not indexed yet" into "not mapped". getLeafMapRegion itself returns null
         // before this flag becomes true, regardless of whether the region file exists.
         if (!processor.getMapSaveLoad().isRegionDetectionComplete()) return false;

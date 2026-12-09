@@ -96,6 +96,7 @@ import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.SignBlockEntity;
 import net.minecraft.block.entity.SignText;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
+import net.minecraft.client.gui.screen.ReconfiguringScreen;
 import net.minecraft.client.gui.screen.DownloadingTerrainScreen;
 import net.minecraft.client.gui.screen.NoticeScreen;
 import net.minecraft.client.gui.screen.Screen;
@@ -788,7 +789,7 @@ public class AreaExplorer extends Module {
         .name("base-score")
         .description("Score a place needs to be marked as a base. An ender chest is 10, a beacon 15, a shulker box 8, a double chest 3, a framed map 4. Lower finds more, villages and dungeons included.")
         .defaultValue(20)
-        .range(5, 500)
+        .range(BaseClues.MIN_BASE_SCORE, 500)
         .sliderRange(10, 100)
         .visible(() -> autoMarkers.get() && markBases.get())
         .build()
@@ -993,6 +994,7 @@ public class AreaExplorer extends Module {
 
     /** Dropped from the server and waiting to get back; everything else is kept as it was. */
     private boolean reconnecting;
+    private ServerInfo lastRunServer;
     private ServerInfo reconnectServer;
     private RegistryKey<World> leftDimension;
     private double leftX, leftZ;
@@ -1002,6 +1004,7 @@ public class AreaExplorer extends Module {
     private boolean warnedElsewhere;
     /** What the last disconnect screen said, for ours. */
     private String reconnectReason = "";
+    private String reconnectAuthMessage = "";
     /**
      * Failed attempts go to the site's events only now and then: a server restart fails a dozen or
      * more in a row, and each on its own says nothing new. The first is sent, then one every this long.
@@ -1725,6 +1728,12 @@ public class AreaExplorer extends Module {
         return flownColor.get();
     }
 
+    /** Meteor normally releases hold binds on screen open, even when the server opens the screen. */
+    public boolean keepRunningOnScreen(Screen screen) {
+        return phase != Phase.IDLE && (reconnecting || screen instanceof DisconnectedScreen
+            || screen instanceof ConnectScreen || screen instanceof DownloadingTerrainScreen || screen instanceof ReconfiguringScreen);
+    }
+
     /** The keybind (pressed with no screen open) pauses / resumes; the GUI still turns it off. */
     @Override
     public void toggle() {
@@ -2155,6 +2164,7 @@ public class AreaExplorer extends Module {
         lootPiles.clear();
         baseEntityCheckTicks = 0;
         reconnecting = false;
+        lastRunServer = null;
         reconnectServer = null;
         leftDimension = null;
         rescanOnReturn = false;
@@ -2968,7 +2978,9 @@ public class AreaExplorer extends Module {
         int to = stripEndU;
         if (!complete) {
             int dir = Integer.signum(stripEndU - stripStartU);
-            int pu = stripAlongX ? mc.player.getChunkPos().x : mc.player.getChunkPos().z;
+            double x = mc.player == null ? leftX : mc.player.getX();
+            double z = mc.player == null ? leftZ : mc.player.getZ();
+            int pu = chunk(stripAlongX ? x : z);
             if ((pu - stripStartU) * dir <= 0) {
                 log("Strip %d left before getting onto it", stripNumber);
                 return; // not started on it yet
@@ -5984,11 +5996,25 @@ public class AreaExplorer extends Module {
             rejoinTicks = elsewhereTicks = 0; // dropped again before getting back (a queue?): keep waiting
             return;
         }
-        ServerInfo server = mc.getCurrentServerEntry();
+        rememberRunConnection();
         siteScope(); // remembered for the log while we're off
-        if (!autoReconnect.get() || server == null || mc.player == null) {
-            siteEvent("warn", "disconnect", "Left the server - auto-reconnect is off, stopped" + (area != null && phase != Phase.SPIRAL ? " at %d%%".formatted(percent()) : ""));
-            if (phase != Phase.SPIRAL) reportSiteCommand(SiteCommands.State.STOPPED, "Left the server - auto-reconnect is off", false);
+        beginReconnect();
+    }
+
+    private void rememberRunConnection() {
+        if (mc.world == null || mc.player == null) return;
+        lastRunServer = mc.getCurrentServerEntry();
+        leftDimension = mc.world.getRegistryKey();
+        leftX = mc.player.getX();
+        leftZ = mc.player.getZ();
+    }
+
+    private void beginReconnect() {
+        reconnectServer = lastRunServer; // also used to save the run when we stop while offline
+        if (!autoReconnect.get() || reconnectServer == null) {
+            String why = autoReconnect.get() ? "Left the world - no multiplayer server to reconnect to" : "Left the server - auto-reconnect is off";
+            siteEvent("warn", "disconnect", why + ", stopped" + (area != null && phase != Phase.SPIRAL ? " at %d%%".formatted(percent()) : ""));
+            if (phase != Phase.SPIRAL) reportSiteCommand(SiteCommands.State.STOPPED, why, false);
             stopLogged = true;
             // The area stays selected, so turning it back on after rejoining carries on
             turnOff();
@@ -5998,10 +6024,6 @@ public class AreaExplorer extends Module {
 
         // A kick and leaving by hand only tell apart by the next screen: tickReconnect sorts it out
         reconnecting = true;
-        reconnectServer = server;
-        leftDimension = mc.world.getRegistryKey();
-        leftX = mc.player.getX();
-        leftZ = mc.player.getZ();
         reconnectTicks = 0;
         reconnectTries = 0;
         rejoinTicks = elsewhereTicks = 0;
@@ -6014,16 +6036,21 @@ public class AreaExplorer extends Module {
         scan = null;
         // Should the game be closed now, it carries on next time
         saveSession();
-        log("Disconnected from %s at %.0f, %.0f, waiting to reconnect", server.address, leftX, leftZ);
+        log("Disconnected from %s at %.0f, %.0f, waiting to reconnect", reconnectServer.address, leftX, leftZ);
     }
 
     /** A session refresh started while reconnecting is done: refreshed, the next attempt goes at once. */
     private void sessionRefreshed(SessionRefresh.Result result) {
+        if (!reconnecting || !(mc.currentScreen instanceof ReconnectScreen)) return;
+        reconnectAuthMessage = result.message();
         log("%s", result.message());
         siteEvent(result.refreshed() ? "info" : "warn", "reconnect", result.refreshed()
             ? "Session expired (Invalid session): %s - reconnecting".formatted(result.message())
             : "Session expired (Invalid session): %s. Trying again in %s".formatted(result.message(), formatDuration((int) (SessionRefresh.RETRY_MS / 1000))));
-        if (result.refreshed() && reconnecting && mc.currentScreen instanceof ReconnectScreen) reconnectTicks = reconnectDelay.get() * 20;
+        if (result.refreshed()) {
+            reconnectReason = "";
+            reconnectTicks = reconnectDelay.get() * 20;
+        }
     }
 
     /** Off the server: reconnects after a kick, then waits to be back where we stopped before carrying on. */
@@ -6044,6 +6071,8 @@ public class AreaExplorer extends Module {
             // the countdown on it. Meteor's Auto Reconnect lives on the game's screen, so it stays out of it.
             if (screen instanceof DisconnectedScreen) {
                 reconnectReason = disconnectReason(screen).replace('\n', ' ').strip();
+                reconnectAuthMessage = "";
+                boolean invalidSession = SessionRefresh.isInvalidSession(reconnectReason);
                 log("Disconnect screen: \"%s\"", reconnectReason);
                 String reason = reconnectReason.isEmpty() ? "no reason given" : reconnectReason;
                 if (reconnectTries == 0) siteEvent("error", "disconnect", "Disconnected from %s: %s - %s".formatted(reconnectServer.address, reason, runProgressText()));
@@ -6055,7 +6084,7 @@ public class AreaExplorer extends Module {
                             formatDuration((int) ((System.currentTimeMillis() - leftAtMillis) / 1000)), reason));
                 }
                 reconnectTicks = 0;
-                if (reconnectAttempts.get() > 0 && reconnectTries >= reconnectAttempts.get()) {
+                if (!invalidSession && reconnectAttempts.get() > 0 && reconnectTries >= reconnectAttempts.get()) {
                     String why = "Couldn't reconnect in %d attempts - stopped exploring. Last reason: %s".formatted(reconnectTries, reconnectReason);
                     log(why);
                     siteEvent("error", "reconnect", why);
@@ -6067,9 +6096,8 @@ public class AreaExplorer extends Module {
                 }
                 mc.setScreen(new ReconnectScreen(this::reconnectStatus,
                     () -> reconnectTicks = reconnectDelay.get() * 20, // connects on the next tick
-                    () -> mc.setScreen(new MultiplayerScreen(new TitleScreen())))); // seen as leaving by hand below
-                // The day-old login token turned away: a fresh one from Meteor's saved account, then straight back in
-                if (SessionRefresh.isInvalidSession(reconnectReason)) SessionRefresh.start(this::sessionRefreshed);
+                    () -> mc.setScreen(new MultiplayerScreen(new TitleScreen())), // seen as leaving by hand below
+                    invalidSession ? this::sessionRefreshed : null));
                 return;
             }
             // Anything else is a connection under way
@@ -6079,12 +6107,19 @@ public class AreaExplorer extends Module {
             }
             // Connecting while the session is being refreshed would only use the old one again
             if (SessionRefresh.running()) return;
+            if (SessionRefresh.isInvalidSession(reconnectReason)) {
+                SessionRefresh.start(this::sessionRefreshed);
+                return;
+            }
             if (++reconnectTicks < reconnectDelay.get() * 20) return;
             reconnectTicks = 0;
-            reconnectTries++;
             ServerInfo server = reconnectServer;
-            log("Reconnecting to %s, attempt %d", server.address, reconnectTries);
-            mc.send(() -> ConnectScreen.connect(new MultiplayerScreen(new TitleScreen()), mc, ServerAddress.parse(server.address), server, false, null));
+            mc.send(() -> {
+                if (!reconnecting || reconnectServer != server || mc.currentScreen != screen) return;
+                reconnectTries++;
+                log("Reconnecting to %s, attempt %d", server.address, reconnectTries);
+                ConnectScreen.connect(new MultiplayerScreen(new TitleScreen()), mc, ServerAddress.parse(server.address), server, false, null);
+            });
             return;
         }
 
@@ -6141,8 +6176,15 @@ public class AreaExplorer extends Module {
             return lines;
         }
         int secondsLeft = Math.max(0, (reconnectDelay.get() * 20 - reconnectTicks + 19) / 20);
-        lines.add(Text.literal("Reconnecting to ").append(Text.literal(reconnectServer.address).formatted(Formatting.YELLOW))
-            .append(" in ").append(Text.literal(secondsLeft + " s").formatted(Formatting.YELLOW)));
+        if (SessionRefresh.isInvalidSession(reconnectReason)) {
+            lines.add(Text.literal(SessionRefresh.running() ? "Microsoft sign-in in progress" : "Waiting for a fresh Microsoft session"));
+            if (!reconnectAuthMessage.isEmpty() && !SessionRefresh.running()) {
+                lines.add(Text.literal(reconnectAuthMessage).formatted(Formatting.YELLOW));
+            }
+        } else {
+            lines.add(Text.literal("Reconnecting to ").append(Text.literal(reconnectServer.address).formatted(Formatting.YELLOW))
+                .append(" in ").append(Text.literal(secondsLeft + " s").formatted(Formatting.YELLOW)));
+        }
         int limit = reconnectAttempts.get();
         lines.add(Text.literal("Attempt %d of %s".formatted(reconnectTries + 1, limit > 0 ? String.valueOf(limit) : "no limit")).formatted(Formatting.GRAY));
         lines.add(Text.empty());
@@ -6251,7 +6293,16 @@ public class AreaExplorer extends Module {
             tickReconnect();
             return;
         }
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.world == null) {
+            // A connection can fail during server reconfiguration, after the world is gone.
+            // Meteor only posts GameLeftEvent if the world is still present.
+            if (mc.currentScreen instanceof DisconnectedScreen && lastRunServer != null) {
+                beginReconnect();
+                if (reconnecting) tickReconnect();
+            }
+            return;
+        }
+        rememberRunConnection();
 
         if (syncAreaMode()) return;
         tickStats();

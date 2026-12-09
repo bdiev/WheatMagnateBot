@@ -299,13 +299,28 @@ function normalizePreferences(input = {}) {
   };
 }
 
+// Browsers hand out endpoints of their vendor's push service only. Anything else would make the
+// server send requests wherever a user points it (internal addresses included), so it is refused.
+const PUSH_SERVICE_HOSTS = [
+  'fcm.googleapis.com', 'android.googleapis.com',
+  '.push.services.mozilla.com', '.notify.windows.com', '.push.apple.com'
+];
+
+function isAllowedPushEndpoint(endpoint) {
+  let url;
+  try { url = new URL(String(endpoint || '')); } catch { return false; }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false;
+  const host = url.hostname.toLowerCase();
+  return PUSH_SERVICE_HOSTS.some(allowed => allowed.startsWith('.') ? host.endsWith(allowed) : host === allowed);
+}
+
 function validateBrowserSubscription(input) {
   const endpoint = String(input?.endpoint || '').trim();
   const p256dh = String(input?.keys?.p256dh || '').trim();
   const auth = String(input?.keys?.auth || '').trim();
   let url;
   try { url = new URL(endpoint); } catch { throw Object.assign(new Error('Invalid push subscription.'), { statusCode: 400 }); }
-  if (url.protocol !== 'https:' || endpoint.length > 2048 || !/^[A-Za-z0-9_-]{40,}$/.test(p256dh) || !/^[A-Za-z0-9_-]{12,}$/.test(auth)) {
+  if (!isAllowedPushEndpoint(url.href) || endpoint.length > 2048 || !/^[A-Za-z0-9_-]{40,}$/.test(p256dh) || !/^[A-Za-z0-9_-]{12,}$/.test(auth)) {
     throw Object.assign(new Error('Invalid push subscription.'), { statusCode: 400 });
   }
   return { endpoint, keys: { p256dh, auth } };
@@ -320,7 +335,7 @@ function normalizeSubscriptionId(value) {
 async function deliverPushSubscriptions({ subscriptions, notification, resolved = false, now = new Date(), sendNotification, removeInvalid }) {
   const result = { sent: 0, skipped: 0, failed: 0, removed: 0, sentIds: [], failedIds: [], removedIds: [] };
   for (const subscription of subscriptions) {
-    if (!shouldDeliverSubscription(subscription, notification, { resolved, now })) { result.skipped += 1; continue; }
+    if (!isAllowedPushEndpoint(subscription.endpoint) || !shouldDeliverSubscription(subscription, notification, { resolved, now })) { result.skipped += 1; continue; }
     const detailed = Array.isArray(subscription.detailed_event_types) && subscription.detailed_event_types.includes(notification.event_type);
     const payload = JSON.stringify(safePushPayload(notification, { resolved, detailed }));
     try {
@@ -517,6 +532,7 @@ class WebPushService {
     const result = await this.pool.query('SELECT * FROM push_subscriptions WHERE id=$1 AND user_id=$2', [id, userId]);
     const row = result.rows[0];
     if (!row) throw Object.assign(new Error('Push device not found.'), { statusCode: 404 });
+    if (!isAllowedPushEndpoint(row.endpoint)) throw Object.assign(new Error('This device uses an unsupported push service. Turn its notifications off and on again.'), { statusCode: 400 });
     try {
       await this.sender.sendNotification({ endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
         JSON.stringify(payload), { TTL: 60, urgency: 'normal' });
@@ -540,5 +556,5 @@ class WebPushService {
 
 module.exports = {
   EVENT_TYPES, PUSH_TEST_TYPES, WebPushService, buildTestPushPayload, deliverPushSubscriptions,
-  isQuietHours, normalizePreferences, safePushPayload, shouldDeliverSubscription, validateBrowserSubscription
+  isAllowedPushEndpoint, isQuietHours, normalizePreferences, safePushPayload, shouldDeliverSubscription, validateBrowserSubscription
 };

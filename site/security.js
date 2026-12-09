@@ -23,8 +23,14 @@ function requestIsHttps(req, trustProxy = trustProxyEnabled(), publicOrigins = c
   }));
 }
 
+function lastForwarded(value) {
+  return String(value || '').split(',').map(item => item.trim()).filter(Boolean).at(-1) || '';
+}
+
+// The trusted proxy appends the address it saw to X-Forwarded-For; entries before it are whatever the
+// client sent. Only the last one can't be forged, so rate limits key on that.
 function clientIp(req, trustProxy = trustProxyEnabled()) {
-  const forwarded = trustProxy ? firstForwarded(req.headers['x-forwarded-for']) : '';
+  const forwarded = trustProxy ? lastForwarded(req.headers['x-forwarded-for']) : '';
   return (forwarded || req.socket?.remoteAddress || 'unknown').slice(0, 128);
 }
 

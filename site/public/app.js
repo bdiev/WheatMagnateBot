@@ -441,8 +441,8 @@ function assessPasswordStrength(value) {
   if (!password) {
     return { score: 0, label: 'Not set', hint: 'Use 12 or more characters for a strong password.' };
   }
-  if (password.length < 6) {
-    return { score: 1, label: 'Weak', hint: 'At least 6 characters are required.' };
+  if (password.length < 10) {
+    return { score: 1, label: 'Weak', hint: 'At least 10 characters are required.' };
   }
 
   const characterGroups = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/]
@@ -1943,7 +1943,8 @@ function setAuthMode(mode) {
   $('#authSubmit').textContent = isBootstrap ? 'Create administrator' : isRegister ? 'Create account' : 'Sign in';
   $('#authModeToggle').textContent = state.authMode === 'login' ? 'Create a new account' : 'Back to sign in';
   $('#authPassword').setAttribute('autocomplete', isRegister || isBootstrap ? 'new-password' : 'current-password');
-  $('#authPassword').minLength = isBootstrap ? 12 : 6;
+  // Sign-in keeps the old minimum: passwords set before the longer one still have to work
+  $('#authPassword').minLength = isBootstrap ? 12 : isRegister ? 10 : 6;
   if (!(isRegister || isBootstrap)) $('#authPasswordStrength').hidden = true;
   updatePasswordStrength('#authPasswordStrength', $('#authPassword').value);
   $('#authBootstrapTokenField').hidden = !isBootstrap;
@@ -8840,6 +8841,8 @@ function renderAreaExplorerFind(find, { selected = false, showScope = false } = 
   } else if (find.details) {
     body = `<p class="area-explorer-details">${escapeHtml(find.details)}</p>`;
   }
+  // The public player page gets signs without where they stand
+  const located = Number.isFinite(find.x) && Number.isFinite(find.z);
   const coords = `${find.x} ${find.y} ${find.z}`;
   const icon = areaExplorerFindIcon(find);
   // The name alone; an item's count goes on its icon, as in an inventory, and its custom name (or a pet's) beside it
@@ -8849,14 +8852,14 @@ function renderAreaExplorerFind(find, { selected = false, showScope = false } = 
   // Sorted by nearness: how far each is from the middle of the map; by farness: from spawn
   const sort = areaExplorerState().sort;
   const view = sort === 'nearest' ? areaExplorerState().view : null;
-  const away = view ? Math.round(Math.hypot(find.x - view.cx, find.z - view.cz)) : sort === 'farthest' ? Math.round(Math.hypot(find.x, find.z)) : null;
+  const away = !located ? null : view ? Math.round(Math.hypot(find.x - view.cx, find.z - view.cz)) : sort === 'farthest' ? Math.round(Math.hypot(find.x, find.z)) : null;
   const distance = away === null ? '' : `<span class="area-explorer-find-distance">${away >= 1000 ? `${(away / 1000).toFixed(1)}k` : away} blocks ${sort === 'farthest' ? 'from spawn' : 'away'}</span>`;
   // Loot picked up in game, or a marker that's wrong or gone, comes off the site (administrators)
   const removable = find.kind === 'ITEM' || find.kind === 'BASE' || (find.kind === 'MARKER' && !AREA_EXPLORER_PERMANENT_MARKERS.includes(find.name));
   const pickup = removable && state.currentUser?.role === 'admin'
     ? `<button class="ghost-button area-explorer-pickup" type="button" data-area-pickup="${escapeHtml(find.id)}" data-area-pickup-kind="${find.kind}" data-area-pickup-name="${escapeHtml(areaExplorerFindTitle(find))}" title="${find.kind === 'ITEM' ? 'Picked up in game: take it off the site and its marker out of the game' : 'Wrong or no longer there: take it off the site and its marker out of the game'}">${find.kind === 'ITEM' ? 'Picked up' : 'Remove'}</button>`
     : '';
-  return `<li class="area-explorer-find kind-${find.kind.toLowerCase()}" data-find-id="${escapeHtml(find.id)}" data-find-at="${find.x},${find.z}">
+  return `<li class="area-explorer-find kind-${find.kind.toLowerCase()}" data-find-id="${escapeHtml(find.id)}"${located ? ` data-find-at="${find.x},${find.z}"` : ''}>
     <span class="area-explorer-find-icon" aria-hidden="true"><img src="${escapeHtml(icon.src)}" data-fallback="${escapeHtml(icon.fallback)}" alt="" loading="lazy" decoding="async" width="32" height="32">${count}</span>
     <div class="area-explorer-find-main">
       <div class="area-explorer-find-heading">
@@ -8866,7 +8869,7 @@ function renderAreaExplorerFind(find, { selected = false, showScope = false } = 
       ${body}
       <div class="area-explorer-find-meta">
         <span class="area-explorer-kind">${showScope ? `${escapeHtml(find.server)} · ${escapeHtml(prettyDimension(find.dimension))}` : AREA_EXPLORER_KIND_LABELS[find.kind] || escapeHtml(find.kind)}</span>
-        <button class="ghost-button area-explorer-coords" type="button" data-copy-coords="${escapeHtml(coords)}" title="Copy coordinates" aria-label="Copy coordinates: X ${find.x}, Y ${find.y}, Z ${find.z}"><span><span class="area-explorer-axis">X</span> ${find.x}</span><span><span class="area-explorer-axis">Y</span> ${find.y}</span><span><span class="area-explorer-axis">Z</span> ${find.z}</span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg></button>
+        ${located ? `<button class="ghost-button area-explorer-coords" type="button" data-copy-coords="${escapeHtml(coords)}" title="Copy coordinates" aria-label="Copy coordinates: X ${find.x}, Y ${find.y}, Z ${find.z}"><span><span class="area-explorer-axis">X</span> ${find.x}</span><span><span class="area-explorer-axis">Y</span> ${find.y}</span><span><span class="area-explorer-axis">Z</span> ${find.z}</span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg></button>` : ''}
         ${distance}<time datetime="${escapeHtml(find.foundAt)}" title="Found ${escapeHtml(formatFullDateTime(find.foundAt))}">${escapeHtml(areaExplorerFoundAgo(find.foundAt))}</time>
         ${pickup}
       </div>

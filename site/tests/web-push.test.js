@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   PUSH_TEST_TYPES, WebPushService, buildTestPushPayload, deliverPushSubscriptions, isQuietHours,
-  normalizePreferences, safePushPayload, shouldDeliverSubscription
+  normalizePreferences, safePushPayload, shouldDeliverSubscription, isAllowedPushEndpoint, validateBrowserSubscription
 } = require('../web-push');
 
 async function run() {
@@ -15,7 +15,7 @@ async function run() {
     'missing VAPID keys must produce an actionable configuration reason');
 
   const base = {
-    id: 1, endpoint: 'https://push.example/subscription', p256dh: 'a'.repeat(64), auth: 'b'.repeat(16),
+    id: 1, endpoint: 'https://fcm.googleapis.com/fcm/send/subscription', p256dh: 'a'.repeat(64), auth: 'b'.repeat(16),
     enabled: true, minimum_severity: 'warning', event_types: ['low_tps'], detailed_event_types: [], include_resolved: false,
     quiet_hours_enabled: false, quiet_start: '22:00', quiet_end: '07:00', timezone: 'Europe/Vilnius',
     game_time_enabled: false, game_time_minute: 360
@@ -217,6 +217,18 @@ async function run() {
   const gameTimeQuery = queries.find(item => /WITH claimed AS/.test(item.sql));
   assert.deepEqual(gameTimeQuery.params, [1110, String(42 * 1440 + 1110)]);
 
+  // Only browser push services: no requests from the server to whatever a user names
+  for (const endpoint of ['https://fcm.googleapis.com/fcm/send/abc', 'https://updates.push.services.mozilla.com/wpush/v2/abc',
+    'https://wns2-par02p.notify.windows.com/w/?token=abc', 'https://web.push.apple.com/abc']) assert.equal(isAllowedPushEndpoint(endpoint), true, endpoint);
+  for (const endpoint of ['https://localhost/x', 'https://10.0.0.1/x', 'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com.evil.test/x',
+    'https://evilpush.apple.com/x', 'https://fcm.googleapis.com:8443/x', 'https://user@fcm.googleapis.com/x']) assert.equal(isAllowedPushEndpoint(endpoint), false, endpoint);
+  assert.throws(() => validateBrowserSubscription({ endpoint: 'https://127.0.0.1/push', keys: { p256dh: 'a'.repeat(64), auth: 'b'.repeat(16) } }), /Invalid push subscription/);
+  const skipped = await deliverPushSubscriptions({
+    subscriptions: [{ id: 9, endpoint: 'https://internal.example/hook', p256dh: 'a'.repeat(64), auth: 'b'.repeat(16), enabled: true, minimum_severity: 'info', event_types: [] }],
+    notification: { event_type: 'bot_disconnected', severity: 'critical' },
+    sendNotification: async () => { throw new Error('must not be called'); }, removeInvalid: async () => {}
+  });
+  assert.equal(skipped.sent, 0);
   console.log('Web push tests passed.');
 }
 

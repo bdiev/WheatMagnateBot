@@ -14,16 +14,18 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
  * A Minecraft login of our own, by device code: the game shows a code, it's typed in at
  * microsoft.com/link on any device, and the refresh token got for it is kept in
- * onfocus/microsoft-login.json, so a session the server turns away can be renewed without anyone
+ * onfocus/microsoft-logins/<profile UUID>.json, so a session the server turns away can be renewed without anyone
  * there. The steps and the client (Minecraft for Nintendo Switch's, as prismarine-auth uses) are
  * the ones the dashboard's bot logs in with. Every step that fails says which, and Microsoft's reason.
  */
@@ -31,8 +33,12 @@ public final class MicrosoftLogin {
     private static final String CLIENT_ID = "00000000441cc96b";
     private static final String SCOPE = "service::user.auth.xboxlive.com::MBI_SSL";
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
-    private static Path file() {
-        return FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("microsoft-login.json");
+    private static Path directory() {
+        return FabricLoader.getInstance().getGameDir().resolve("onfocus");
+    }
+
+    private static Path file(Path directory, UUID profileId) {
+        return directory.resolve("microsoft-logins").resolve(profileId + ".json");
     }
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(TIMEOUT).build();
 
@@ -115,31 +121,72 @@ public final class MicrosoftLogin {
         return new Profile(string(profile, "name"), string(profile, "id"), accessToken);
     }
 
-    public static Saved load() {
+    public static UUID profileId(String uuid) {
+        if (uuid.length() == 32) {
+            uuid = uuid.substring(0, 8) + "-" + uuid.substring(8, 12) + "-" + uuid.substring(12, 16)
+                + "-" + uuid.substring(16, 20) + "-" + uuid.substring(20);
+        }
+        return UUID.fromString(uuid);
+    }
+
+    public static Saved load(UUID profileId) throws IOException {
+        return load(directory(), profileId);
+    }
+
+    static Saved load(Path directory, UUID profileId) throws IOException {
+        Saved current = read(file(directory, profileId));
+        if (current != null) {
+            if (!profileId.equals(profileId(current.uuid()))) throw new IOException("Saved Microsoft login has the wrong profile ID.");
+            return current;
+        }
+        Saved legacy = read(directory.resolve("microsoft-login.json"));
+        return legacy != null && profileId.equals(profileId(legacy.uuid())) ? legacy : null;
+    }
+
+    private static Saved read(Path file) throws IOException {
         try {
-            if (!Files.exists(file())) return null;
-            JsonObject json = JsonParser.parseString(Files.readString(file())).getAsJsonObject();
-            return new Saved(json.get("username").getAsString(), json.get("uuid").getAsString(), json.get("refreshToken").getAsString());
-        } catch (IOException | RuntimeException e) {
+            JsonObject json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            Saved saved = new Saved(json.get("username").getAsString(), json.get("uuid").getAsString(), json.get("refreshToken").getAsString());
+            profileId(saved.uuid());
+            if (saved.username().isBlank() || saved.refreshToken().isBlank()) throw new IllegalArgumentException();
+            return saved;
+        } catch (NoSuchFileException e) {
             return null;
+        } catch (RuntimeException e) {
+            throw new IOException("Invalid saved Microsoft login in " + file.getFileName());
         }
     }
 
     /** Written whole and then swapped in: a refresh token half written would lose the login. */
     public static void save(Saved saved) throws IOException {
+        save(directory(), saved);
+    }
+
+    static void save(Path directory, Saved saved) throws IOException {
         JsonObject json = new JsonObject();
         json.addProperty("username", saved.username());
         json.addProperty("uuid", saved.uuid());
         json.addProperty("refreshToken", saved.refreshToken());
-        Path file = file();
+        Path file = file(directory, profileId(saved.uuid()));
         Files.createDirectories(file.getParent());
-        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-        Files.writeString(temp, json.toString());
-        Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Path temp = Files.createTempFile(file.getParent(), profileId(saved.uuid()).toString(), ".tmp");
+        try {
+            Files.writeString(temp, json.toString());
+            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
-    public static boolean forget() throws IOException {
-        return Files.deleteIfExists(file());
+    public static boolean forget(UUID profileId) throws IOException {
+        return forget(directory(), profileId);
+    }
+
+    static boolean forget(Path directory, UUID profileId) throws IOException {
+        Path legacy = directory.resolve("microsoft-login.json");
+        Saved saved = read(legacy);
+        boolean removedLegacy = saved != null && profileId.equals(profileId(saved.uuid())) && Files.deleteIfExists(legacy);
+        return Files.deleteIfExists(file(directory, profileId)) || removedLegacy;
     }
 
     private static JsonObject postForm(String step, String url, Map<String, String> fields) throws IOException, InterruptedException, LoginException {

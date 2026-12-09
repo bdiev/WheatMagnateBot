@@ -14,6 +14,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.onfocus.addon.xaero.XaeroMapFolders;
 import dev.onfocus.addon.xaero.XaeroRegionMerge;
+import dev.onfocus.addon.auth.MicrosoftLoginStoreRegression;
 
 /** Dependency-free behavioral regressions, run by Gradle check. */
 public final class ExplorerRegressionTest {
@@ -40,6 +41,7 @@ public final class ExplorerRegressionTest {
         steadyEta();
         findNames();
         playerBanners();
+        obsidianBaseClue();
         itemFindsByEntity();
         diagnosticsFiles();
         siteCommandsStore();
@@ -48,8 +50,15 @@ public final class ExplorerRegressionTest {
         shareServer();
         markerDeletions();
         sessionRefreshReasons();
+        MicrosoftLoginStoreRegression.run();
         mapCacheFiles();
         System.out.println("Explorer regressions passed (deferred coverage, reach stability, mid-strip widths, fresh chunks, narrow corridors, route efficiency, ETA, waypoints and 240 patchy coverage scenarios).");
+    }
+
+    private static void obsidianBaseClue() {
+        double obsidian = BaseClues.Clue.OBSIDIAN.score(223, BaseClues.Nearby.NOTHING);
+        require(obsidian > 0 && obsidian < BaseClues.MIN_BASE_SCORE,
+            "Obsidian is a supporting clue below even the lowest base threshold");
     }
 
     /** The banners structures generate with are no find; any other design, a plain one of another colour too, is. */
@@ -115,7 +124,6 @@ public final class ExplorerRegressionTest {
         require(!SessionRefresh.isInvalidSession("Server is full"), "Nor a full server");
         require(!SessionRefresh.isInvalidSession(null), "No reason is no session problem");
         require(SessionRefresh.due(System.currentTimeMillis()), "Nothing tried yet: a refresh may start");
-        require(SessionRefresh.dashed("069a79f444e94726a5befca90e38aaf5").equals("069a79f4-44e9-4726-a5be-fca90e38aaf5"), "A profile id gets its dashes");
 
         // A failed login step says why in words, not just a status
         String noXbox = dev.onfocus.addon.auth.MicrosoftLogin.reason(dev.onfocus.addon.auth.MicrosoftLogin.parse("{\"Identity\":\"0\",\"XErr\":2148916233,\"Message\":\"\"}"), "");

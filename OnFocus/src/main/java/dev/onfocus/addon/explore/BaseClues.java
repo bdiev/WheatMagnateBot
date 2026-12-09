@@ -46,6 +46,8 @@ import java.util.regex.Pattern;
  * walls, floors and bulbs, even when its spawners and vaults aren't loaded.
  */
 public final class BaseClues {
+    public static final int MIN_BASE_SCORE = 5;
+
     /** Score left to the clues structures share, in a cluster with a structure in it. */
     private static final double STRUCTURE_FACTOR = 0.25;
     /** Path blocks around that make a village: its streets. Players lay a few, rarely this many. */
@@ -101,7 +103,8 @@ public final class BaseClues {
         BED("bed", 1, 4, true),
         REDSTONE("redstone part", 1, 15, true),
         LIGHT("glowstone/sea lantern", 0.5, 10, true),
-        OBSIDIAN("obsidian", 0.1, 10, true),
+        // Lava and water can generate large patches. Keep its cap below the minimum base score (5).
+        OBSIDIAN("obsidian", 0.1, 4, true),
         CRAFTING_TABLE("crafting table", 0.5, 3, true),
         FARMLAND("farmland", 0.05, 5, true),
         GLASS_PANE("glass pane", 0.2, 3, true),
@@ -117,6 +120,11 @@ public final class BaseClues {
             this.points = points;
             this.cap = cap;
             this.structuresToo = structuresToo;
+        }
+
+        double score(int count, Nearby nearby) {
+            double capped = Math.min(cap, points * count);
+            return structuresToo ? capped * nearby.factor : capped;
         }
     }
 
@@ -329,8 +337,7 @@ public final class BaseClues {
         List<Map.Entry<Clue, Double>> parts = new ArrayList<>();
         for (Map.Entry<Clue, Integer> e : counts.entrySet()) {
             Clue clue = e.getKey();
-            double points = Math.min(clue.cap, clue.points * e.getValue());
-            if (clue.structuresToo) points *= nearby.factor;
+            double points = clue.score(e.getValue(), nearby);
             total += points;
             parts.add(Map.entry(clue, points));
         }

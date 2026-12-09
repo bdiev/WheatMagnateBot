@@ -9,6 +9,7 @@
     "HandledScreenMixin",
     "HeldItemRendererMixin",
     "LayeredDrawerMixin",
+    "MeteorModulesMixin",
     "MinecraftClientMixin",
     "NametagsInvoker",
     "NametagsMixin",

@@ -58,6 +58,8 @@ const SITE_TRUST_PROXY = trustProxyEnabled();
 const SITE_ALLOWED_ORIGINS = configuredOrigins();
 const SESSION_COOKIE = 'wm_session';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
+// New passwords only: existing shorter ones still sign in
+const NEW_PASSWORD_MIN_LENGTH = 10;
 const USER_ONLINE_WINDOW_SECONDS = 2 * 60;
 const USER_ACTIVITY_TOUCH_INTERVAL_SECONDS = 30;
 const DEFAULT_MINECRAFT_ACCOUNT_ID = '00000000-0000-4000-8000-000000000001';
@@ -4124,8 +4126,9 @@ function recordStaticSecurityEvent(req, message, reason) {
   });
 }
 
-function enforceRateLimit(req, res, scope, subject, policy) {
-  const ip = clientIp(req, SITE_TRUST_PROXY);
+function enforceRateLimit(req, res, scope, subject, policy, { perIp = true } = {}) {
+  // perIp: false counts every address together: a limit on the subject itself, however many IPs it comes from
+  const ip = perIp ? clientIp(req, SITE_TRUST_PROXY) : '*';
   const normalized = String(subject || '').trim().toLowerCase().slice(0, 128);
   const result = rateLimiter.consume(`${scope}:${ip}:${normalized}`, policy);
   if (result.allowed) return true;
@@ -5696,7 +5699,7 @@ function registrationDefaults() {
   return { role: 'user', status: 'pending' };
 }
 
-function validateCredentials(username, password, minimumLength = 6) {
+function validateCredentials(username, password, minimumLength = NEW_PASSWORD_MIN_LENGTH) {
   if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username)) {
     const err = new Error('Username must be 2-64 characters and use letters, numbers, dot, dash or underscore.');
     err.statusCode = 400;
@@ -5718,8 +5721,8 @@ function validatePasswordChange(body = {}) {
     err.statusCode = 400;
     throw err;
   }
-  if (newPassword.length < 6 || newPassword.length > 256) {
-    const err = new Error('New password must be between 6 and 256 characters.');
+  if (newPassword.length < NEW_PASSWORD_MIN_LENGTH || newPassword.length > 256) {
+    const err = new Error(`New password must be between ${NEW_PASSWORD_MIN_LENGTH} and 256 characters.`);
     err.statusCode = 400;
     throw err;
   }
@@ -5864,7 +5867,8 @@ async function handleAuth(req, res, url) {
     const username = normalizeUsername(body.username);
     const password = String(body.password || '');
     if (!enforceRateLimit(req, res, 'login_ip', '', { limit: 40, windowMs: 15 * 60_000 }) ||
-        !enforceRateLimit(req, res, 'login', username, { limit: 8, windowMs: 15 * 60_000 })) return true;
+        !enforceRateLimit(req, res, 'login', username, { limit: 8, windowMs: 15 * 60_000 }) ||
+        !enforceRateLimit(req, res, 'login_account', username, { limit: 30, windowMs: 15 * 60_000 }, { perIp: false })) return true;
     const result = await pool.query(`
       SELECT id, username, password_hash, role, status, created_at, approved_at
       FROM site_users
@@ -6738,7 +6742,10 @@ async function handleApi(req, res, url) {
         sendJson(res, 200, await getPlayerSkins(url));
       } else if (url.pathname === '/api/public/player-signs') {
         assertDatabase();
-        sendJson(res, 200, await getAreaExplorerService().getPlayerSigns(url));
+        // Anyone may read the text, but where a sign stands is for signed-in users only: it gives bases away
+        const result = await getAreaExplorerService().getPlayerSigns(url);
+        if (Array.isArray(result.signs)) result.signs = result.signs.map(({ x, y, z, favorite, ...sign }) => sign);
+        sendJson(res, 200, result);
       } else {
         sendError(res, 404, 'API route not found.');
       }
