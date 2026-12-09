@@ -10446,6 +10446,16 @@ function formatAdminPanelConnectedSince() {
   return `<t:${Math.floor(startTime / 1000)}:R>`;
 }
 
+const EMBED_FIELD_VALUE_LIMIT = 1024;
+
+function clipEmbedFieldValue(value) {
+  const text = String(value ?? '') || '​';
+  if (text.length <= EMBED_FIELD_VALUE_LIMIT) return text;
+  const room = EMBED_FIELD_VALUE_LIMIT - 2;
+  const lineBreak = text.lastIndexOf('\n', room);
+  return `${text.slice(0, lineBreak > room / 2 ? lineBreak : room).trimEnd()}\n…`;
+}
+
 async function buildAdminPanelEmbed() {
   await refreshWheatMagnatePlaytimeDisplay();
   await refreshServerStatusHiddenPlayers();
@@ -10526,7 +10536,9 @@ async function buildAdminPanelEmbed() {
 
   return {
     title: `Admin Panel · ${multiAccountRegistry?.get(discordActiveAccountId)?.displayName || ADMIN_PANEL_BOT_NAME}`,
-    fields,
+    // Discord refuses the whole embed if one field passes 1024 characters (the offline
+    // status description can), so a long value is cut at a line break
+    fields: fields.map(field => ({ ...field, value: clipEmbedFieldValue(field.value) })),
     color: bot?.entity ? 3447003 : shouldReconnect ? 16776960 : 8421504,
     timestamp: new Date()
   };
