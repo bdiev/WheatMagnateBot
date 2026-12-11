@@ -22,6 +22,13 @@ function withReadyPrompt(messages) {
   });
 }
 
+// The busiest loader as the top level shows it, without the per-loader list
+function topStatus(feature) {
+  const { loaders, ...status } = feature.getStatus();
+  assert.ok(Array.isArray(loaders), 'the status lists every loader');
+  return status;
+}
+
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 async function testCompleteCycle() {
@@ -177,7 +184,7 @@ async function testCompleteCycle() {
   assert.equal(stopped,0,'a pearl that did not stay in the chamber is not the new pearl');
   bot.entities.fresh={name:'ender_pearl',position:new Vec3(10.5,64.5,-19.5)};
   await delay(60);
-  assert.deepEqual(feature.getStatus(),{active:false});
+  assert.deepEqual(topStatus(feature),{active:false});
   await delay(0);
   const savedScans = recordedScans.map(params => params[3]).at(-1);
   assert.deepEqual(savedScans,[true],'the chamber is remembered as set again once the new pearl settled');
@@ -376,7 +383,7 @@ async function testNavigationTimeout() {
   assert.deepEqual(chats,[],'the ready prompt is never sent before reaching the hatch');
   assert.match(replies[0].message,/could not approach the trapdoor/i);
   assert.doesNotMatch(replies[0].message,/3404517|674964/,'navigation errors must not expose hatch coordinates');
-  assert.deepEqual(feature.getStatus(),{active:false});
+  assert.deepEqual(topStatus(feature),{active:false});
 }
 
 async function testFalseNavigationSuccessIsRejected() {
@@ -415,7 +422,7 @@ async function testFalseNavigationSuccessIsRejected() {
   assert.equal(gotos,2,'a false successful goto must be retried');
   assert.equal(pathStops,2);
   assert.match(replies[0].message,/stopped before reaching an interactable side/i);
-  assert.deepEqual(feature.getStatus(),{active:false});
+  assert.deepEqual(topStatus(feature),{active:false});
 }
 
 async function testTrapdoorRaycastBoundaryMissDoesNotBlockClick() {
@@ -494,7 +501,7 @@ async function testMissingEnderPearl() {
 
   await feature.handlePrimaryWhisper('bdiev_','Load');
   assert.deepEqual(chats,['/w bdiev_ Your ender pearl is not set.']);
-  assert.deepEqual(feature.getStatus(),{active:false});
+  assert.deepEqual(topStatus(feature),{active:false});
   assert.equal(stopped,1,'the Loader disconnects when no pearl is installed');
   assert.equal(runtime.stopReason,'Pearl Loader ender pearl is not set');
 }
@@ -538,7 +545,7 @@ async function testPearlCheck() {
       ? '/w bdiev_ Your ender pearl is set. Whisper "load" when you need it.'
       : '/w bdiev_ Your ender pearl is not set.']);
     assert.equal(clicked,0,'a check never touches the trapdoor');
-    assert.deepEqual(feature.getStatus(),{active:false});
+    assert.deepEqual(topStatus(feature),{active:false});
     assert.equal(runtime.stopReason,'Pearl Loader check complete');
     assert.equal(logs.length,1);
     assert.equal(logs[0].details.pearlSet,pearlSet);
@@ -678,7 +685,7 @@ async function testReadyConfirmationTimeout() {
     `/w bdiev_ ${READY_PROMPT}`,
     '/w bdiev_ I did not receive an answer, so I am leaving.'
   ]);
-  assert.deepEqual(feature.getStatus(),{active:false});
+  assert.deepEqual(topStatus(feature),{active:false});
   assert.deepEqual(taskStates,['pearl_loader','idle']);
   assert.equal(runtime.stopReason,'Pearl Loader request ended');
 }
@@ -887,7 +894,7 @@ function scanPool(players) {
         const row = scans.get(params.join(' '));
         return { rows:row ? [row] : [] };
       }
-      if (/SELECT DISTINCT pearl_hatch_x/.test(sql)) return { rows:players };
+      if (/SELECT pearl_hatches,pearl_hatch_x/.test(sql)) return { rows:players };
       if (/FROM player_activity pa/.test(sql)) {
         return { rows:players.filter(player => player.username.toLowerCase() === String(params[0]).toLowerCase()) };
       }
@@ -1038,7 +1045,10 @@ async function testWarmLoaderTimeout() {
   runtime.assignTask = () => {};
   const stops = [];
   runtime.stop = async reason => { stops.push(reason); runtime.bot = null; };
-  const players = [{ username:'Alice', pearl_hatch_x:10, pearl_hatch_y:64, pearl_hatch_z:-20 }];
+  const players = [
+    { username:'Alice', pearl_hatch_x:10, pearl_hatch_y:64, pearl_hatch_z:-20 },
+    { username:'Ghost', pearl_hatch_x:12, pearl_hatch_y:64, pearl_hatch_z:-20 }
+  ];
   const feature = createPearlLoaderFeature({
     pool:scanPool(players),
     getRegistry:() => ({load:async () => {},list:() => [loaderAccount]}),
@@ -1052,12 +1062,105 @@ async function testWarmLoaderTimeout() {
   });
   const first = feature.handlePrimaryWhisper('Alice','check');
   await feature.handlePrimaryWhisper('Ghost','load');
+  // Ghost's hatch is removed while Ghost waits, so nobody uses the loader that stayed in game
+  players.pop();
   await first;
-  // Ghost has no hatch, so nobody uses the loader that stayed in game
   await delay(10);
   assert.deepEqual(stops,[],'the loader first stays for the queued player');
   await delay(50);
   assert.deepEqual(stops,['Pearl Loader queue is empty'],'unclaimed, it leaves after the timeout');
+  feature.dispose();
+}
+
+// Several bases: each loader has its own word, its own chambers and its own
+// queue, and they work at the same time
+async function testSeveralBases() {
+  const base = { id:'00000000-0000-4000-8000-0000000000b1', username:'BaseBot', displayName:'Base Bot', role:'pearl_loader', isDefault:false, pearlKeyword:'Base' };
+  const farm = { id:'00000000-0000-4000-8000-0000000000f1', username:'FarmBot', displayName:'Farm Bot', role:'pearl_loader', isDefault:false, pearlKeyword:'farm' };
+  const primary = { id:'00000000-0000-4000-8000-000000000001', username:'Main', role:'general', isDefault:true };
+  const hatchOf = { [base.id]:new Vec3(10,64,-20), [farm.id]:new Vec3(30,64,-20) };
+  const players = [
+    { username:'bdiev_', pearl_hatches:{ [base.id]:{ x:10,y:64,z:-20 }, [farm.id]:{ x:30,y:64,z:-20 } } },
+    { username:'Alice', pearl_hatches:{ [base.id]:{ x:12,y:64,z:-20 } } }
+  ];
+  function makeRuntime(accountId) {
+    const runtime = new EventEmitter();
+    runtime.assignTask = () => {};
+    runtime.stop = async () => { runtime.bot = null; };
+    runtime.connect = () => {
+      const hatch = hatchOf[accountId];
+      runtime.bot = {
+        entity:{ position:hatch.offset(-1,0,0),eyeHeight:1.62 },
+        entities:{
+          a:{ name:'ender_pearl',position:new Vec3(10.5,64.5,-19.5) },
+          b:{ name:'ender_pearl',position:new Vec3(12.5,64.5,-19.5) },
+          c:{ name:'ender_pearl',position:new Vec3(30.5,64.5,-19.5) }
+        },
+        world:{},
+        pathfinder:{
+          setMovements() {},
+          async goto(goal) {
+            const near = goal.goals[0];
+            runtime.bot.entity.position = new Vec3(near.x - 1, near.y, near.z);
+          }
+        },
+        async waitForChunksToLoad() {},
+        blockAt:position => ({ name:'oak_trapdoor',position,getProperties:() => ({ open:true,facing:'west',half:'bottom' }) }),
+        canSeeBlock:() => true,
+        async lookAt() {},
+        chat() {}
+      };
+    };
+    return runtime;
+  }
+  const runtimes = { [base.id]:makeRuntime(base.id), [farm.id]:makeRuntime(farm.id) };
+  const started = [];
+  const replies = [];
+  const feature = createPearlLoaderFeature({
+    pool:scanPool(players),
+    getRegistry:() => ({ load:async () => {},list:() => [primary, base, farm] }),
+    getManager:() => ({
+      get:id => runtimes[id],
+      recreate:async id => { started.push(id); runtimes[id].connect(); }
+    }),
+    sendPrimaryWhisper:async (username,message) => replies.push({ username,message }),
+    movementsFactory:() => ({}),
+    readyTimeoutMs:1_000
+  });
+
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','hello'),false,'an ordinary whisper is not a base word');
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','check this'),false,'"check" with a word that is not a base goes on as a whisper');
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','load'),true);
+  assert.equal(replies.at(-1).message,
+    'You have pearl chambers at several bases: "base", "farm". Whisper "base" for the base you need.',
+    'with chambers at two bases "load" asks which one');
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','load nope'),true);
+  assert.equal(replies.at(-1).message,'There is no Pearl Loader called "nope". Bases: "base", "farm".');
+  assert.equal(await feature.handlePrimaryWhisper('Alice','farm'),true);
+  assert.equal(replies.at(-1).message,'Pearl hatch coordinates at "farm" are not configured. Ask an administrator to add them to your player card.',
+    'a base where the player has no chamber is answered at once');
+  assert.deepEqual(started,[],'nothing connects for an unclear request');
+
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','FARM'),true,'the base word alone loads at that base');
+  assert.equal(await feature.handlePrimaryWhisper('Alice','load'),true,'with one chamber "load" needs no word');
+  assert.deepEqual(started,[farm.id, base.id],'each request goes to the loader of its base');
+  const status = feature.getStatus();
+  const byAccount = Object.fromEntries(status.loaders.map(item => [item.accountId, item]));
+  assert.equal(byAccount[farm.id].username,'bdiev_');
+  assert.equal(byAccount[farm.id].stage,'awaiting_yes');
+  assert.equal(byAccount[base.id].username,'Alice','the other base serves another player at the same time');
+  assert.equal(byAccount[base.id].stage,'awaiting_yes');
+
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','load base'),true);
+  assert.match(replies.at(-1).message,/^Pearl Loader "base" is busy with Alice\. You are #1 in the queue;/,
+    'a busy base queues the player under its own name');
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','cancel farm'),true);
+  assert.equal(replies.at(-1).message,'Your Pearl Loader "farm" request is cancelled.');
+  assert.equal(feature.getStatus().loaders.find(item => item.accountId === farm.id).active,false);
+  assert.equal(feature.getStatus().loaders.find(item => item.accountId === base.id).queue.length,1,
+    'cancelling at one base leaves the place at the other');
+  assert.equal(await feature.handlePrimaryWhisper('bdiev_','cancel'),true,'"cancel" alone calls off the rest');
+  assert.equal(replies.at(-1).message,'You left the Pearl Loader "base" queue.');
   feature.dispose();
 }
 
@@ -1086,5 +1189,6 @@ async function testWarmLoaderTimeout() {
   await testChamberScanAnswersPearl();
   await testBackgroundScanAndEmptyReminder();
   await testWarmLoaderTimeout();
+  await testSeveralBases();
   console.log('Pearl Loader feature tests passed.');
 })().catch(error => { console.error(error); process.exitCode=1; });

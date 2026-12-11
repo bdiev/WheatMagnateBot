@@ -4,13 +4,14 @@ const { pathfinder, Movements } = require('mineflayer-pathfinder');
 const { Goal, GoalCompositeAll, GoalInvert, GoalNear } = require('mineflayer-pathfinder').goals;
 const { Vec3 } = require('vec3');
 const { nextInteractionSequence } = require('../obsidianFarm/interaction-sequence');
+const {
+  PEARL_COMMAND_WORDS, PEARL_KEYWORD_PATTERN, normalizePearlKeyword, pearlKeywordProblem, playerPearlHatches, readPearlHatch: readHatch
+} = require('../../site/pearl-bases');
 
 const PEARL_LOADER_ROLE = 'pearl_loader';
-const LOAD_COMMAND = /^load$/i;
-// Only looks whether the pearl is in its stasis chamber; the trapdoor is not touched
-const CHECK_COMMAND = /^check$/i;
-// Answered from the last chamber scan when there is a recent one, else as "check"
-const PEARL_COMMAND = /^pearl$/i;
+// Player commands (see handlePrimaryWhisper): "load"; "check" only looks
+// whether the pearl is in its stasis chamber; "pearl" is answered from the
+// last chamber scan when there is a recent one, else as "check".
 // Chambers this close to the loader are looked at while it is in game; pearl
 // entities farther away may not be sent by the server, so they are left alone
 const CHAMBER_SCAN_RADIUS = 32;
@@ -265,6 +266,32 @@ function sendPrivateWhisper(bot, username, message) {
   bot.chat(`/w ${safeUsername} ${safeMessage}`);
 }
 
+async function blockAtHatch(bot, hatch) {
+  return bot?.blockAt?.(new Vec3(hatch.x, hatch.y, hatch.z)) || null;
+}
+
+function keywordOf(account) {
+  return normalizePearlKeyword(account?.pearlKeyword);
+}
+
+function loaderName(account) {
+  const keyword = keywordOf(account);
+  return keyword ? `Pearl Loader "${keyword}"` : 'Pearl Loader';
+}
+
+// " at "base"" after a chamber, when the base has a word
+function atBase(account) {
+  const keyword = keywordOf(account);
+  return keyword ? ` at "${keyword}"` : '';
+}
+
+// What a player whispers for a command at this base
+function commandFor(account, command) {
+  const keyword = keywordOf(account);
+  if (!keyword) return command;
+  return command === 'load' ? keyword : `${command} ${keyword}`;
+}
+
 function createPearlLoaderFeature({
   pool,
   getRegistry,
@@ -315,6 +342,7 @@ function createPearlLoaderFeature({
     new GoalLookAtTrapdoor(block, bot.world, { reach })
   ]),
   movementsFactory = bot => new Movements(bot),
+  loaderCacheMs = 15_000,
   setTimer = setTimeout,
   clearTimer = clearTimeout
 } = {}) {
@@ -323,14 +351,9 @@ function createPearlLoaderFeature({
     throw new Error('Pearl Loader requires account registry and bot manager access.');
   }
 
-  let activeJob = null;
-  // The request whose single summary log is still being written. It outlives
-  // activeJob while the loader disconnects so that stop is part of the story.
-  let reportingJob = null;
-  // Players who asked while the loader was busy, first come first served:
-  // { username, usernameKey, requestedAt, expiresAt, timer }
-  const queue = [];
-  let advanceTimer = null;
+  // Each Pearl Loader account stands at its own base and serves its own
+  // players: a lane holds its request, its queue and its warm connection.
+  const lanes = new Map();
 
   // Each request writes one system log when it ends; everything that happened
   // on the way (steps, retries, runtime status changes) goes into its details.
@@ -339,28 +362,6 @@ function createPearlLoaderFeature({
     if (job.timeline.length >= MAX_TIMELINE_ENTRIES) job.timeline.shift();
     const known = Object.fromEntries(Object.entries(details || {}).filter(([, value]) => value != null));
     job.timeline.push({ at:new Date().toISOString(), level, message, ...known });
-  }
-
-  function noteCurrent(level, message, details) {
-    if (reportingJob) note(reportingJob, level, message, details);
-    else log(level, message, details);
-  }
-
-  function writeJobLog(job, level, message, details = {}) {
-    if (reportingJob === job) reportingJob = null;
-    const finishedAt = new Date();
-    const warnings = job.timeline.filter(entry => entry.level === 'warn' || entry.level === 'error').length;
-    log(level === 'info' && warnings ? 'warn' : level, message, {
-      username:job.username,
-      accountId:job.accountId,
-      hatch:job.hatch ? { x:job.hatch.x, y:job.hatch.y, z:job.hatch.z } : null,
-      ...details,
-      startedAt:job.startedAt,
-      finishedAt:finishedAt.toISOString(),
-      durationMs:finishedAt.getTime() - new Date(job.startedAt).getTime(),
-      timeline:job.timeline
-    });
-    if (details.outcome) recordRequest(job, details.outcome, finishedAt);
   }
 
   // Counted separately from the system log, which expires under retention.
@@ -386,15 +387,25 @@ function createPearlLoaderFeature({
     else if (typeof sendPrimaryWhisper === 'function') await sendPrimaryWhisper(username, message);
   };
 
-  async function loaderAccount() {
+  // Every whisper to the primary may be a base word, so the loader list is
+  // kept for a moment; a request itself always reloads it.
+  let loaderCache = null;
+  async function loaderAccounts() {
     const registry = getRegistry();
     await registry?.load?.();
-    return registry?.list?.().find(account => account.role === PEARL_LOADER_ROLE && !account.isDefault) || null;
+    const list = (registry?.list?.() || []).filter(account => account.role === PEARL_LOADER_ROLE && !account.isDefault);
+    loaderCache = { at:Date.now(), list };
+    return list;
   }
 
-  async function loadPlayerHatch(username) {
+  async function knownLoaders() {
+    if (loaderCache && Date.now() - loaderCache.at < loaderCacheMs) return loaderCache.list;
+    return loaderAccounts();
+  }
+
+  async function loadPlayerHatches(username, loaders) {
     const result = await pool.query(`
-      SELECT pa.username,pa.pearl_hatch_x,pa.pearl_hatch_y,pa.pearl_hatch_z
+      SELECT pa.username,pa.pearl_hatches,pa.pearl_hatch_x,pa.pearl_hatch_y,pa.pearl_hatch_z
       FROM player_activity pa
       WHERE LOWER(pa.username)=LOWER($1)
          OR EXISTS (
@@ -406,13 +417,8 @@ function createPearlLoaderFeature({
       LIMIT 1
     `, [username]);
     const player = result.rows[0] || null;
-    if (!player || [player.pearl_hatch_x, player.pearl_hatch_y, player.pearl_hatch_z].some(value => value == null)) return null;
-    return {
-      username: player.username || username,
-      x: Number(player.pearl_hatch_x),
-      y: Number(player.pearl_hatch_y),
-      z: Number(player.pearl_hatch_z)
-    };
+    if (!player) return null;
+    return { username:player.username || username, hatches:playerPearlHatches(player, loaders.map(loader => loader.id)) };
   }
 
   // Chamber scans: what a bot saw at each configured trapdoor. Writes go one
@@ -448,17 +454,24 @@ function createPearlLoaderFeature({
   }
 
   async function loadAllHatches() {
+    // Every chamber at every base: scans are kept by coordinates
     const result = await pool.query(`
-      SELECT DISTINCT pearl_hatch_x,pearl_hatch_y,pearl_hatch_z
+      SELECT pearl_hatches,pearl_hatch_x,pearl_hatch_y,pearl_hatch_z
       FROM player_activity
-      WHERE pearl_hatch_x IS NOT NULL AND pearl_hatch_y IS NOT NULL AND pearl_hatch_z IS NOT NULL
+      WHERE pearl_hatches <> '{}'::jsonb
+         OR (pearl_hatch_x IS NOT NULL AND pearl_hatch_y IS NOT NULL AND pearl_hatch_z IS NOT NULL)
     `);
     const seen = new Set();
     return (result?.rows || [])
-      .map(row => ({ x:Number(row.pearl_hatch_x), y:Number(row.pearl_hatch_y), z:Number(row.pearl_hatch_z) }))
+      .flatMap(row => [
+        ...Object.values(row.pearl_hatches && typeof row.pearl_hatches === 'object' ? row.pearl_hatches : {}),
+        { x:row.pearl_hatch_x, y:row.pearl_hatch_y, z:row.pearl_hatch_z }
+      ])
+      .map(readHatch)
       .filter(hatch => {
+        if (!hatch) return false;
         const key = `${hatch.x} ${hatch.y} ${hatch.z}`;
-        if (![hatch.x, hatch.y, hatch.z].every(Number.isInteger) || seen.has(key)) return false;
+        if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
@@ -569,19 +582,19 @@ function createPearlLoaderFeature({
 
   // "pearl": the primary answers from the last scan and the loader stays
   // offline; without a recent scan the loader goes to look, as for "check"
-  async function answerFromScan(username) {
-    const hatch = await loadPlayerHatch(username);
-    if (!hatch) return false;
+  async function answerFromScan(username, account, hatch, playerName = username) {
     const scan = await loadRecentScan(hatch);
     if (!scan) return false;
     const status = !scan.hatchFound ? 'no trapdoor' : scan.present ? 'set' : 'not set';
+    const at = atBase(account);
     await tellPrimary(username, !scan.hatchFound
-      ? 'There is no trapdoor at your saved pearl hatch coordinates. Ask an administrator to check them.'
+      ? `There is no trapdoor at your saved pearl hatch coordinates${at}. Ask an administrator to check them.`
       : scan.present
-        ? `Your ender pearl is set (checked ${agoText(scan.age)}). Whisper "load" when you need it.`
-        : `Your ender pearl is not set (checked ${agoText(scan.age)}). Whisper "check" to have it looked at now.`);
-    log('info', `Pearl Loader answered the pearl of ${hatch.username} from its last scan: ${status}.`, {
-      username:hatch.username,
+        ? `Your ender pearl${at} is set (checked ${agoText(scan.age)}). Whisper "${commandFor(account, 'load')}" when you need it.`
+        : `Your ender pearl${at} is not set (checked ${agoText(scan.age)}). Whisper "${commandFor(account, 'check')}" to have it looked at now.`);
+    log('info', `${loaderName(account)} answered the pearl of ${playerName} from its last scan: ${status}.`, {
+      username:playerName,
+      accountId:account.id,
       hatch:{ x:hatch.x, y:hatch.y, z:hatch.z },
       pearlSet:scan.present,
       hatchFound:scan.hatchFound,
@@ -594,38 +607,82 @@ function createPearlLoaderFeature({
   // A player who joins while their chamber was last seen empty hears it once
   // from the primary; the reminder is due again only after a pearl was seen
   async function remindEmptyChamber(username) {
-    if (activeJob?.usernameKey === String(username || '').toLowerCase()) return false;
-    const hatch = await loadPlayerHatch(username);
-    if (!hatch) return false;
-    await scanWrites;
-    const where = [hatch.x, hatch.y, hatch.z];
-    const claimed = await pool.query(`
-      UPDATE pearl_chamber_scans SET empty_reminded_at=NOW()
-      WHERE hatch_x=$1 AND hatch_y=$2 AND hatch_z=$3
-        AND pearl_present=FALSE AND hatch_found=TRUE AND empty_reminded_at IS NULL
-      RETURNING checked_at
-    `, where);
-    const row = claimed?.rows?.[0];
-    if (!row?.checked_at) return false;
-    const age = Math.max(0, Date.now() - new Date(row.checked_at).getTime());
-    try {
-      if (typeof sendPrimaryWhisper !== 'function') throw new Error('The primary bot cannot whisper.');
-      await sendPrimaryWhisper(username,
-        `Your pearl chamber is empty (checked ${agoText(age)}). Throw a new ender pearl in so Pearl Loader can bring you back.`);
-    } catch (error) {
-      // Not sent: the next join tries again
-      await pool.query(`
-        UPDATE pearl_chamber_scans SET empty_reminded_at=NULL
+    const key = String(username || '').toLowerCase();
+    const loaders = await knownLoaders();
+    const player = await loadPlayerHatches(username, loaders);
+    if (!player?.hatches.size) return false;
+    let reminded = false;
+    for (const account of loaders) {
+      const hatch = player.hatches.get(account.id);
+      if (!hatch || lanes.get(account.id)?.serves(key)) continue;
+      await scanWrites;
+      const where = [hatch.x, hatch.y, hatch.z];
+      const claimed = await pool.query(`
+        UPDATE pearl_chamber_scans SET empty_reminded_at=NOW()
         WHERE hatch_x=$1 AND hatch_y=$2 AND hatch_z=$3
-      `, where).catch(() => {});
-      throw error;
+          AND pearl_present=FALSE AND hatch_found=TRUE AND empty_reminded_at IS NULL
+        RETURNING checked_at
+      `, where);
+      const row = claimed?.rows?.[0];
+      if (!row?.checked_at) continue;
+      const age = Math.max(0, Date.now() - new Date(row.checked_at).getTime());
+      try {
+        if (typeof sendPrimaryWhisper !== 'function') throw new Error('The primary bot cannot whisper.');
+        await sendPrimaryWhisper(username,
+          `Your pearl chamber${atBase(account)} is empty (checked ${agoText(age)}). Throw a new ender pearl in so Pearl Loader can bring you back.`);
+      } catch (error) {
+        // Not sent: the next join tries again
+        await pool.query(`
+          UPDATE pearl_chamber_scans SET empty_reminded_at=NULL
+          WHERE hatch_x=$1 AND hatch_y=$2 AND hatch_z=$3
+        `, where).catch(() => {});
+        throw error;
+      }
+      log('info', `Reminded ${player.username} that the pearl chamber${atBase(account)} is empty.`, {
+        username:player.username,
+        accountId:account.id,
+        hatch:{ x:hatch.x, y:hatch.y, z:hatch.z },
+        checkedAt:new Date(row.checked_at).toISOString()
+      });
+      reminded = true;
     }
-    log('info', `Reminded ${hatch.username} that the pearl chamber is empty.`, {
-      username:hatch.username,
-      hatch:{ x:hatch.x, y:hatch.y, z:hatch.z },
-      checkedAt:new Date(row.checked_at).toISOString()
+    return reminded;
+  }
+
+  // One base's loader: its request, queue and warm connection
+  function createLane(accountId) {
+  // The loader account as the last request found it (its word, its name)
+  let laneAccount = null;
+  let activeJob = null;
+  // The request whose single summary log is still being written. It outlives
+  // activeJob while the loader disconnects so that stop is part of the story.
+  let reportingJob = null;
+  // Players who asked while the loader was busy, first come first served:
+  // { username, usernameKey, requestedAt, expiresAt, timer }
+  const queue = [];
+  let advanceTimer = null;
+
+  function noteCurrent(level, message, details) {
+    if (reportingJob) note(reportingJob, level, message, details);
+    else log(level, message, details);
+  }
+
+  function writeJobLog(job, level, message, details = {}) {
+    if (reportingJob === job) reportingJob = null;
+    const finishedAt = new Date();
+    const warnings = job.timeline.filter(entry => entry.level === 'warn' || entry.level === 'error').length;
+    log(level === 'info' && warnings ? 'warn' : level, message, {
+      username:job.username,
+      accountId:job.accountId,
+      keyword:keywordOf(laneAccount),
+      hatch:job.hatch ? { x:job.hatch.x, y:job.hatch.y, z:job.hatch.z } : null,
+      ...details,
+      startedAt:job.startedAt,
+      finishedAt:finishedAt.toISOString(),
+      durationMs:finishedAt.getTime() - new Date(job.startedAt).getTime(),
+      timeline:job.timeline
     });
-    return true;
+    if (details.outcome) recordRequest(job, details.outcome, finishedAt);
   }
 
   // A loader kept in game for the next player in the queue; if nobody claims
@@ -710,10 +767,6 @@ function createPearlLoaderFeature({
     movements.allowSprinting = false;
     movements.canOpenDoors = false;
     bot.pathfinder.setMovements?.(movements);
-  }
-
-  async function blockAtHatch(bot, hatch) {
-    return bot?.blockAt?.(new Vec3(hatch.x, hatch.y, hatch.z)) || null;
   }
 
   function isWithinNavigationRange(bot, hatch) {
@@ -1064,24 +1117,24 @@ function createPearlLoaderFeature({
   async function enqueue(username, key, mode) {
     const position = queuePosition(key);
     if (position) {
-      await tellPrimary(username, `You are #${position} in the Pearl Loader queue. Whisper "cancel" to leave it.`);
+      await tellPrimary(username, `You are #${position} in the ${loaderName(laneAccount)} queue. Whisper "cancel" to leave it.`);
       return;
     }
     if (queue.length >= maxQueueLength) {
-      await tellPrimary(username, `Pearl Loader is busy and its queue is full (${maxQueueLength}). Try again later.`);
+      await tellPrimary(username, `${loaderName(laneAccount)} is busy and its queue is full (${maxQueueLength}). Try again later.`);
       return;
     }
     const now = Date.now();
     const entry = { username, usernameKey:key, mode, requestedAt:new Date(now).toISOString(), expiresAt:new Date(now + queueTimeoutMs).toISOString(), timer:null };
     entry.timer = setTimer(() => {
       if (!removeFromQueue(key)) return;
-      log('info', `Pearl Loader queue place of ${username} expired.`, { username, requestedAt:entry.requestedAt });
-      void tellPrimary(username, `Your place in the Pearl Loader queue expired. Whisper "${mode}" to ask again.`).catch(() => {});
+      log('info', `${loaderName(laneAccount)} queue place of ${username} expired.`, { username, accountId, requestedAt:entry.requestedAt });
+      void tellPrimary(username, `Your place in the ${loaderName(laneAccount)} queue expired. Whisper "${commandFor(laneAccount, mode)}" to ask again.`).catch(() => {});
     }, queueTimeoutMs);
     entry.timer?.unref?.();
     queue.push(entry);
     await tellPrimary(username,
-      `Pearl Loader is busy with ${activeJob?.username || 'another player'}. You are #${queue.length} in the queue; ` +
+      `${loaderName(laneAccount)} is busy with ${activeJob?.username || 'another player'}. You are #${queue.length} in the queue; ` +
       `your place is held for ${minutesText(queueTimeoutMs)}. Whisper "cancel" to leave it.`);
   }
 
@@ -1094,7 +1147,7 @@ function createPearlLoaderFeature({
       const next = queue.shift();
       if (!next) return;
       clearTimer(next.timer);
-      void tellPrimary(next.username, 'Your turn: Pearl Loader is on its way to your pearl.').catch(() => {});
+      void tellPrimary(next.username, `Your turn: ${loaderName(laneAccount)} is on its way to your pearl.`).catch(() => {});
       void begin(next.username, next.mode).catch(error =>
         tellPrimary(next.username, `Pearl Loader unavailable: ${error?.message || String(error)}`).catch(() => {}));
     }, 0);
@@ -1103,7 +1156,7 @@ function createPearlLoaderFeature({
   async function cancel(username) {
     const key = String(username || '').toLowerCase();
     if (removeFromQueue(key)) {
-      await tellPrimary(username, 'You left the Pearl Loader queue.');
+      await tellPrimary(username, `You left the ${loaderName(laneAccount)} queue.`);
       return true;
     }
     const job = activeJob;
@@ -1115,7 +1168,7 @@ function createPearlLoaderFeature({
     // Still starting the loader: begin() calls it off as soon as that is done
     if (!job.runtime) job.cancelRequested = true;
     else await cancelJob(job);
-    await tellPrimary(username, 'Your Pearl Loader request is cancelled.').catch(() => {});
+    await tellPrimary(username, `Your ${loaderName(laneAccount)} request is cancelled.`).catch(() => {});
     return true;
   }
 
@@ -1226,10 +1279,13 @@ function createPearlLoaderFeature({
     check();
   }
 
-  async function begin(username, mode = 'load') {
+  // account and loaders: as the whisper that asked found them; a queued
+  // request looks them up again when its turn comes
+  async function begin(username, mode = 'load', { account:knownAccount = null, loaders:knownLoaderList = null } = {}) {
     const key = String(username || '').toLowerCase();
+    if (knownAccount) laneAccount = knownAccount;
     if (activeJob) {
-      if (activeJob.usernameKey === key) await tellPrimary(username, 'Your Pearl Loader request is already in progress. Whisper "cancel" to call it off.');
+      if (activeJob.usernameKey === key) await tellPrimary(username, `Your ${loaderName(laneAccount)} request is already in progress. Whisper "cancel" to call it off.`);
       else await enqueue(username, key, mode);
       return;
     }
@@ -1256,22 +1312,26 @@ function createPearlLoaderFeature({
     };
     activeJob = job;
     try {
-      const hatch = await loadPlayerHatch(username);
-      if (job.cancelRequested) { await cancelJob(job); return; }
-      if (!hatch) {
-        activeJob = null;
-        await tellPrimary(username, 'Pearl hatch coordinates are not configured. Ask an administrator to add them to your player card.');
-        advanceQueue();
-        return;
-      }
-      const account = await loaderAccount();
+      const loaders = knownAccount && knownLoaderList ? knownLoaderList : await loaderAccounts();
+      const account = loaders.find(item => item.id === accountId) || null;
       if (job.cancelRequested) { await cancelJob(job); return; }
       if (!account) {
         activeJob = null;
-        await tellPrimary(username, 'Pearl Loader is not configured. Ask an administrator to assign the Pearl Loader role to one bot.');
+        await tellPrimary(username, `${loaderName(laneAccount)} is no longer a Pearl Loader. Ask an administrator to check the bot roles.`);
         advanceQueue();
         return;
       }
+      laneAccount = account;
+      const player = await loadPlayerHatches(username, loaders);
+      const savedHatch = player?.hatches.get(account.id) || null;
+      if (job.cancelRequested) { await cancelJob(job); return; }
+      if (!savedHatch) {
+        activeJob = null;
+        await tellPrimary(username, `Pearl hatch coordinates${atBase(account)} are not configured. Ask an administrator to add them to your player card.`);
+        advanceQueue();
+        return;
+      }
+      const hatch = { username:player.username, ...savedHatch };
       const manager = getManager();
       Object.assign(job, {
         username:hatch.username || username,
@@ -1324,7 +1384,7 @@ function createPearlLoaderFeature({
       recordScans([{ ...hatch, present:pearlSet }]);
       if (mode === 'check') {
         await sendLastWhisper(job, loaderBot, pearlSet
-          ? 'Your ender pearl is set. Whisper "load" when you need it.'
+          ? `Your ender pearl is set. Whisper "${commandFor(laneAccount, 'load')}" when you need it.`
           : 'Your ender pearl is not set.');
         await finishCheck(job, pearlSet);
         return;
@@ -1358,35 +1418,6 @@ function createPearlLoaderFeature({
     } catch (error) {
       await failJob(job, error);
     }
-  }
-
-  // reply: sends a whisper back from the bot that got this one (the primary when left out)
-  async function handlePrimaryWhisper(username, message, { reply = null } = {}) {
-    const text = cleanWhisperText(message);
-    if (CANCEL_COMMAND.test(text) || LOAD_COMMAND.test(text) || CHECK_COMMAND.test(text) || PEARL_COMMAND.test(text)) {
-      const key = String(username || '').toLowerCase();
-      if (typeof reply === 'function') replyRoutes.set(key, reply);
-      else replyRoutes.delete(key);
-    }
-    // "cancel" is only taken from someone queued or being served; anyone else's goes on as a whisper
-    if (CANCEL_COMMAND.test(text)) return cancel(username);
-    const mode = LOAD_COMMAND.test(text) ? 'load'
-      : CHECK_COMMAND.test(text) ? 'check'
-      : PEARL_COMMAND.test(text) ? 'pearl'
-      : null;
-    if (!mode) return false;
-    try {
-      if (mode !== 'pearl') await begin(username, mode);
-      else {
-        const answered = await answerFromScan(username).catch(error => {
-          console.error('[PearlLoader] Could not read the chamber scan:', error.message);
-          return false;
-        });
-        if (!answered) await begin(username, 'check');
-      }
-    }
-    catch (error) { await tellPrimary(username, `Pearl Loader unavailable: ${error?.message || String(error)}`).catch(() => {}); }
-    return true;
   }
 
   async function handleLoaderWhisper(accountId, username, message) {
@@ -1465,17 +1496,172 @@ function createPearlLoaderFeature({
     clearTimer(advanceTimer);
     advanceTimer = null;
     for (const entry of queue.splice(0)) clearTimer(entry.timer);
-    replyRoutes.clear();
     dropWarmLoader({ stop:false });
   }
 
-  return { handlePrimaryWhisper, handleLoaderWhisper, recordRuntimeEvent, isExpectedPlayer, getStatus, dispose, scanWithBots, remindEmptyChamber, __test:{ isTrapdoor, trapdoorIsOpen, trapdoorInteraction, loadPlayerHatch } };
+  // Busy with or waiting for this player
+  function serves(key) {
+    return activeJob?.usernameKey === key || queuePosition(key) > 0;
+  }
+
+  return { begin, cancel, serves, handleLoaderWhisper, recordRuntimeEvent, isExpectedPlayer, getStatus, dispose };
+  }
+
+  function laneFor(accountId) {
+    let lane = lanes.get(accountId);
+    if (!lane) {
+      lane = createLane(accountId);
+      lanes.set(accountId, lane);
+    }
+    return lane;
+  }
+
+  function baseList(loaders) {
+    return loaders.map(account => keywordOf(account) ? `"${keywordOf(account)}"` : (account.displayName || account.username)).join(', ');
+  }
+
+  // Which base a request is for: the one its word names, else the only base
+  // where the player has a chamber
+  async function request(username, command, keyword) {
+    const loaders = await loaderAccounts();
+    if (!loaders.length) {
+      await tellPrimary(username, 'Pearl Loader is not configured. Ask an administrator to assign the Pearl Loader role to a bot.');
+      return;
+    }
+    let account = null;
+    if (keyword) {
+      account = loaders.find(item => keywordOf(item) === keyword) || null;
+      if (!account) {
+        const named = loaders.filter(keywordOf);
+        await tellPrimary(username, named.length
+          ? `There is no Pearl Loader called "${keyword}". Bases: ${baseList(named)}.`
+          : `There is no Pearl Loader called "${keyword}".`);
+        return;
+      }
+    }
+    const player = await loadPlayerHatches(username, loaders);
+    const hatches = player?.hatches || new Map();
+    if (!account) {
+      const withChamber = loaders.filter(item => hatches.has(item.id));
+      if (!withChamber.length) {
+        await tellPrimary(username, 'Pearl hatch coordinates are not configured. Ask an administrator to add them to your player card.');
+        return;
+      }
+      if (withChamber.length > 1) {
+        const example = withChamber.find(keywordOf) || withChamber[0];
+        await tellPrimary(username,
+          `You have pearl chambers at several bases: ${baseList(withChamber)}. ` +
+          `Whisper "${commandFor(example, command)}" for the base you need.`);
+        return;
+      }
+      [account] = withChamber;
+    } else if (!hatches.has(account.id)) {
+      await tellPrimary(username, `Pearl hatch coordinates${atBase(account)} are not configured. Ask an administrator to add them to your player card.`);
+      return;
+    }
+    if (command === 'pearl') {
+      const hatch = hatches.get(account.id);
+      const answered = hatch
+        ? await answerFromScan(username, account, hatch, player.username || username).catch(error => {
+          console.error('[PearlLoader] Could not read the chamber scan:', error.message);
+          return false;
+        })
+        : false;
+      if (answered) return;
+      command = 'check';
+    }
+    await laneFor(account.id).begin(username, command, { account, loaders });
+  }
+
+  // "cancel" without a word calls off everything the player asked for
+  async function cancelRequests(username, keyword) {
+    let targets = [...lanes.entries()];
+    if (keyword) {
+      const account = (await knownLoaders()).find(item => keywordOf(item) === keyword);
+      targets = targets.filter(([accountId]) => accountId === account?.id);
+    }
+    let handled = false;
+    for (const [, lane] of targets) {
+      if (await lane.cancel(username)) handled = true;
+    }
+    return handled;
+  }
+
+  // Whispered to the primary (or another general bot):
+  //   load | check | pearl | cancel, each with an optional base word,
+  //   or the base word alone, which loads at that base.
+  // reply: sends a whisper back from the bot that got this one (the primary when left out)
+  async function handlePrimaryWhisper(username, message, { reply = null } = {}) {
+    const words = cleanWhisperText(message).toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length || words.length > 2) return false;
+    let [command, keyword = null] = words;
+    if (!PEARL_COMMAND_WORDS.includes(command)) {
+      // Any other single word is ours only when it names a base
+      if (words.length !== 1 || !PEARL_KEYWORD_PATTERN.test(command)) return false;
+      const loaders = await knownLoaders().catch(() => []);
+      if (!loaders.some(account => keywordOf(account) === command)) return false;
+      keyword = command;
+      command = 'load';
+    } else if (keyword) {
+      if (!PEARL_KEYWORD_PATTERN.test(keyword)) return false;
+      // "load <word>" is plainly meant for us and hears about a wrong word;
+      // "check this" and the like go on as an ordinary whisper
+      if (command !== 'load') {
+        const loaders = await knownLoaders().catch(() => []);
+        if (!loaders.some(account => keywordOf(account) === keyword)) return false;
+      }
+    }
+    const key = String(username || '').toLowerCase();
+    if (typeof reply === 'function') replyRoutes.set(key, reply);
+    else replyRoutes.delete(key);
+    // "cancel" is only taken from someone queued or being served; anyone else's goes on as a whisper
+    if (command === 'cancel') return cancelRequests(username, keyword);
+    try { await request(username, command, keyword); }
+    catch (error) { await tellPrimary(username, `Pearl Loader unavailable: ${error?.message || String(error)}`).catch(() => {}); }
+    return true;
+  }
+
+  async function handleLoaderWhisper(accountId, username, message) {
+    const lane = lanes.get(accountId);
+    return lane ? lane.handleLoaderWhisper(accountId, username, message) : false;
+  }
+
+  function recordRuntimeEvent(accountId, level, message, details = {}) {
+    return lanes.get(accountId)?.recordRuntimeEvent(accountId, level, message, details) || false;
+  }
+
+  function isExpectedPlayer(accountId, username) {
+    return lanes.get(accountId)?.isExpectedPlayer(accountId, username) || false;
+  }
+
+  // loaders: every lane by account. The top level repeats the busiest lane,
+  // as it was when there was only one loader.
+  function getStatus() {
+    const loaders = [...lanes.entries()].map(([accountId, lane]) => ({ accountId, ...lane.getStatus() }));
+    const main = loaders.find(status => status.active) ||
+      loaders.find(status => status.queue || status.warm) || null;
+    const { accountId:_idle, ...idle } = main && !main.active ? main : {};
+    return { ...(main?.active ? main : { active:false, ...idle }), loaders };
+  }
+
+  function dispose() {
+    for (const lane of lanes.values()) lane.dispose();
+    lanes.clear();
+    replyRoutes.clear();
+  }
+
+  return { handlePrimaryWhisper, handleLoaderWhisper, recordRuntimeEvent, isExpectedPlayer, getStatus, dispose, scanWithBots, remindEmptyChamber, __test:{ isTrapdoor, trapdoorIsOpen, trapdoorInteraction, loadPlayerHatches } };
 }
 
 module.exports = {
   CHAMBER_SCAN_MAX_AGE_MS,
   CHAMBER_SCAN_RADIUS,
+  PEARL_COMMAND_WORDS,
+  PEARL_KEYWORD_PATTERN,
   PEARL_LOADER_ROLE,
+  normalizePearlKeyword,
+  pearlKeywordProblem,
+  readHatch,
   QUEUE_TIMEOUT_MS,
   PEARL_RELOAD_REMINDERS,
   PEARL_SEARCH_RADIUS,

@@ -224,6 +224,7 @@ async function main(){
     cleanAccountInput:input=>input,
     readJsonBody:async()=>newAccount,
     pickUniqueAccountColor:()=> '#abcdef',
+    settlePearlKeyword:()=>{},
     recordSystemLog:async()=>{}
   });
   const created=await handleAccounts({method:'POST'},{role:'admin',username:'Admin'},new URL('http://localhost/api/accounts'));

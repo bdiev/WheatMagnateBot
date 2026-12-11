@@ -193,6 +193,8 @@ function createPlayerActivityRepository({ pool, ignoredFallback = [], getBot = (
             pearl_hatch_x = COALESCE(target.pearl_hatch_x,source.pearl_hatch_x),
             pearl_hatch_y = COALESCE(target.pearl_hatch_y,source.pearl_hatch_y),
             pearl_hatch_z = COALESCE(target.pearl_hatch_z,source.pearl_hatch_z),
+            -- A chamber the kept row has at a base wins over the merged row's
+            pearl_hatches = COALESCE(source.pearl_hatches,'{}'::jsonb) || COALESCE(target.pearl_hatches,'{}'::jsonb),
             admin_tags = ARRAY(
               SELECT DISTINCT tag
               FROM UNNEST(COALESCE(target.admin_tags,'{}'::text[]) || COALESCE(source.admin_tags,'{}'::text[])) tag

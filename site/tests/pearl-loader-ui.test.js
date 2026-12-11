@@ -15,14 +15,22 @@ const siteMigration = fs.readFileSync(path.join(root,'site','migrations','040_pe
 
 assert.equal(botMigration,siteMigration,'the bot and site must install the same Pearl Loader schema');
 assert.match(html,/name="role"[\s\S]*value="pearl_loader">Pearl Loader/);
-assert.match(html,/id="adminPlayerPearlHatchX"[\s\S]*id="adminPlayerPearlHatchY"[\s\S]*id="adminPlayerPearlHatchZ"/);
+assert.match(html,/<fieldset class="pearl-hatch-fields">[\s\S]*id="adminPlayerPearlHatches"/,'the player card has one coordinate block per base');
+assert.match(app,/data-pearl-axis="\$\{axis\}"/,'each base block has X, Y and Z inputs');
+assert.match(html,/name="pearlKeyword"/,'a Pearl Loader account has a base word');
+assert.match(app,/field\.hidden = form\.elements\.role\.value !== 'pearl_loader'/,'the word field shows only for a Pearl Loader');
 assert.match(app,/role:data\.get\('role'\)/);
-assert.match(app,/patch\.pearlHatch = values\.pearlHatch/);
-assert.match(server,/Only one bot can have the Pearl Loader role/);
+assert.match(app,/if \(Object\.keys\(pearlHatches\)\.length\) patch\.pearlHatches = pearlHatches;/,'only changed bases are saved');
+assert.doesNotMatch(server,/Only one bot can have the Pearl Loader role/,'there can be a Pearl Loader per base');
+assert.match(server,/already uses the word/,'two loaders cannot share a word');
+for (const file of ['101_pearl_loader_bases.sql']) {
+  assert.equal(fs.readFileSync(path.join(root,'database','migrations',file),'utf8'),fs.readFileSync(path.join(root,'site','migrations',file),'utf8'),
+    `the bot and site must install the same ${file}`);
+}
+assert.match(fs.readFileSync(path.join(root,'site','migrations','101_pearl_loader_bases.sql'),'utf8'),/DROP INDEX IF EXISTS bot_accounts_one_pearl_loader_idx/);
 assert.match(server,/Pearl Loader can connect only in response to a player Load request/);
 assert.match(bot,/accounts[\s\S]*\.filter\(item => item\.enabled && !item\.isDefault\)[\s\S]*\.filter\(item => item\.role !== PEARL_LOADER_ROLE\)/,
   'Pearl Loader must not auto-start with managed accounts');
-assert.match(botMigration,/UNIQUE INDEX[\s\S]*role = 'pearl_loader'/i);
 const counterMigration = fs.readFileSync(path.join(root,'database','migrations','062_pearl_loader_requests.sql'),'utf8');
 assert.equal(counterMigration,fs.readFileSync(path.join(root,'site','migrations','062_pearl_loader_requests.sql'),'utf8'),
   'the bot and site must install the same Pearl Loader counter schema');
@@ -34,14 +42,15 @@ for (const file of ['093_pearl_chamber_scans.sql','094_pearl_chamber_scan_detail
   assert.equal(fs.readFileSync(path.join(root,'database','migrations',file),'utf8'),
     fs.readFileSync(path.join(root,'site','migrations',file),'utf8'),`the bot and site must install the same ${file}`);
 }
-assert.match(html,/id="adminPlayerPearlHatchZ"[\s\S]*id="adminPlayerPearlChamber"/,'the player card shows the chamber state under the hatch coordinates');
-assert.match(server,/pearlHatch: profileHatch\(profile\),\s*pearlChamber/,'the admin player profile carries the chamber state');
+assert.match(app,/'<\/div><p class="pearl-chamber-status" hidden><\/p>'/,'each base block shows the chamber state under its coordinates');
+assert.match(server,/pearlHatches = includeAdminFields\s*\?\s*await withPearlChambers\(/,'the admin player profile carries the chamber state of every base');
 assert.match(app,/no_trapdoor: 'No trapdoor'/);
 assert.match(bot,/pearlLoaderFeature\?\.scanWithBots\(/,'bots in game keep the chamber scan fresh');
 assert.match(bot,/pearlLoaderFeature\?\.remindEmptyChamber\(/,'joining players hear about an empty chamber');
 // The Pearl Loader page
 assert.match(html,/data-tab="pearl-loader"[^>]*>Pearl Loader</,'the Pearl Loader has its own page in the menu');
-assert.match(html,/id="tab-pearl-loader"[\s\S]*id="pearlLoaderSteps"[\s\S]*id="pearlLoaderQueueNote"[\s\S]*id="pearlChambers"[\s\S]*id="pearlLoaderRecent"/);
+assert.match(html,/id="tab-pearl-loader"[\s\S]*id="pearlLoaderBars"[\s\S]*id="pearlLoaderSteps"[\s\S]*id="pearlLoaderQueueNote"[\s\S]*id="pearlChambers"[\s\S]*id="pearlLoaderRecent"/);
+assert.match(app,/renderPearlLoaderBars\(data\.loaders \|\| \[\]\)/,'one status line per Pearl Loader');
 assert.doesNotMatch(html,/id="pearlLoaderQueue"/,'queues are rare, so there is no separate queue panel');
 assert.doesNotMatch(css(),/pearl-hero-sky|pearl-orb|pearl-twinkle/,'the page uses the site look, without the End-sky decoration');
 assert.doesNotMatch(html,/adminPearlChambers/,'the chamber list moved out of Control center');

@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=364">
+  <link rel="stylesheet" href="/styles.css?v=365">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -281,19 +281,8 @@
           <label class="account-field">Tags<input id="adminPlayerTags" name="tags" maxlength="659" placeholder="trusted, builder, Our Bot"><small>Comma-separated, up to 20 tags. <code>Our Bot</code> hides this profile from Server Status → Nearby and Whitelist online.</small></label>
           <fieldset class="pearl-hatch-fields">
             <legend>Pearl hatch coordinates</legend>
-            <div class="pearl-hatch-coordinate-row">
-              <label class="account-field pearl-coordinate-field"><span>X</span><input id="adminPlayerPearlHatchX" name="pearlHatchX" type="number" step="1" placeholder="—"></label>
-              <label class="account-field pearl-coordinate-field"><span>Y</span><input id="adminPlayerPearlHatchY" name="pearlHatchY" type="number" step="1" placeholder="—"></label>
-              <label class="account-field pearl-coordinate-field"><span>Z</span><input id="adminPlayerPearlHatchZ" name="pearlHatchZ" type="number" step="1" placeholder="—"></label>
-            </div>
-            <p id="adminPlayerPearlChamber" class="pearl-chamber-status" hidden></p>
-            <div class="pearl-hatch-footer">
-              <small>Empty coordinates disable Pearl Loader for this player. Apply with Save changes.</small>
-              <button id="adminPlayerPearlHatchReset" class="ghost-button pearl-hatch-reset" type="button" aria-label="Reset coordinates" title="Reset coordinates">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6"/></svg>
-                Reset
-              </button>
-            </div>
+            <div id="adminPlayerPearlHatches" class="pearl-hatch-bases"></div>
+            <small class="pearl-hatch-note">One chamber per base. Empty coordinates disable that base's Pearl Loader for this player. Apply with Save changes.</small>
           </fieldset>
           <p class="account-auth-note">The bot maintains identity, activity, playtime, and stats.</p>
           <div class="account-modal-actions"><button id="adminPlayerEditCancel" class="ghost-button" type="button">Cancel</button><button id="adminPlayerEditSubmit" type="submit">Save changes</button></div>
@@ -319,7 +308,8 @@
           <label class="account-field">Display name<input name="displayName" required maxlength="96"></label>
           <label class="account-field">Minecraft username<input name="username" required maxlength="16" pattern="[A-Za-z0-9_]{1,16}"></label>
           <label class="account-field">Authentication<select name="authType"><option value="microsoft">Microsoft device code</option><option value="offline">Offline</option></select></label>
-          <label class="account-field">Bot role<select name="role"><option value="general">General bot</option><option value="pearl_loader">Pearl Loader</option></select><small>Only one bot can be Pearl Loader. It connects only for a Load request and disconnects after completing it; mining, combat and follow actions are disabled.</small></label>
+          <label class="account-field">Bot role<select name="role"><option value="general">General bot</option><option value="pearl_loader">Pearl Loader</option></select><small>A Pearl Loader stands at one base. It connects only for a Load request and disconnects after completing it; mining, combat and follow actions are disabled.</small></label>
+          <label id="accountPearlKeywordField" class="account-field" hidden>Pearl Loader word<input name="pearlKeyword" maxlength="32" autocomplete="off" spellcheck="false" placeholder="base"><small>Players whisper this word to the primary bot to load their pearl at this base, for example <code>/w Bot base</code>. Each base has its own word; <code>load</code> alone works for players with a chamber at one base only.</small></label>
           <div class="account-form-row"><label class="account-field">Server<input name="host" required maxlength="255" placeholder="oldfag.org"></label><label class="account-field">Port (optional)<input name="port" type="number" min="1" max="65535" placeholder="25565"></label></div>
           <label class="account-field">Minecraft version<input name="minecraftVersion" maxlength="32" placeholder="Auto-detect"></label>
           <label class="account-field account-color-field">Account color<input name="color" type="color" value="#f1c232"></label>
@@ -1011,8 +1001,9 @@
         </div>
       </section>
 
-      <section id="tab-pearl-loader" class="tab-panel admin-only" data-panel="pearl-loader" data-pearl-state="offline" data-pearl-loading="true" aria-busy="true" hidden>
-        <section class="panel pearl-bar" aria-label="Pearl Loader status">
+      <section id="tab-pearl-loader" class="tab-panel admin-only" data-panel="pearl-loader" data-pearl-loading="true" aria-busy="true" hidden>
+        <div id="pearlLoaderBars" class="pearl-bars">
+        <section class="panel pearl-bar" data-pearl-state="offline" aria-label="Pearl Loader status">
           <span class="pearl-bar-icon" aria-hidden="true"><img src="/items/Ender_Pearl.png" alt="" width="24" height="24"></span>
           <span class="pearl-bar-state"><i aria-hidden="true"></i><strong id="pearlLoaderState">-</strong></span>
           <span id="pearlLoaderPlayer" class="pearl-chip" hidden><img id="pearlLoaderPlayerHead" src="" alt="" width="20" height="20"><span id="pearlLoaderPlayerName">-</span></span>
@@ -1024,11 +1015,12 @@
             <li data-pearl-step="teleport" title="Teleport"></li>
             <li data-pearl-step="reload" title="New pearl"></li>
           </ol>
-          <span id="pearlLoaderStatus" class="pearl-bar-status" aria-live="polite">Waits offline until a player whispers "load", "check" or "pearl".</span>
+          <span id="pearlLoaderStatus" class="pearl-bar-status" aria-live="polite">Waits offline until a player whispers its word, "load", "check" or "pearl".</span>
           <span class="pearl-bar-grow"></span>
-          <span id="pearlLoaderQueueNote" class="pearl-bar-meta" hidden></span>
-          <span id="pearlLoaderAccount" class="pearl-bar-meta">No bot has the Pearl Loader role.</span>
+          <span id="pearlLoaderQueueNote" class="pearl-bar-meta pearl-bar-queue" hidden></span>
+          <span id="pearlLoaderAccount" class="pearl-bar-meta pearl-bar-account">No bot has the Pearl Loader role.</span>
         </section>
+        </div>
 
         <section class="panel pearl-nums" aria-label="Pearl Loader totals">
           <div class="pearl-num"><span class="stat-label">Loads</span><strong id="pearlLoaderLoads">-</strong><small id="pearlLoaderLoadsDetail">all time</small></div>
@@ -2098,6 +2090,6 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=424" defer></script>
+    <script src="/app.js?v=425" defer></script>
   </body>
 </html>

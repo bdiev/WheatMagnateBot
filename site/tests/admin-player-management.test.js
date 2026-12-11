@@ -15,6 +15,13 @@ const {
 const playerUuid = '11111111-1111-4111-8111-111111111111';
 const admin = { id: '7', username: 'SiteAdmin', role: 'admin', status: 'approved' };
 
+const BASE = '00000000-0000-4000-8000-0000000000b1';
+const FARM = '00000000-0000-4000-8000-0000000000f1';
+const loaders = [
+  { id: BASE, username: 'BaseBot', display_name: 'Base Bot', pearl_keyword: 'base' },
+  { id: FARM, username: 'FarmBot', display_name: 'Farm Bot', pearl_keyword: 'farm' }
+];
+
 function fakeDatabase(player = null) {
   let current = player ? { ...player } : null;
   const statements = [];
@@ -29,16 +36,19 @@ function fakeDatabase(player = null) {
       if (compact.startsWith('UPDATE player_activity SET')) {
         const notesMatch = compact.match(/admin_notes=\$(\d+)/);
         const tagsMatch = compact.match(/admin_tags=\$(\d+)/);
-        const hatchXMatch = compact.match(/pearl_hatch_x=\$(\d+)/);
-        const hatchYMatch = compact.match(/pearl_hatch_y=\$(\d+)/);
-        const hatchZMatch = compact.match(/pearl_hatch_z=\$(\d+)/);
+        const hatchesMatch = compact.match(/pearl_hatches=\$(\d+)::jsonb/);
         if (notesMatch) current.admin_notes = params[Number(notesMatch[1]) - 1];
         if (tagsMatch) current.admin_tags = params[Number(tagsMatch[1]) - 1];
-        if (hatchXMatch) current.pearl_hatch_x = params[Number(hatchXMatch[1]) - 1];
-        if (hatchYMatch) current.pearl_hatch_y = params[Number(hatchYMatch[1]) - 1];
-        if (hatchZMatch) current.pearl_hatch_z = params[Number(hatchZMatch[1]) - 1];
+        if (hatchesMatch) current.pearl_hatches = JSON.parse(params[Number(hatchesMatch[1]) - 1]);
+        if (/pearl_hatch_x=NULL,pearl_hatch_y=NULL,pearl_hatch_z=NULL/.test(compact)) {
+          current.pearl_hatch_x = current.pearl_hatch_y = current.pearl_hatch_z = null;
+        }
         return { rows: [{ ...current }], rowCount: 1 };
       }
+      if (compact.startsWith('SELECT id, username, display_name, pearl_keyword FROM bot_accounts')) {
+        return { rows: loaders.map(loader => ({ ...loader })), rowCount: loaders.length };
+      }
+      if (compact.includes('FROM pearl_chamber_scans scan')) return { rows: [], rowCount: 0 };
       if (compact.startsWith('SELECT LOWER(own_name.username)')) {
         return { rows: [{ username_key: 'oldname' }, { username_key: current.username.toLowerCase() }], rowCount: 2 };
       }
@@ -60,19 +70,44 @@ function fakeDatabase(player = null) {
 async function testAdminEdit() {
   const database = fakeDatabase({
     id: '42', username: 'CurrentName', player_uuid: playerUuid,
-    is_online: false, admin_notes: '', admin_tags: []
+    is_online: false, admin_notes: '', admin_tags: [],
+    pearl_hatches: { [FARM]: { x:1,y:2,z:3 } }
   });
   const audits = [];
   const result = await patchAdminPlayer(admin, playerUuid, {
     notes: 'Keep an eye on build activity.', tags: ['Builder', 'trusted'],
-    pearlHatch: { x:120,y:64,z:-42 }
+    pearlHatches: { [BASE]: { x:120,y:64,z:-42 } }
   }, database, entry => audits.push(entry));
   assert.equal(result.player.notes, 'Keep an eye on build activity.');
   assert.deepEqual(result.player.tags, ['Builder', 'trusted']);
-  assert.deepEqual(result.player.pearlHatch, { x:120,y:64,z:-42 });
+  assert.deepEqual(result.player.pearlHatches.map(entry => [entry.keyword, entry.hatch]),
+    [['base', { x:120,y:64,z:-42 }], ['farm', { x:1,y:2,z:3 }]], 'a chamber is saved per base; the other base keeps its own');
   const update = database.statements.find(statement => statement.sql.startsWith('UPDATE player_activity SET'));
-  assert.match(update.sql, /admin_notes=\$1,admin_tags=\$2::text\[\],pearl_hatch_x=\$3,pearl_hatch_y=\$4,pearl_hatch_z=\$5/, 'PATCH must update only allowlisted submitted fields');
-  assert.deepEqual(audits[0].details.changedFields, ['notes', 'tags', 'pearlHatch']);
+  assert.match(update.sql, /admin_notes=\$1,admin_tags=\$2::text\[\],pearl_hatches=\$3::jsonb,pearl_hatch_x=NULL/, 'PATCH must update only allowlisted submitted fields');
+  assert.deepEqual(audits[0].details.changedFields, ['notes', 'tags', 'pearlHatches']);
+
+  await patchAdminPlayer(admin, playerUuid, { pearlHatches: { [FARM]: null } }, database, () => {});
+  assert.deepEqual(database.player.pearl_hatches, { [BASE]: { x:120,y:64,z:-42 } }, 'empty coordinates remove the chamber at that base');
+
+  // A hatch saved before there were several loaders belongs to the only loader
+  const legacy = fakeDatabase({
+    id: '43', username: 'OldHatch', player_uuid: playerUuid, admin_notes: '', admin_tags: [],
+    pearl_hatches: {}, pearl_hatch_x: 5, pearl_hatch_y: 6, pearl_hatch_z: 7
+  });
+  loaders.splice(1, 1);
+  try {
+    await patchAdminPlayer(admin, playerUuid, { notes: 'x' }, legacy, () => {});
+    const legacyResult = await patchAdminPlayer(admin, playerUuid, { pearlHatches: {} }, legacy, () => {});
+    assert.deepEqual(legacyResult.player.pearlHatches[0].hatch, { x:5,y:6,z:7 });
+    assert.deepEqual(legacy.player.pearl_hatches, { [BASE]: { x:5,y:6,z:7 } }, 'saving moves the old hatch to its loader');
+    assert.equal(legacy.player.pearl_hatch_x, null);
+  } finally {
+    loaders.push({ id: FARM, username: 'FarmBot', display_name: 'Farm Bot', pearl_keyword: 'farm' });
+  }
+  await assert.rejects(
+    patchAdminPlayer(admin, playerUuid, { pearlHatches: { '00000000-0000-4000-8000-000000000099': { x:1,y:2,z:3 } } }, database, () => {}),
+    error => error.statusCode === 409, 'coordinates are saved only for a Pearl Loader'
+  );
   assert.doesNotMatch(JSON.stringify(audits[0]), /Keep an eye/, 'audit logs must not include note contents');
 }
 
@@ -81,9 +116,11 @@ async function testEditValidationAndAuthorization() {
   assert.throws(() => normalizeAdminPlayerPatch({ username: 'ForgedName' }), /cannot be edited/);
   assert.throws(() => normalizeAdminPlayerPatch({ notes: 123 }), /Notes must be text/);
   assert.throws(() => normalizeAdminPlayerPatch({ tags: ['bad/tag'] }), /Each tag must be/);
-  assert.deepEqual(normalizeAdminPlayerPatch({ pearlHatch:{x:'10',y:64,z:-20} }), { pearlHatch:{x:10,y:64,z:-20} });
-  assert.deepEqual(normalizeAdminPlayerPatch({ pearlHatch:null }), { pearlHatch:null });
-  assert.throws(() => normalizeAdminPlayerPatch({ pearlHatch:{x:'',y:64,z:-20} }), /integer X, Y and Z/);
+  assert.deepEqual(normalizeAdminPlayerPatch({ pearlHatches:{ [BASE]:{x:'10',y:64,z:-20} } }), { pearlHatches:{ [BASE]:{x:10,y:64,z:-20} } });
+  assert.deepEqual(normalizeAdminPlayerPatch({ pearlHatches:{ [BASE]:null } }), { pearlHatches:{ [BASE]:null } });
+  assert.throws(() => normalizeAdminPlayerPatch({ pearlHatches:{ [BASE]:{x:'',y:64,z:-20} } }), /integer X, Y and Z/);
+  assert.throws(() => normalizeAdminPlayerPatch({ pearlHatches:{ base:{x:1,y:64,z:-20} } }), /invalid Pearl Loader/);
+  assert.throws(() => normalizeAdminPlayerPatch({ pearlHatch:{x:1,y:64,z:-20} }), /cannot be edited/);
   assert.deepEqual(adminPlayerIdentity(playerUuid), { type: 'uuid', value: playerUuid });
   assert.deepEqual(adminPlayerIdentity('42'), { type: 'id', value: '42' });
   assert.throws(() => adminPlayerIdentity('CurrentName'), error => error.statusCode === 404);
@@ -127,6 +164,8 @@ async function testAdminPlayerSortingAndOptimizedQuery() {
   const calls = [];
   const database = {
     async query(sql, params) {
+      // The Pearl Loader list is not part of the player query being checked
+      if (/FROM bot_accounts/.test(sql)) return { rows: [] };
       const callIndex = calls.length;
       calls.push({ sql: String(sql).replace(/\s+/g, ' ').trim(), params });
       return {

@@ -50,7 +50,8 @@ async function createHarness() {
       admin_tags TEXT[] NOT NULL DEFAULT '{}',
       pearl_hatch_x INTEGER,
       pearl_hatch_y INTEGER,
-      pearl_hatch_z INTEGER
+      pearl_hatch_z INTEGER,
+      pearl_hatches JSONB NOT NULL DEFAULT '{}'::jsonb
     );
     CREATE UNIQUE INDEX player_activity_username_lower_unique_idx
       ON player_activity (LOWER(username));

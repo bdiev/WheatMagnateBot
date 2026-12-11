@@ -65,7 +65,7 @@ async function run() {
     assert.equal(profile.totalSeconds, 7200);
     assert.equal(profile.chat.recentMessages[0].message, 'Hello from Minecraft!');
     assert.equal(profile.gameSessions.length, 1);
-    for (const field of ['adminNotes', 'adminTags', 'pearlHatch', 'identityKey', 'id']) assert.equal(Object.hasOwn(profile, field), false);
+    for (const field of ['adminNotes', 'adminTags', 'pearlHatch', 'pearlHatches', 'identityKey', 'id']) assert.equal(Object.hasOwn(profile, field), false);
     const chatQuery = queries.find(query => query.sql.includes('recent_messages'));
     assert.equal((chatQuery.sql.match(/AND \(is_visible = TRUE\)/g) || []).length, 2, 'both UUID and legacy-name chat must filter hidden messages before pagination');
     assert.equal(chatQuery.params[2], '11');

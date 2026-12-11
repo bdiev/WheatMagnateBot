@@ -2316,6 +2316,7 @@ async function initDatabase() {
     await pool.query('ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatch_x INTEGER');
     await pool.query('ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatch_y INTEGER');
     await pool.query('ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatch_z INTEGER');
+    await pool.query(`ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatches JSONB NOT NULL DEFAULT '{}'::jsonb`);
     await pool.query(`
       UPDATE player_activity
       SET registration_at = COALESCE(last_online, last_seen, NOW())

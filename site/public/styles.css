@@ -12330,8 +12330,13 @@ body.kill-aura-modal-open {
 .pearl-hatch-coordinate-row .pearl-coordinate-field input { min-width:0; height:26px; min-height:26px; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:16px; font-weight:500; line-height:1.4; font-variant-numeric:tabular-nums; appearance:textfield; -moz-appearance:textfield; }
 .pearl-coordinate-field input::-webkit-inner-spin-button,
 .pearl-coordinate-field input::-webkit-outer-spin-button { margin:0; -webkit-appearance:none; }
-.pearl-hatch-footer { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:10px; }
-.pearl-hatch-footer small { flex:1; min-width:0; color:var(--muted); font-size:12px; line-height:1.5; }
+.pearl-hatch-bases { display:grid; gap:12px; }
+.pearl-hatch-base + .pearl-hatch-base { padding-top:12px; border-top:1px solid var(--line); }
+.pearl-hatch-base-head { display:flex; align-items:center; gap:8px; min-width:0; margin-bottom:8px; }
+.pearl-hatch-base-head strong { color:var(--text); font-size:13px; }
+.pearl-hatch-base-head span { flex:1; min-width:0; overflow:hidden; color:var(--muted); font-size:12px; white-space:nowrap; text-overflow:ellipsis; }
+.pearl-hatch-note { display:block; margin-top:10px; color:var(--muted); font-size:12px; line-height:1.5; }
+.pearl-hatch-empty { margin:0; color:var(--muted); font-size:12px; line-height:1.5; }
 .pearl-hatch-reset { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; gap:5px; width:auto; min-width:0; min-height:36px; padding:7px 9px; border:2px solid var(--line); border-radius:4px; color:var(--muted); background:transparent; font-size:12px; white-space:nowrap; touch-action:manipulation; }
 .pearl-hatch-reset:hover { color:var(--text); border-color:var(--muted); background:var(--panel-soft); }
 .pearl-hatch-reset:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
@@ -17650,13 +17655,16 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* Pearl Loader page: compact, one status line, numbers in a row, two tables */
-#tab-pearl-loader {
+#tab-pearl-loader .pearl-bar {
   --pearl-state: var(--muted);
 }
 
-#tab-pearl-loader[data-pearl-state="active"] { --pearl-state: var(--accent); }
-#tab-pearl-loader[data-pearl-state="warm"] { --pearl-state: #4b91e5; }
-#tab-pearl-loader[data-pearl-state="unassigned"] { --pearl-state: var(--warn); }
+#tab-pearl-loader .pearl-bar[data-pearl-state="active"] { --pearl-state: var(--accent); }
+#tab-pearl-loader .pearl-bar[data-pearl-state="warm"] { --pearl-state: #4b91e5; }
+#tab-pearl-loader .pearl-bar[data-pearl-state="unassigned"] { --pearl-state: var(--warn); }
+
+/* One status line per Pearl Loader (one per base) */
+#tab-pearl-loader .pearl-bars { display: grid; gap: 8px; }
 
 #tab-pearl-loader.active { gap: 16px; }
 #tab-pearl-loader > *,
@@ -17689,7 +17697,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 #tab-pearl-loader .pearl-bar-icon img { width: 24px; height: 24px; image-rendering: pixelated; }
-#tab-pearl-loader:is([data-pearl-state="offline"], [data-pearl-state="unassigned"]) .pearl-bar-icon img { filter: grayscale(.6); opacity: .75; }
+#tab-pearl-loader .pearl-bar:is([data-pearl-state="offline"], [data-pearl-state="unassigned"]) .pearl-bar-icon img { filter: grayscale(.6); opacity: .75; }
 
 #tab-pearl-loader .pearl-bar-state { display: inline-flex; align-items: center; gap: 8px; }
 #tab-pearl-loader .pearl-bar-state strong { font-family: var(--font-display); font-size: 19px; font-weight: 400; line-height: 1.2; }
@@ -17831,6 +17839,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 #tab-pearl-loader .pearl-player { display: inline-flex; align-items: center; gap: 8px; max-width: 220px; }
 #tab-pearl-loader .pearl-player img { flex: none; width: 22px; height: 22px; border-radius: 2px; image-rendering: pixelated; box-shadow: 0 0 0 1px var(--line); }
 #tab-pearl-loader .pearl-player span { font-weight: 700; }
+#tab-pearl-loader .pearl-player .pearl-base { color: var(--muted); font-size: 12px; white-space: nowrap; }
 #tab-pearl-loader .pearl-player span { overflow: hidden; text-overflow: ellipsis; }
 
 #tab-pearl-loader .pearl-status { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }

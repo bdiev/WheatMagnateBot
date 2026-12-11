@@ -33,6 +33,9 @@ const { fetchNameMcCapeTexture } = require('./namemc-capes');
 const { createPlayerSkinHistoryService } = require('./player-skin-history');
 const { dashedMinecraftUuid,resolveMinecraftProfile } = require('./player-profile-identity');
 const { whitelistMatchSql } = require('./whitelist-identity');
+const {
+  normalizePearlKeyword, pearlKeywordProblem, playerPearlHatches, readPearlHatch, savedPearlHatchObject
+} = require('./pearl-bases');
 const { ignoredIdentityMatchSql } = require('./ignored-identity');
 const { MinecraftIconCache, minecraftIconEtag } = require('./minecraft-icon-cache');
 // Generated from minecraft-data (1.21.4): items whose English name doesn't make their id
@@ -1058,6 +1061,7 @@ async function ensureOptionalTables() {
   await pool.query(`ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatch_x INTEGER`);
   await pool.query(`ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatch_y INTEGER`);
   await pool.query(`ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatch_z INTEGER`);
+  await pool.query(`ALTER TABLE player_activity ADD COLUMN IF NOT EXISTS pearl_hatches JSONB NOT NULL DEFAULT '{}'::jsonb`);
   await pool.query(`
     UPDATE player_activity
     SET registration_at = COALESCE(last_online, last_seen, NOW())
@@ -3459,6 +3463,7 @@ function cleanAccountInput(body, { partial = false } = {}) {
   assign('enabled', body.enabled !== false);
   assign('color', body.color ? String(body.color).slice(0, 16).toLowerCase() : null);
   assign('role', String(body.role || 'general').trim().toLowerCase());
+  assign('pearlKeyword', normalizePearlKeyword(body.pearlKeyword));
   if ((!partial || Object.hasOwn(body, 'reconnectBackoffMs'))) assign('reconnectBackoffMs', Number(body.reconnectBackoffMs) || 5000);
   if (Object.hasOwn(input, 'username') && !/^[A-Za-z0-9_]{1,16}$/.test(input.username)) throw Object.assign(new Error('Invalid Minecraft username.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'displayName') && (!input.displayName || input.displayName.length > 96)) throw Object.assign(new Error('Display name is required and must be at most 96 characters.'), { statusCode: 400 });
@@ -3467,7 +3472,27 @@ function cleanAccountInput(body, { partial = false } = {}) {
   if (Object.hasOwn(input, 'authType') && !['microsoft','offline'].includes(input.authType)) throw Object.assign(new Error('Unsupported authentication type.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'color') && input.color != null && !normalizeAccountColor(input.color)) throw Object.assign(new Error('Account color must be a six-digit hex color.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'role') && !['general','pearl_loader'].includes(input.role)) throw Object.assign(new Error('Unsupported bot role.'), { statusCode: 400 });
+  if (Object.hasOwn(input, 'pearlKeyword') && pearlKeywordProblem(input.pearlKeyword)) {
+    throw Object.assign(new Error(pearlKeywordProblem(input.pearlKeyword)), { statusCode: 400 });
+  }
   return input;
+}
+
+// Each Pearl Loader stands at its own base; players call it by its word, so
+// two loaders cannot share one. Only a loader keeps a word.
+function settlePearlKeyword(registry, changes, account = null) {
+  const role = Object.hasOwn(changes, 'role') ? changes.role : account?.role || 'general';
+  if (role !== 'pearl_loader') {
+    if (account?.pearlKeyword || changes.pearlKeyword) changes.pearlKeyword = null;
+    return;
+  }
+  const keyword = Object.hasOwn(changes, 'pearlKeyword') ? changes.pearlKeyword : normalizePearlKeyword(account?.pearlKeyword);
+  if (!keyword) return;
+  const taken = registry.list().find(item => item.id !== account?.id && item.role === 'pearl_loader' &&
+    normalizePearlKeyword(item.pearlKeyword) === keyword);
+  if (taken) {
+    throw Object.assign(new Error(`Pearl Loader ${taken.displayName || taken.username} already uses the word "${keyword}".`), { statusCode:409 });
+  }
 }
 
 async function accountPayloads() {
@@ -3935,9 +3960,7 @@ async function handleAccountsApi(req, currentUser, url) {
   if (collection && req.method === 'POST') {
     assertAdminUser(currentUser);
     const input = cleanAccountInput(await readJsonBody(req, 32 * 1024));
-    if (input.role === 'pearl_loader' && registry.list().some(account => account.role === 'pearl_loader')) {
-      throw Object.assign(new Error('Only one bot can have the Pearl Loader role.'), { statusCode:409 });
-    }
+    settlePearlKeyword(registry, input);
     if (input.role === 'pearl_loader') input.enabled = false;
     input.color = pickUniqueAccountColor(registry.list(), input.color);
     const account = await registry.add(input);
@@ -3982,9 +4005,7 @@ async function handleAccountsApi(req, currentUser, url) {
     if (account.isDefault && changes.role === 'pearl_loader') {
       throw Object.assign(new Error('The primary bot cannot be the Pearl Loader because it receives Load requests.'), { statusCode:409 });
     }
-    if (changes.role === 'pearl_loader' && registry.list().some(item => item.id !== accountId && item.role === 'pearl_loader')) {
-      throw Object.assign(new Error('Only one bot can have the Pearl Loader role.'), { statusCode:409 });
-    }
+    settlePearlKeyword(registry, changes, account);
     if (changes.role === 'pearl_loader') changes.enabled = false;
     const connectionKeys = ['username','host','port','minecraftVersion','authType','role'];
     const connectionChanged = connectionKeys.some(key => Object.hasOwn(changes,key) && changes[key] !== account[key]);
@@ -4532,7 +4553,7 @@ async function getPlayerProfile(url, { includeAdminFields = false, timeZone = 'U
     pool.query(`
       WITH activity AS (
         SELECT id, username, player_uuid, last_seen, last_online, online_since, registration_at, is_online,
-               admin_notes, admin_tags, pearl_hatch_x, pearl_hatch_y, pearl_hatch_z, last_ping_ms, last_ping_at
+               admin_notes, admin_tags, pearl_hatches, pearl_hatch_x, pearl_hatch_y, pearl_hatch_z, last_ping_ms, last_ping_at
         FROM player_activity
         WHERE ($2::uuid IS NOT NULL AND player_uuid = $2::uuid)
            OR ($2::uuid IS NULL AND LOWER(username) = ANY($3::text[]))
@@ -4545,6 +4566,7 @@ async function getPlayerProfile(url, { includeAdminFields = false, timeZone = 'U
         pa.player_uuid,
         pa.admin_notes,
         pa.admin_tags,
+        pa.pearl_hatches,
         pa.pearl_hatch_x,
         pa.pearl_hatch_y,
         pa.pearl_hatch_z,
@@ -4772,8 +4794,8 @@ async function getPlayerProfile(url, { includeAdminFields = false, timeZone = 'U
 
   const profile = profileResult.rows[0] || { username };
   const chat = chatResult.rows[0] || {};
-  const pearlChamber = includeAdminFields
-    ? (await loadPearlChamberScans([profileHatch(profile)]))[0] || null
+  const pearlHatches = includeAdminFields
+    ? await withPearlChambers(pearlHatchEntries(profile, await loadPearlLoaderBases()))
     : null;
   const nearby = profile.nearby_last_seen == null
     ? null
@@ -4880,18 +4902,38 @@ async function getPlayerProfile(url, { includeAdminFields = false, timeZone = 'U
       identityKey: profile.player_uuid || (profile.id == null ? null : String(profile.id)),
       adminNotes: profile.admin_notes || '',
       adminTags: Array.isArray(profile.admin_tags) ? profile.admin_tags : [],
-      pearlHatch: profileHatch(profile),
-      pearlChamber
+      pearlHatches
     } : {})
   };
 }
 
-const ADMIN_PLAYER_EDITABLE_FIELDS = Object.freeze(['notes', 'tags', 'pearlHatch']);
+const ADMIN_PLAYER_EDITABLE_FIELDS = Object.freeze(['notes', 'tags', 'pearlHatches']);
 
-function profileHatch(row) {
-  return [row?.pearl_hatch_x, row?.pearl_hatch_y, row?.pearl_hatch_z].every(value => value != null)
-    ? { x:Number(row.pearl_hatch_x),y:Number(row.pearl_hatch_y),z:Number(row.pearl_hatch_z) }
-    : null;
+// Every Pearl Loader, one per base, with the word players call it by
+async function loadPearlLoaderBases(database = pool) {
+  const result = await database.query(`
+    SELECT id, username, display_name, pearl_keyword
+    FROM bot_accounts
+    WHERE role = 'pearl_loader' AND deleted_at IS NULL AND is_default IS NOT TRUE
+    ORDER BY sort_order, created_at, id
+  `).catch(() => ({ rows:[] }));
+  return (result?.rows || []).filter(row => row?.id).map(row => ({
+    accountId: String(row.id),
+    keyword: normalizePearlKeyword(row.pearl_keyword),
+    name: row.display_name || row.username || 'Pearl Loader'
+  }));
+}
+
+// A player's chamber at every base: one entry per loader, hatch null where
+// the player has none
+function pearlHatchEntries(row, bases) {
+  const hatches = playerPearlHatches(row, bases.map(base => base.accountId));
+  return bases.map(base => ({ ...base, hatch: hatches.get(base.accountId) || null }));
+}
+
+async function withPearlChambers(entries, database = pool) {
+  const chambers = await loadPearlChamberScans(entries.map(entry => entry.hatch), database);
+  return entries.map((entry, index) => ({ ...entry, chamber: chambers[index] }));
 }
 
 // What the bots last saw at a stasis chamber: set, empty, no trapdoor at the
@@ -4921,25 +4963,33 @@ async function loadPearlChamberScans(hatches, database = pool) {
 }
 // Every player with a saved hatch and what the bots last saw there. Chamber
 // coordinates never leave the server in this list.
-async function loadPearlChamberList(database = pool) {
+async function loadPearlChamberList(database = pool, knownBases = null) {
   const result = await database.query(`
     SELECT DISTINCT ON (COALESCE(player_uuid::text, LOWER(username)))
-           username, player_uuid, is_online, pearl_hatch_x, pearl_hatch_y, pearl_hatch_z
+           username, player_uuid, is_online, pearl_hatches, pearl_hatch_x, pearl_hatch_y, pearl_hatch_z
     FROM player_activity
-    WHERE pearl_hatch_x IS NOT NULL AND pearl_hatch_y IS NOT NULL AND pearl_hatch_z IS NOT NULL
+    WHERE pearl_hatches <> '{}'::jsonb
+       OR (pearl_hatch_x IS NOT NULL AND pearl_hatch_y IS NOT NULL AND pearl_hatch_z IS NOT NULL)
     ORDER BY COALESCE(player_uuid::text, LOWER(username)), is_online DESC,
              COALESCE(last_seen, last_online) DESC NULLS LAST, id DESC
   `).catch(() => ({ rows:[] }));
-  const rows = result.rows || [];
-  const states = await loadPearlChamberScans(rows.map(profileHatch), database);
-  return rows
-    .map((row, index) => ({
+  const bases = knownBases || await loadPearlLoaderBases(database);
+  // One row per player and base where the player has a chamber
+  const entries = (result.rows || []).flatMap(row => pearlHatchEntries(row, bases)
+    .filter(entry => entry.hatch)
+    .map(entry => ({ row, entry })));
+  const states = await loadPearlChamberScans(entries.map(({ entry }) => entry.hatch), database);
+  return entries
+    .map(({ row, entry }, index) => ({
       username: row.username,
       uuid: row.player_uuid || null,
       isOnline: Boolean(row.is_online),
+      accountId: entry.accountId,
+      base: entry.keyword || entry.name,
       ...states[index]
     }))
-    .sort((a, b) => a.username.localeCompare(b.username, 'en', { sensitivity:'base' }));
+    .sort((a, b) => a.username.localeCompare(b.username, 'en', { sensitivity:'base' }) ||
+      a.base.localeCompare(b.base, 'en', { sensitivity:'base' }));
 }
 
 const PEARL_LOADER_STAGES = new Set([
@@ -4947,22 +4997,40 @@ const PEARL_LOADER_STAGES = new Set([
   'closing','waiting_visibility','opening','awaiting_new_pearl'
 ]);
 
-// The Pearl Loader page: the loader account, what it is doing right now (from
-// the primary bot's status snapshot), the queue, totals, recent requests and
-// every chamber
+function publicPearlLoaderLive(live) {
+  const queue = Array.isArray(live?.queue) ? live.queue.slice(0, 20).map(entry => ({
+    username: String(entry?.username || '?'),
+    position: toInt(entry?.position),
+    requestedAt: entry?.requestedAt || null,
+    expiresAt: entry?.expiresAt || null
+  })) : [];
+  return {
+    active: Boolean(live?.active),
+    warm: Boolean(live?.warm),
+    username: live?.active ? String(live.username || '') : null,
+    mode: live?.active ? (live.mode === 'check' ? 'check' : 'load') : null,
+    stage: live?.active && PEARL_LOADER_STAGES.has(live.stage) ? live.stage : null,
+    startedAt: live?.active ? live.startedAt || null : null,
+    queue
+  };
+}
+
+// The Pearl Loader page: every loader (one per base) and what it is doing
+// right now (from the primary bot's status snapshot) with its queue, then
+// totals, recent requests and every chamber
 async function getPearlLoaderState(currentUser, database = pool) {
   assertAdminUser(currentUser);
-  const [snapshotResult, accountResult, totalsResult, recentResult, dailyResult, chambers] = await Promise.all([
+  const [snapshotResult, accountResult, totalsResult, recentResult, dailyResult] = await Promise.all([
     database.query(`SELECT status->'pearlLoader' AS pearl_loader, observed_at FROM bot_status_snapshots WHERE id = 1`)
       .catch(() => ({ rows:[] })),
     database.query(`
-      SELECT account.id, account.username, account.display_name,
+      SELECT account.id, account.username, account.display_name, account.pearl_keyword,
              runtime.status AS runtime_status, runtime.updated_at AS runtime_updated_at,
              GREATEST(account.last_connected_at, runtime.started_at) AS last_connected_at
       FROM bot_accounts account
       LEFT JOIN bot_account_runtime_state runtime ON runtime.account_id = account.id
-      WHERE account.role = 'pearl_loader' AND account.deleted_at IS NULL
-      LIMIT 1
+      WHERE account.role = 'pearl_loader' AND account.deleted_at IS NULL AND account.is_default IS NOT TRUE
+      ORDER BY account.sort_order, account.created_at, account.id
     `).catch(() => ({ rows:[] })),
     database.query(`
       SELECT COUNT(*) FILTER (WHERE outcome = 'completed')::int AS completed,
@@ -4975,7 +5043,7 @@ async function getPearlLoaderState(currentUser, database = pool) {
       FROM pearl_loader_requests
     `).catch(() => ({ rows:[] })),
     database.query(`
-      SELECT username, outcome, finished_at, duration_ms
+      SELECT username, outcome, finished_at, duration_ms, account_id
       FROM pearl_loader_requests
       ORDER BY finished_at DESC, id DESC
       LIMIT 50
@@ -4989,38 +5057,39 @@ async function getPearlLoaderState(currentUser, database = pool) {
         ON request.finished_at >= day AND request.finished_at < day + INTERVAL '1 day'
       GROUP BY day
       ORDER BY day
-    `).catch(() => ({ rows:[] })),
-    loadPearlChamberList(database)
+    `).catch(() => ({ rows:[] }))
   ]);
 
   const snapshot = snapshotResult.rows[0] || {};
-  const live = snapshot.pearl_loader && typeof snapshot.pearl_loader === 'object' ? snapshot.pearl_loader : null;
-  const account = accountResult.rows[0] || null;
-  const totals = totalsResult.rows[0] || {};
-  const queue = Array.isArray(live?.queue) ? live.queue.slice(0, 20).map(entry => ({
-    username: String(entry?.username || '?'),
-    position: toInt(entry?.position),
-    requestedAt: entry?.requestedAt || null,
-    expiresAt: entry?.expiresAt || null
-  })) : [];
-  return {
-    loader: account ? {
+  const status = snapshot.pearl_loader && typeof snapshot.pearl_loader === 'object' ? snapshot.pearl_loader : null;
+  // The bot reports every loader that has worked since it started; an older
+  // bot reports only one, at the top level
+  const liveById = new Map((Array.isArray(status?.loaders) ? status.loaders : [])
+    .filter(item => item?.accountId).map(item => [String(item.accountId), item]));
+  const accounts = (accountResult.rows || []).filter(row => row?.id || row?.username);
+  const loaders = accounts.map(account => {
+    const live = liveById.get(String(account.id)) ||
+      (!Array.isArray(status?.loaders) && accounts.length === 1 ? status : null);
+    return {
+      accountId: account.id ? String(account.id) : null,
       username: account.username,
       displayName: account.display_name,
+      keyword: normalizePearlKeyword(account.pearl_keyword),
       runtimeStatus: account.runtime_status || 'stopped',
       runtimeUpdatedAt: account.runtime_updated_at || null,
-      lastConnectedAt: account.last_connected_at || null
-    } : null,
-    live: {
-      observedAt: snapshot.observed_at || null,
-      active: Boolean(live?.active),
-      warm: Boolean(live?.warm),
-      username: live?.active ? String(live.username || '') : null,
-      mode: live?.active ? (live.mode === 'check' ? 'check' : 'load') : null,
-      stage: live?.active && PEARL_LOADER_STAGES.has(live.stage) ? live.stage : null,
-      startedAt: live?.active ? live.startedAt || null : null,
-      queue
-    },
+      lastConnectedAt: account.last_connected_at || null,
+      live: publicPearlLoaderLive(live)
+    };
+  });
+  const chambers = await loadPearlChamberList(database, accounts.filter(account => account.id).map(account => ({
+    accountId: String(account.id),
+    keyword: normalizePearlKeyword(account.pearl_keyword),
+    name: account.display_name || account.username || 'Pearl Loader'
+  })));
+  const totals = totalsResult.rows[0] || {};
+  return {
+    observedAt: snapshot.observed_at || null,
+    loaders,
     totals: {
       completed: toInt(totals.completed),
       today: toInt(totals.today),
@@ -5034,6 +5103,7 @@ async function getPearlLoaderState(currentUser, database = pool) {
     recent: recentResult.rows.map(row => ({
       username: row.username,
       outcome: row.outcome,
+      accountId: row.account_id ? String(row.account_id) : null,
       finishedAt: row.finished_at,
       durationMs: row.duration_ms == null ? null : toInt(row.duration_ms)
     })),
@@ -5062,10 +5132,7 @@ function publicAdminPlayer(row) {
     totalMessages: toInt(row.total_messages),
     lastMessageAt: row.last_message_at || null,
     notes: row.admin_notes || '',
-    tags: Array.isArray(row.admin_tags) ? row.admin_tags : [],
-    pearlHatch: [row.pearl_hatch_x, row.pearl_hatch_y, row.pearl_hatch_z].every(value => value != null)
-      ? { x:Number(row.pearl_hatch_x),y:Number(row.pearl_hatch_y),z:Number(row.pearl_hatch_z) }
-      : null
+    tags: Array.isArray(row.admin_tags) ? row.admin_tags : []
   };
 }
 
@@ -5106,17 +5173,27 @@ function normalizeAdminPlayerPatch(body = {}) {
       return true;
     });
   }
-  if (Object.hasOwn(body, 'pearlHatch')) {
-    if (body.pearlHatch == null) {
-      patch.pearlHatch = null;
-    } else {
-      const hatch = body.pearlHatch;
-      if (!hatch || typeof hatch !== 'object' || Array.isArray(hatch) ||
+  // { loaderAccountId: {x,y,z} | null }: only the bases named change
+  if (Object.hasOwn(body, 'pearlHatches')) {
+    const hatches = body.pearlHatches;
+    if (!hatches || typeof hatches !== 'object' || Array.isArray(hatches) || Object.keys(hatches).length > 50) {
+      const err = new Error('Pearl hatches must be an object of coordinates by Pearl Loader.'); err.statusCode = 400; throw err;
+    }
+    patch.pearlHatches = {};
+    for (const [accountId, hatch] of Object.entries(hatches)) {
+      if (!validAccountId(accountId)) {
+        const err = new Error('Pearl hatches name an invalid Pearl Loader.'); err.statusCode = 400; throw err;
+      }
+      if (hatch == null) {
+        patch.pearlHatches[accountId.toLowerCase()] = null;
+        continue;
+      }
+      if (typeof hatch !== 'object' || Array.isArray(hatch) ||
           !['x','y','z'].every(axis => hatch[axis] !== '' && hatch[axis] != null &&
             Number.isSafeInteger(Number(hatch[axis])) && Number(hatch[axis]) >= -2147483648 && Number(hatch[axis]) <= 2147483647)) {
         const err = new Error('Pearl hatch coordinates must contain integer X, Y and Z values.'); err.statusCode = 400; throw err;
       }
-      patch.pearlHatch = { x:Number(hatch.x),y:Number(hatch.y),z:Number(hatch.z) };
+      patch.pearlHatches[accountId.toLowerCase()] = { x:Number(hatch.x),y:Number(hatch.y),z:Number(hatch.z) };
     }
   }
   return patch;
@@ -5133,7 +5210,7 @@ async function selectAdminPlayer(executor, identifier, { forUpdate = false } = {
   const identity = adminPlayerIdentity(identifier);
   const result = await executor.query(`
     SELECT id,username,player_uuid,last_seen,last_online,registration_at,is_online,admin_notes,admin_tags,
-           pearl_hatch_x,pearl_hatch_y,pearl_hatch_z
+           pearl_hatches,pearl_hatch_x,pearl_hatch_y,pearl_hatch_z
     FROM player_activity
     WHERE ${identity.type === 'uuid' ? 'player_uuid=$1::uuid' : 'id=$1::bigint'}
     ${forUpdate ? 'FOR UPDATE' : ''}
@@ -5411,7 +5488,7 @@ async function getAdminPlayers(currentUser, url, database = pool) {
     WITH ${messageCountCtes}
     candidate_players AS MATERIALIZED (
       SELECT pa.id,pa.username,pa.player_uuid,pa.last_seen,pa.last_online,pa.registration_at,pa.is_online,
-             pa.admin_notes,pa.admin_tags,pa.pearl_hatch_x,pa.pearl_hatch_y,pa.pearl_hatch_z,
+             pa.admin_notes,pa.admin_tags,pa.pearl_hatches,pa.pearl_hatch_x,pa.pearl_hatch_y,pa.pearl_hatch_z,
              COALESCE(
                pt_uuid.total_seconds + CASE WHEN pt_uuid.tracking_since IS NULL THEN 0
                  ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-pt_uuid.tracking_since)))::bigint) END,
@@ -5434,7 +5511,7 @@ async function getAdminPlayers(currentUser, url, database = pool) {
     )
     SELECT candidate.id,candidate.username,candidate.player_uuid,candidate.last_seen,candidate.last_online,
            candidate.registration_at,candidate.is_online,candidate.admin_notes,candidate.admin_tags,
-           candidate.pearl_hatch_x,candidate.pearl_hatch_y,candidate.pearl_hatch_z,
+           candidate.pearl_hatches,candidate.pearl_hatch_x,candidate.pearl_hatch_y,candidate.pearl_hatch_z,
            candidate.total_seconds,
            ${resultMessageColumns},
            COALESCE(names.aliases,'{}'::text[]) AS aliases
@@ -5450,9 +5527,15 @@ async function getAdminPlayers(currentUser, url, database = pool) {
     ? await (database === pool ? getCachedPlayerInfoCollectionProgress() : getPlayerInfoCollectionProgress(database))
     : null;
   const hasMore = result.rows.length > limit;
-  const players = result.rows.slice(0, limit).map(publicAdminPlayer);
-  const chambers = await loadPearlChamberScans(players.map(player => player.pearlHatch), database);
-  players.forEach((player, index) => { player.pearlChamber = chambers[index]; });
+  const rows = result.rows.slice(0, limit);
+  const bases = await loadPearlLoaderBases(database);
+  const entries = rows.map(row => pearlHatchEntries(row, bases));
+  const chambers = await loadPearlChamberScans(entries.flat().map(entry => entry.hatch), database);
+  let chamberIndex = 0;
+  const players = rows.map((row, index) => ({
+    ...publicAdminPlayer(row),
+    pearlHatches: entries[index].map(entry => ({ ...entry, chamber: chambers[chamberIndex++] }))
+  }));
   return {
     players,
     query: search,
@@ -5472,6 +5555,9 @@ async function patchAdminPlayer(currentUser, identifier, body, database = pool, 
   const client = await database.connect();
   let target;
   let updated;
+  let bases = null;
+  let pearlHatches = null;
+  let committed = false;
   try {
     await client.query('BEGIN');
     target = await selectAdminPlayer(client, identifier, { forUpdate: true });
@@ -5485,23 +5571,39 @@ async function patchAdminPlayer(currentUser, identifier, body, database = pool, 
       values.push(patch.tags);
       updates.push(`admin_tags=$${values.length}::text[]`);
     }
-    if (Object.hasOwn(patch, 'pearlHatch')) {
-      for (const [column, axis] of [['pearl_hatch_x','x'],['pearl_hatch_y','y'],['pearl_hatch_z','z']]) {
-        values.push(patch.pearlHatch == null ? null : patch.pearlHatch[axis]);
-        updates.push(`${column}=$${values.length}`);
+    if (Object.hasOwn(patch, 'pearlHatches')) {
+      bases = await loadPearlLoaderBases(client);
+      const unknown = Object.keys(patch.pearlHatches).filter(id => !bases.some(base => base.accountId === id));
+      if (unknown.length) {
+        const err = new Error('Pearl hatch coordinates can be saved only for a bot with the Pearl Loader role.'); err.statusCode = 409; throw err;
       }
+      // Chambers at bases that are not named stay as they are; the old single
+      // hatch columns are folded in and cleared
+      const saved = { ...savedPearlHatchObject(target) };
+      for (const [id, hatch] of playerPearlHatches(target, bases.map(base => base.accountId))) {
+        if (!saved[id]) saved[id] = hatch;
+      }
+      for (const [id, hatch] of Object.entries(patch.pearlHatches)) {
+        if (hatch) saved[id] = hatch;
+        else delete saved[id];
+      }
+      values.push(JSON.stringify(saved));
+      updates.push(`pearl_hatches=$${values.length}::jsonb`, 'pearl_hatch_x=NULL', 'pearl_hatch_y=NULL', 'pearl_hatch_z=NULL');
     }
     values.push(target.id);
     const result = await client.query(`
       UPDATE player_activity SET ${updates.join(',')}
       WHERE id=$${values.length}
       RETURNING id,username,player_uuid,last_seen,last_online,registration_at,is_online,admin_notes,admin_tags,
-                pearl_hatch_x,pearl_hatch_y,pearl_hatch_z
+                pearl_hatches,pearl_hatch_x,pearl_hatch_y,pearl_hatch_z
     `, values);
     updated = result.rows[0];
     await client.query('COMMIT');
+    committed = true;
+    // What the bots last saw at the saved chambers, for the card
+    if (bases) pearlHatches = await withPearlChambers(pearlHatchEntries(updated, bases), client);
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    if (!committed) await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
     client.release();
@@ -5519,9 +5621,7 @@ async function patchAdminPlayer(currentUser, identifier, body, database = pool, 
       uuid: updated.player_uuid || null,
       notes: updated.admin_notes || '',
       tags: Array.isArray(updated.admin_tags) ? updated.admin_tags : [],
-      pearlHatch: [updated.pearl_hatch_x,updated.pearl_hatch_y,updated.pearl_hatch_z].every(value => value != null)
-        ? { x:Number(updated.pearl_hatch_x),y:Number(updated.pearl_hatch_y),z:Number(updated.pearl_hatch_z) }
-        : null
+      ...(pearlHatches ? { pearlHatches } : {})
     }
   };
 }

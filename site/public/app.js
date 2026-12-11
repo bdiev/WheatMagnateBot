@@ -1569,7 +1569,9 @@ function renderAccountSwitcher() {
   const accountButtons = state.accounts.map((account, index) => {
     const active = account.id === state.activeAccountId;
     const uptime = account.startedAt ? formatDurationMs(Math.max(0, Date.now() - new Date(account.startedAt).getTime())) : 'not running';
-    const roleLabel = account.role === 'pearl_loader' ? 'Pearl Loader' : 'General bot';
+    const roleLabel = account.role === 'pearl_loader'
+      ? `Pearl Loader${account.pearlKeyword ? ` "${account.pearlKeyword}"` : ''}`
+      : 'General bot';
     const tooltip = `${account.username} · ${roleLabel} · ${account.status} · ${account.host}:${account.port} · ${account.task || 'idle'} · ${uptime}`;
     const avatarUsername = account.statusPayload?.username || account.username;
     const pinned = Boolean(account.isDefault);
@@ -1671,6 +1673,13 @@ async function selectAccount(accountId) {
   }
 }
 
+// The base word belongs to a Pearl Loader only
+function syncAccountPearlKeywordField() {
+  const form = $('#accountForm');
+  const field = $('#accountPearlKeywordField');
+  if (form && field) field.hidden = form.elements.role.value !== 'pearl_loader';
+}
+
 function setAccountModalOpen(open, account = null) {
   const overlay = $('#accountModal');
   if (!overlay) return;
@@ -1682,6 +1691,8 @@ function setAccountModalOpen(open, account = null) {
     form.elements.username.value = account?.username || '';
     form.elements.authType.value = account?.authType || 'microsoft';
     form.elements.role.value = account?.role || 'general';
+    form.elements.pearlKeyword.value = account?.pearlKeyword || '';
+    syncAccountPearlKeywordField();
     form.elements.host.value = account?.host || '';
     form.elements.port.value = account?.port || '';
     form.elements.minecraftVersion.value = account?.minecraftVersion || '';
@@ -1705,7 +1716,7 @@ async function submitAccount(event) {
   const data = new FormData(form);
   try {
     const portValue = String(data.get('port') || '').trim();
-    const body = { displayName:data.get('displayName'),username:data.get('username'),authType:data.get('authType'),role:data.get('role'),host:data.get('host'),port:portValue ? Number(portValue) : null,minecraftVersion:data.get('minecraftVersion') || null,color:data.get('color') || null,enabled:data.get('enabled') === 'on' };
+    const body = { displayName:data.get('displayName'),username:data.get('username'),authType:data.get('authType'),role:data.get('role'),pearlKeyword:data.get('role') === 'pearl_loader' ? String(data.get('pearlKeyword') || '').trim() || null : null,host:data.get('host'),port:portValue ? Number(portValue) : null,minecraftVersion:data.get('minecraftVersion') || null,color:data.get('color') || null,enabled:data.get('enabled') === 'on' };
     const editingId = state.editingAccountId;
     const payload = editingId
       ? await patchJson(`/api/accounts/${editingId}`, body)
@@ -13130,15 +13141,11 @@ async function openAdminPlayerEdit(identityKey) {
   const modal = $('#adminPlayerEditModal');
   const error = $('#adminPlayerEditError');
   state.adminPlayerEditTarget = { ...listPlayer };
-  delete $('#adminPlayerEditForm').dataset.hatchEdited;
   $('#adminPlayerEditIdentity').innerHTML = adminPlayerIdentityMarkup(listPlayer);
   renderAdminPlayerReadonly(listPlayer);
   $('#adminPlayerNotes').value = listPlayer.notes || '';
   $('#adminPlayerTags').value = (listPlayer.tags || []).join(', ');
-  $('#adminPlayerPearlHatchX').value = listPlayer.pearlHatch?.x ?? '';
-  $('#adminPlayerPearlHatchY').value = listPlayer.pearlHatch?.y ?? '';
-  $('#adminPlayerPearlHatchZ').value = listPlayer.pearlHatch?.z ?? '';
-  renderAdminPlayerPearlChamber();
+  renderAdminPlayerPearlHatches({ fresh:true });
   error.hidden = true;
   modal.hidden = false;
   document.body.classList.add('modal-open');
@@ -13147,16 +13154,11 @@ async function openAdminPlayerEdit(identityKey) {
     if (String(state.adminPlayerEditTarget?.identityKey) !== String(identityKey)) return;
     state.adminPlayerEditTarget = {
       ...listPlayer, notes: profile.adminNotes || '', tags: profile.adminTags || [],
-      pearlHatch:profile.pearlHatch || null, pearlChamber:profile.pearlChamber || null
+      pearlHatches:Array.isArray(profile.pearlHatches) ? profile.pearlHatches : listPlayer.pearlHatches || []
     };
     $('#adminPlayerNotes').value = state.adminPlayerEditTarget.notes;
     $('#adminPlayerTags').value = state.adminPlayerEditTarget.tags.join(', ');
-    if (!$('#adminPlayerEditForm').dataset.hatchEdited) {
-      $('#adminPlayerPearlHatchX').value = state.adminPlayerEditTarget.pearlHatch?.x ?? '';
-      $('#adminPlayerPearlHatchY').value = state.adminPlayerEditTarget.pearlHatch?.y ?? '';
-      $('#adminPlayerPearlHatchZ').value = state.adminPlayerEditTarget.pearlHatch?.z ?? '';
-    }
-    renderAdminPlayerPearlChamber();
+    renderAdminPlayerPearlHatches();
   } catch (err) {
     error.textContent = `Could not refresh player details: ${err.message}`;
     error.hidden = false;
@@ -13185,18 +13187,68 @@ function pearlChamberDetail(chamber) {
 }
 
 // The status is for the saved coordinates; it is hidden while they are edited
-function renderAdminPlayerPearlChamber() {
-  const element = $('#adminPlayerPearlChamber');
+function renderAdminPlayerPearlChamber(block, entry) {
+  const element = block.querySelector('.pearl-chamber-status');
   if (!element) return;
-  const target = state.adminPlayerEditTarget;
-  const chamber = target?.pearlChamber;
-  if (!target?.pearlHatch || !chamber || $('#adminPlayerEditForm')?.dataset.hatchEdited) {
+  if (!entry?.hatch || !entry.chamber || block.dataset.edited) {
     element.hidden = true;
     element.innerHTML = '';
     return;
   }
-  element.innerHTML = `${pearlChamberBadge(chamber)}<span>${escapeHtml(pearlChamberDetail(chamber))}</span>`;
+  element.innerHTML = `${pearlChamberBadge(entry.chamber)}<span>${escapeHtml(pearlChamberDetail(entry.chamber))}</span>`;
   element.hidden = false;
+}
+
+const PEARL_AXES = Object.freeze(['x', 'y', 'z']);
+
+function adminPlayerPearlBlock(entry) {
+  const block = document.createElement('div');
+  block.className = 'pearl-hatch-base';
+  block.dataset.accountId = entry.accountId;
+  const label = entry.keyword ? `"${entry.keyword}"` : 'No word set';
+  block.innerHTML = `<div class="pearl-hatch-base-head"><strong>${escapeHtml(label)}</strong><span>${escapeHtml(entry.name || 'Pearl Loader')}</span>`
+    + '<button class="ghost-button pearl-hatch-reset" type="button" data-pearl-reset aria-label="Reset coordinates" title="Reset coordinates">'
+    + '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6"/></svg>Reset</button></div>'
+    + '<div class="pearl-hatch-coordinate-row">'
+    + PEARL_AXES.map(axis => `<label class="account-field pearl-coordinate-field"><span>${axis.toUpperCase()}</span>`
+      + `<input data-pearl-axis="${axis}" type="number" step="1" placeholder="—" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"></label>`).join('')
+    + '</div><p class="pearl-chamber-status" hidden></p>';
+  return block;
+}
+
+// One block per Pearl Loader. fresh: a newly opened card; otherwise blocks
+// the admin has already edited keep their values.
+function renderAdminPlayerPearlHatches({ fresh = false } = {}) {
+  const container = $('#adminPlayerPearlHatches');
+  if (!container) return;
+  const entries = state.adminPlayerEditTarget?.pearlHatches || [];
+  const blocks = new Map([...container.querySelectorAll('.pearl-hatch-base')].map(block => [block.dataset.accountId, block]));
+  container.replaceChildren();
+  if (!entries.length) {
+    const empty = document.createElement('p');
+    empty.className = 'pearl-hatch-empty';
+    empty.textContent = 'No bot has the Pearl Loader role. Give one bot per base that role in its account settings.';
+    container.append(empty);
+    return;
+  }
+  for (const entry of entries) {
+    let block = fresh ? null : blocks.get(entry.accountId);
+    if (!block) block = adminPlayerPearlBlock(entry);
+    if (!block.dataset.edited) {
+      for (const input of block.querySelectorAll('[data-pearl-axis]')) input.value = entry.hatch?.[input.dataset.pearlAxis] ?? '';
+    }
+    renderAdminPlayerPearlChamber(block, entry);
+    container.append(block);
+  }
+}
+
+function adminPlayerPearlEntry(accountId) {
+  return (state.adminPlayerEditTarget?.pearlHatches || []).find(entry => entry.accountId === accountId) || null;
+}
+
+function markAdminPlayerPearlEdited(block) {
+  block.dataset.edited = 'true';
+  renderAdminPlayerPearlChamber(block, adminPlayerPearlEntry(block.dataset.accountId));
 }
 
 // Pearl Loader page: one status line, totals in a row, chambers and recent
@@ -13226,12 +13278,12 @@ const PEARL_OUTCOME_LABELS = Object.freeze({
   completed: 'Loaded', no_pearl: 'No pearl', failed: 'Failed', cancelled: 'Cancelled'
 });
 
-function pearlLoaderViewState(data) {
-  const live = data?.live || {};
-  if (!data?.loader) return 'unassigned';
+function pearlLoaderViewState(loader) {
+  const live = loader?.live || {};
+  if (!loader) return 'unassigned';
   if (live.active) return 'active';
   if (live.warm) return 'warm';
-  return ['connected', 'connecting'].includes(data.loader.runtimeStatus) ? 'warm' : 'offline';
+  return ['connected', 'connecting'].includes(loader.runtimeStatus) ? 'warm' : 'offline';
 }
 
 function setPearlText(element, value) {
@@ -13242,26 +13294,48 @@ function setPearlAttribute(element, name, value) {
   if (element && element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
 
-function renderPearlLoaderBar(data) {
-  const live = data.live || {};
-  const view = pearlLoaderViewState(data);
-  $('#tab-pearl-loader').dataset.pearlState = view;
+// One status line per Pearl Loader (one per base). The first line in the
+// page is the template; the others are copies of it without its ids.
+function renderPearlLoaderBars(loaders = []) {
+  const container = $('#pearlLoaderBars');
+  if (!container) return;
+  const template = container.querySelector('.pearl-bar');
+  const bars = [...container.querySelectorAll('.pearl-bar')];
+  const wanted = loaders.length ? loaders : [null];
+  wanted.forEach((loader, index) => {
+    let bar = bars[index];
+    if (!bar) {
+      bar = template.cloneNode(true);
+      bar.removeAttribute('id');
+      bar.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+      container.append(bar);
+    }
+    renderPearlLoaderBar(bar, loader);
+  });
+  bars.slice(wanted.length).forEach(bar => bar.remove());
+}
+
+function renderPearlLoaderBar(bar, loader) {
+  const live = loader?.live || {};
+  const view = pearlLoaderViewState(loader);
+  setPearlAttribute(bar, 'data-pearl-state', view);
+  setPearlAttribute(bar, 'aria-label', loader?.keyword ? `Pearl Loader "${loader.keyword}" status` : 'Pearl Loader status');
   const check = live.mode === 'check';
-  setPearlText($('#pearlLoaderState'), {
+  setPearlText(bar.querySelector('.pearl-bar-state strong'), {
     unassigned: 'Not set up',
     offline: 'Offline',
     warm: 'In game',
     active: check ? 'Checking a pearl' : 'Loading a pearl'
   }[view]);
 
-  const player = $('#pearlLoaderPlayer');
+  const player = bar.querySelector('.pearl-chip');
   player.hidden = !live.active || !live.username;
   if (live.active && live.username) {
-    setPearlText($('#pearlLoaderPlayerName'), live.username);
-    setPearlAttribute($('#pearlLoaderPlayerHead'), 'src', playerHeadUrl(live.username, 32));
+    setPearlText(player.querySelector('span'), live.username);
+    setPearlAttribute(player.querySelector('img'), 'src', playerHeadUrl(live.username, 32));
   }
 
-  const steps = $('#pearlLoaderSteps');
+  const steps = bar.querySelector('.pearl-dots');
   const current = live.active ? PEARL_STAGE_STEP[live.stage] : null;
   const currentIndex = current ? PEARL_STEP_ORDER.indexOf(current) : -1;
   steps.classList.toggle('is-idle', !current);
@@ -13272,29 +13346,30 @@ function renderPearlLoaderBar(data) {
     item.dataset.state = skipped ? 'skipped' : index < currentIndex ? 'done' : index === currentIndex ? 'active' : 'idle';
   }
 
-  const status = $('#pearlLoaderStatus');
+  const status = bar.querySelector('.pearl-bar-status');
   if (view === 'active') {
     const elapsed = live.startedAt ? ` · ${formatDurationMs(Date.now() - new Date(live.startedAt).getTime())}` : '';
     const html = `<b>${escapeHtml(PEARL_STEP_LABELS[current] || 'Working')}:</b> ${escapeHtml(PEARL_STAGE_TEXT[live.stage] || 'working')}${escapeHtml(elapsed)}`;
     if (status.innerHTML !== html) status.innerHTML = html;
   } else {
     setPearlText(status, {
-      unassigned: 'Give one bot the Pearl Loader role in its account settings.',
-      offline: 'Waits offline until a player whispers "load", "check" or "pearl".',
+      unassigned: 'Give one bot per base the Pearl Loader role and a word in its account settings.',
+      offline: loader?.keyword
+        ? `Waits offline until a player whispers "${loader.keyword}", "check ${loader.keyword}" or "pearl ${loader.keyword}".`
+        : 'Waits offline until a player whispers "load", "check" or "pearl". Give it a word for its base.',
       warm: live.queue?.length ? 'Staying in game for the next player.' : 'In game, about to leave.'
     }[view]);
   }
 
   const queue = live.queue || [];
-  const note = $('#pearlLoaderQueueNote');
+  const note = bar.querySelector('.pearl-bar-queue');
   note.hidden = !queue.length;
   const noteHtml = queue.length ? `Waiting: <b>${escapeHtml(queue.map(entry => entry.username).join(', '))}</b>` : '';
   if (note.innerHTML !== noteHtml) note.innerHTML = noteHtml;
 
-  const loader = data.loader;
   const inGame = view === 'active' || view === 'warm';
-  setPearlText($('#pearlLoaderAccount'), loader
-    ? `${loader.displayName || loader.username} · ${inGame ? 'in game now'
+  setPearlText(bar.querySelector('.pearl-bar-account'), loader
+    ? `${loader.keyword ? `"${loader.keyword}" · ` : ''}${loader.displayName || loader.username} · ${inGame ? 'in game now'
       : loader.lastConnectedAt ? `last in game ${formatRecentDate(loader.lastConnectedAt)}` : 'not in game yet'}`
     : 'No bot has the Pearl Loader role.');
 }
@@ -13344,7 +13419,21 @@ function patchPearlRows(body, items, { key, create, update, empty, columns }) {
 
 function pearlPlayerCell(username, uuid = null) {
   return `<span class="pearl-player"><img src="${escapeHtml(playerHeadUrl(username, 32, { uuid }))}" alt="" width="20" height="20" loading="lazy">`
-    + `<span>${escapeHtml(username)}</span></span>`;
+    + `<span>${escapeHtml(username)}</span><small class="pearl-base" hidden></small></span>`;
+}
+
+// The base a row belongs to, shown once there is more than one Pearl Loader
+function setPearlBase(row, base) {
+  const element = row.querySelector('.pearl-base');
+  if (!element) return;
+  const shown = (state.pearlLoaderData?.loaders || []).length > 1 && base ? base : '';
+  setPearlText(element, shown);
+  element.hidden = !shown;
+}
+
+function pearlBaseOf(accountId) {
+  const loader = (state.pearlLoaderData?.loaders || []).find(item => item.accountId === accountId);
+  return loader ? loader.keyword || loader.displayName || loader.username : '';
 }
 
 function pearlChamberStatus(chamber) {
@@ -13383,7 +13472,7 @@ function renderPearlChambers(chambers = []) {
   const shown = chambers.filter(chamber => filter === 'all' || pearlChamberStatus(chamber) === filter);
   patchPearlRows($('#pearlChambers'), shown, {
     columns: 4,
-    key: chamber => chamber.uuid || String(chamber.username).toLowerCase(),
+    key: chamber => `${chamber.uuid || String(chamber.username).toLowerCase()}|${chamber.accountId || ''}`,
     create: chamber => {
       const row = document.createElement('tr');
       row.innerHTML = `<td>${pearlPlayerCell(chamber.username, chamber.uuid)}</td>`
@@ -13392,6 +13481,7 @@ function renderPearlChambers(chambers = []) {
     },
     update: (row, chamber) => {
       const status = pearlChamberStatus(chamber);
+      setPearlBase(row, chamber.base);
       const badge = row.querySelector('.pearl-status');
       setPearlAttribute(badge, 'class', `pearl-status is-${status}`);
       setPearlText(badge, PEARL_CHAMBER_LABELS[status]);
@@ -13410,10 +13500,10 @@ function stackPearlRequests(recent) {
   const stacks = new Map();
   for (const item of recent) {
     const outcome = PEARL_OUTCOME_LABELS[item.outcome] ? item.outcome : 'failed';
-    const key = `${String(item.username).toLowerCase()}|${outcome}`;
+    const key = `${String(item.username).toLowerCase()}|${outcome}|${item.accountId || ''}`;
     let stack = stacks.get(key);
     if (!stack) {
-      stack = { key, username: item.username, outcome, count: 0, lastAt: item.finishedAt, durations: [] };
+      stack = { key, username: item.username, accountId: item.accountId || null, outcome, count: 0, lastAt: item.finishedAt, durations: [] };
       stacks.set(key, stack);
     }
     stack.count += 1;
@@ -13437,6 +13527,7 @@ function renderPearlLoaderRecent(recent = []) {
       return row;
     },
     update: (row, stack) => {
+      setPearlBase(row, pearlBaseOf(stack.accountId));
       const badge = row.querySelector('.pearl-status');
       setPearlAttribute(badge, 'class', `pearl-status is-${stack.outcome}`);
       setPearlText(badge, PEARL_OUTCOME_LABELS[stack.outcome]);
@@ -13456,7 +13547,7 @@ function renderPearlLoaderRecent(recent = []) {
 function renderPearlLoader(data = {}) {
   state.pearlLoaderData = data;
   if (!$('#tab-pearl-loader')) return;
-  renderPearlLoaderBar(data);
+  renderPearlLoaderBars(data.loaders || []);
   renderPearlLoaderStats(data.totals);
   renderPearlChambers(data.chambers || []);
   renderPearlLoaderRecent(data.recent || []);
@@ -13485,11 +13576,10 @@ $('#pearlChamberFilters')?.addEventListener('click', event => {
   renderPearlChambers(state.pearlLoaderData?.chambers || []);
 });
 
-function resetAdminPlayerPearlHatch() {
-  for (const axis of ['X', 'Y', 'Z']) $('#adminPlayerPearlHatch' + axis).value = '';
-  $('#adminPlayerEditForm').dataset.hatchEdited = 'true';
+function resetAdminPlayerPearlHatch(block) {
+  for (const input of block.querySelectorAll('[data-pearl-axis]')) input.value = '';
   $('#adminPlayerEditError').hidden = true;
-  renderAdminPlayerPearlChamber();
+  markAdminPlayerPearlEdited(block);
 }
 
 function closeAdminPlayerEdit() {
@@ -13524,19 +13614,26 @@ async function saveAdminPlayer(event) {
     notes: $('#adminPlayerNotes').value.trim(),
     tags: $('#adminPlayerTags').value.split(',').map(tag => tag.trim()).filter(Boolean)
   };
-  const hatchValues = ['X','Y','Z'].map(axis => String($(`#adminPlayerPearlHatch${axis}`).value || '').trim());
-  if (hatchValues.some(Boolean) && !hatchValues.every(value => /^-?\d+$/.test(value))) {
-    error.textContent = 'Enter integer X, Y and Z coordinates, or leave all three empty.';
-    error.hidden = false;
-    return;
+  // Only the bases whose coordinates changed are sent
+  const pearlHatches = {};
+  for (const block of $$('#adminPlayerPearlHatches .pearl-hatch-base')) {
+    const hatchValues = [...block.querySelectorAll('[data-pearl-axis]')].map(input => String(input.value || '').trim());
+    if (hatchValues.some(Boolean) && !hatchValues.every(value => /^-?\d+$/.test(value))) {
+      const label = block.querySelector('.pearl-hatch-base-head strong')?.textContent || 'this base';
+      error.textContent = `Enter integer X, Y and Z coordinates for ${label}, or leave all three empty.`;
+      error.hidden = false;
+      return;
+    }
+    const hatch = hatchValues.every(Boolean)
+      ? { x:Number(hatchValues[0]),y:Number(hatchValues[1]),z:Number(hatchValues[2]) }
+      : null;
+    const saved = adminPlayerPearlEntry(block.dataset.accountId)?.hatch || null;
+    if (JSON.stringify(hatch) !== JSON.stringify(saved)) pearlHatches[block.dataset.accountId] = hatch;
   }
-  values.pearlHatch = hatchValues.every(Boolean)
-    ? { x:Number(hatchValues[0]),y:Number(hatchValues[1]),z:Number(hatchValues[2]) }
-    : null;
   const patch = {};
   if (values.notes !== String(player.notes || '')) patch.notes = values.notes;
   if (JSON.stringify(values.tags) !== JSON.stringify(player.tags || [])) patch.tags = values.tags;
-  if (JSON.stringify(values.pearlHatch) !== JSON.stringify(player.pearlHatch || null)) patch.pearlHatch = values.pearlHatch;
+  if (Object.keys(pearlHatches).length) patch.pearlHatches = pearlHatches;
   if (!Object.keys(patch).length) {
     closeAdminPlayerEdit();
     return;
@@ -16825,6 +16922,7 @@ $('#accountModalClose')?.addEventListener('click', () => setAccountModalOpen(fal
 $('#accountModalCancel')?.addEventListener('click', () => setAccountModalOpen(false));
 $('#accountModal')?.addEventListener('click', event => { if (event.target.id === 'accountModal') setAccountModalOpen(false); });
 $('#accountForm')?.addEventListener('submit', submitAccount);
+$('#accountForm')?.elements.role?.addEventListener('change', syncAccountPearlKeywordField);
 $('#accountSwitcher')?.addEventListener('click', event => {
   if (Date.now() < accountLongPressConsumedUntil || Date.now() < state.accountDragConsumedUntil) { event.preventDefault(); return; }
   if (event.target.closest('#accountAddButton')) { setMobileAccountSwitcherOpen(false); setAccountModalOpen(true); return; }
@@ -16941,13 +17039,14 @@ $('#adminPlayerActionsDialog')?.addEventListener('click', event => {
   const rect = event.currentTarget.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeAdminPlayerActions();
 });
-$('#adminPlayerPearlHatchReset')?.addEventListener('click', resetAdminPlayerPearlHatch);
-for (const axis of ['X', 'Y', 'Z']) {
-  $('#adminPlayerPearlHatch' + axis)?.addEventListener('input', () => {
-    $('#adminPlayerEditForm').dataset.hatchEdited = 'true';
-    renderAdminPlayerPearlChamber();
-  });
-}
+$('#adminPlayerPearlHatches')?.addEventListener('click', event => {
+  const button = event.target.closest('[data-pearl-reset]');
+  if (button) resetAdminPlayerPearlHatch(button.closest('.pearl-hatch-base'));
+});
+$('#adminPlayerPearlHatches')?.addEventListener('input', event => {
+  const block = event.target.closest('[data-pearl-axis]')?.closest('.pearl-hatch-base');
+  if (block) markAdminPlayerPearlEdited(block);
+});
 if ($('#areaExplorerHighlightsEdit')) bindAreaExplorerHighlightsEditor();
 $('#areaExplorerWaypointForm')?.addEventListener('submit', sendAreaExplorerWaypoint);
 $('#areaExplorerWaypointClose')?.addEventListener('click', closeAreaExplorerWaypoint);
