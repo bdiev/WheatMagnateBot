@@ -7,8 +7,11 @@ import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.ProvidedStringSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringListSetting;
 import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
@@ -43,9 +46,9 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import net.minecraft.world.chunk.WorldChunk;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -54,10 +57,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pearl Loader request driven by one bind. The module follows the request's stage from the
- * whispers it gets, even while it is off, so a "/w WheatMagnate load" typed by hand counts too:
+ * Pearl Loader request driven by one bind. There is a Pearl Loader per base: the bases setting
+ * lists each base's word and its loader account, and a press asks at the active base (set in the
+ * settings or with .pearl-load &lt;word&gt;). The module follows the request's stage from the
+ * whispers it gets, even while it is off, so a "/w WheatMagnate base" typed by hand counts too:
  * <ul>
- *   <li>No request: a press whispers "load" to the WheatMagnate bot and waits.</li>
+ *   <li>No request: a press whispers the active base's word to the WheatMagnate bot and waits.</li>
  *   <li>Waiting (queued, or the loader is on its way): a press only turns waiting on or off;
  *       "load" is not sent again.</li>
  *   <li>Ready (the loader whispered one of its "/r ..." prompts; a sound plays): a press
@@ -76,17 +81,30 @@ import java.util.regex.Pattern;
 public class PearlLoad extends Module {
     private static final Pattern WHISPER_PATTERN = Pattern.compile("^([A-Za-z0-9_]{1,16}) whispers: (.+)$", Pattern.DOTALL);
     private static final Pattern READY_PROMPT = Pattern.compile("\"/r [a-z]+\"", Pattern.CASE_INSENSITIVE);
+    /** The loader leaves without the teleport. */
+    private static final Pattern LOADER_ENDS = Pattern.compile("^Your ender pearl is not set\\.|I am leaving\\.$", Pattern.CASE_INSENSITIVE);
+    /** WheatMagnate: the request is over, or was never taken. */
+    private static final Pattern BOT_ENDS = Pattern.compile(
+        "coordinates(?: at \"[^\"]+\")? are not configured|^Pearl Loader is not configured|^There is no Pearl Loader called"
+            + "|^You have pearl chambers at several bases|^Pearl Loader unavailable:|queue is full|^Your place in the .+ queue expired"
+            + "|request is cancelled\\.|^You left the .+ queue\\.|is no longer a Pearl Loader",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern SEVERAL_BASES = Pattern.compile("^You have pearl chambers at several bases", Pattern.CASE_INSENSITIVE);
+    /** WheatMagnate: the request is queued or the loader is on its way. */
+    private static final Pattern BOT_WAITING = Pattern.compile(
+        "^You are #\\d+ in the |is busy with .+ in the queue|^Your turn: |request is already in progress", Pattern.CASE_INSENSITIVE);
+    /** The base a WheatMagnate whisper is about: Pearl Loader "farm", coordinates at "farm". */
+    private static final Pattern NAMED_BASE = Pattern.compile("(?:Pearl Loader|at) \"([^\"]+)\"");
 
     /** How long the teleport may take after the "yes". */
     private static final int TELEPORT_TIMEOUT_TICKS = 60 * 20;
     /** A move this long within one tick is the pearl teleport, not walking or flying. */
     private static final double TELEPORT_JUMP_SQ = 6 * 6;
-    /** Chunks and the chest's contents arrive after the teleport: a short wait before looking. */
-    private static final int SETTLE_TICKS = 10;
+    /** The server has to see the new position before a chest is clicked from it. */
+    private static final int MIN_SETTLE_TICKS = 2;
     private static final int OPEN_TIMEOUT_TICKS = 40;
     /** The contents come in a packet right after the open one: a few ticks before reading them. */
     private static final int READ_DELAY_TICKS = 3;
-    private static final int SEARCH_RADIUS = 5;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -97,10 +115,19 @@ public class PearlLoad extends Module {
         .build()
     );
 
-    private final Setting<String> loaderName = sgGeneral.add(new StringSetting.Builder()
-        .name("loader-name")
-        .description("The bot account that goes to your pearl and asks whether you are ready.")
-        .defaultValue("2kk4")
+    private final Setting<List<String>> basesSetting = sgGeneral.add(new StringListSetting.Builder()
+        .name("bases")
+        .description("One line per base: its word=the Pearl Loader account there, for example base=2kk4. The word \"load\" whispers plain \"load\", which works while your chamber is at one base only.")
+        .defaultValue("load=2kk4")
+        .onChanged(value -> parsedBases = null)
+        .build()
+    );
+
+    private final Setting<String> activeBase = sgGeneral.add(new ProvidedStringSetting.Builder()
+        .name("active-base")
+        .description("The base a press loads your pearl at: one of the words in bases. Also set with .pearl-load <word>.")
+        .defaultValue("load")
+        .supplier(() -> bases().stream().map(Base::word).toArray(String[]::new))
         .build()
     );
 
@@ -115,8 +142,43 @@ public class PearlLoad extends Module {
         .name("hide-chest")
         .description("Use the chest without its screen showing, and without its lid opening or its sound on this client.")
         .defaultValue(true)
+        .visible(takePearl::get)
         .build()
     );
+
+    private final Setting<Integer> searchRadius = sgGeneral.add(new IntSetting.Builder()
+        .name("chest-radius")
+        .description("How far from you, in blocks, a chest with pearls is looked for after the teleport. Only chests within reach are opened.")
+        .defaultValue(5)
+        .range(1, 6)
+        .sliderRange(1, 6)
+        .visible(takePearl::get)
+        .build()
+    );
+
+    private final Setting<Integer> chestWait = sgGeneral.add(new IntSetting.Builder()
+        .name("chest-wait")
+        .description("How many ticks after the teleport to keep looking for a chest while the chunks around you arrive. It is opened as soon as one is found.")
+        .defaultValue(40)
+        .range(5, 200)
+        .sliderRange(5, 100)
+        .visible(takePearl::get)
+        .build()
+    );
+
+    private final Setting<Boolean> readySound = sgGeneral.add(new BoolSetting.Builder()
+        .name("ready-sound")
+        .description("Play a sound when the Pearl Loader is ready for your answer.")
+        .defaultValue(true)
+        .build()
+    );
+
+    /** One base: the word whispered to the bot, and the loader account standing there. */
+    public record Base(String word, String loader) { }
+
+    private static final Pattern BASE_WORD = Pattern.compile("^[\\p{L}\\p{N}_-]{1,32}$");
+    private static final Pattern ACCOUNT_NAME = Pattern.compile("^[A-Za-z0-9_]{1,16}$");
+    private List<Base> parsedBases;
 
     /** Where the current request is, followed from whispers whether the module is on or off. */
     private enum Request { NONE, WAITING, READY }
@@ -128,6 +190,8 @@ public class PearlLoad extends Module {
 
     private Request request = Request.NONE;
     private long requestAt;
+    /** The base the current request is for; the "yes" goes to its loader. */
+    private Base requestBase;
     // Set when the module turns itself off, so that turning off sends nothing
     private boolean finished;
 
@@ -166,7 +230,7 @@ public class PearlLoad extends Module {
     private volatile long hideUntil;
 
     public PearlLoad() {
-        super(OnFocusAddon.CATEGORY, "pearl-load", "First press whispers \"load\" to WheatMagnate; once the loader is ready, the second press whispers \"yes\" to the loader. After the teleport it hands you one pearl from the nearest chest.");
+        super(OnFocusAddon.CATEGORY, "pearl-load", "First press whispers the active base's word to WheatMagnate; once that base's loader is ready, the second press whispers \"yes\" to it. After the teleport it hands you one pearl from the nearest chest.");
         MeteorClient.EVENT_BUS.subscribe(new AfterLoadListener());
     }
 
@@ -181,15 +245,22 @@ public class PearlLoad extends Module {
         expireStaleRequest();
         switch (request) {
             case READY -> {
-                // The loader is already waiting for the answer (also for a "load" typed by hand)
+                // The loader is already waiting for the answer (also for a request typed by hand)
                 sendYes();
                 finish();
             }
-            case WAITING -> info("Already waiting for the Pearl Loader; press again once it is ready.");
+            case WAITING -> info("Already waiting for the Pearl Loader%s; press again once it is ready.", baseLabel(requestBase));
             default -> {
+                Base base = activeBaseEntry();
+                if (base == null) {
+                    error("No active base: add one to bases as word=loader and pick it with .pearl-load <word>.");
+                    finish();
+                    return;
+                }
                 // A new request drops what was left of the last one, except an item still to take back from a chest
                 if (stashChest == null) setPhase(Phase.IDLE);
-                ChatUtils.sendPlayerMsg("/w " + botName.get().trim() + " load");
+                ChatUtils.sendPlayerMsg("/w " + botName.get().trim() + " " + base.word());
+                requestBase = base;
                 setRequest(Request.WAITING);
             }
         }
@@ -206,7 +277,13 @@ public class PearlLoad extends Module {
     /** Whispers "yes" to the loader and gets ready to hand out the pearl after the teleport. */
     private void sendYes() {
         // Whispered by name rather than /r, so a whisper from someone else in between can't take the "yes"
-        ChatUtils.sendPlayerMsg("/w " + loaderName.get().trim() + " yes");
+        Base base = requestBase != null ? requestBase : activeBaseEntry();
+        if (base == null) {
+            error("No base to answer: the loader is unknown.");
+            setRequest(Request.NONE);
+            return;
+        }
+        ChatUtils.sendPlayerMsg("/w " + base.loader() + " yes");
         setRequest(Request.NONE);
         if (stashChest != null) {
             warning("Still waiting to take your %s back from the chest at %s: no pearl is handed out this time.", stashName(), shortPos(stashChest));
@@ -232,28 +309,96 @@ public class PearlLoad extends Module {
 
     /** Follows the request from the bots' whispers; subscribed while the module is off too. */
     private void handleWhisper(String sender, String text) {
-        String lower = text.toLowerCase(Locale.ROOT);
-        if (sender.equalsIgnoreCase(loaderName.get().trim())) {
+        expireStaleRequest();
+        Base fromLoader = baseOfLoader(sender);
+        if (fromLoader != null) {
+            // While a request is on, only its own loader speaks for it
+            if (request != Request.NONE && requestBase != null && !requestBase.loader().equalsIgnoreCase(sender)) return;
             if (READY_PROMPT.matcher(text).find()) {
                 if (request != Request.READY) {
-                    mc.world.playSoundFromEntity(mc.player, mc.player, SoundEvents.UI_TOAST_IN, SoundCategory.MASTER, 1f, 1f);
-                    if (!isActive()) info("Pearl Loader is ready: press the Pearl Load bind to confirm.");
+                    if (readySound.get()) mc.world.playSoundFromEntity(mc.player, mc.player, SoundEvents.UI_TOAST_IN, SoundCategory.MASTER, 1f, 1f);
+                    if (!isActive()) info("Pearl Loader%s is ready: press the Pearl Load bind to confirm.", baseLabel(fromLoader));
                 }
+                requestBase = fromLoader;
                 setRequest(Request.READY);
-            } else if (lower.contains("not set") || lower.contains("leaving")) {
+            } else if (request != Request.NONE && LOADER_ENDS.matcher(text).find()) {
                 endRequest();
             }
-        } else if (sender.equalsIgnoreCase(botName.get().trim())) {
-            if (lower.contains("not configured") || lower.contains("unavailable") || lower.contains("queue is full")
-                || lower.contains("expired") || lower.contains("not set") || lower.contains("cancelled")
-                || lower.contains("left the pearl loader queue")) {
-                endRequest();
-            } else if (request == Request.NONE && (lower.contains("in the pearl loader queue") || lower.contains("in the queue")
-                || lower.contains("on its way to your pearl") || lower.contains("already in progress"))) {
-                // A request made by hand: waiting from now on, so a press won't ask again
-                setRequest(Request.WAITING);
-            }
+            return;
         }
+        if (!sender.equalsIgnoreCase(botName.get().trim())) return;
+        Matcher named = NAMED_BASE.matcher(text);
+        String namedWord = named.find() ? named.group(1).toLowerCase(Locale.ROOT) : null;
+        // About another base than the request's (a request typed by hand meanwhile): not ours
+        if (namedWord != null && request != Request.NONE && requestBase != null
+            && !requestBase.word().equals("load") && !namedWord.equals(requestBase.word())) return;
+        if (BOT_ENDS.matcher(text).find()) {
+            if (SEVERAL_BASES.matcher(text).find()) {
+                warning("Your chambers are at several bases: pick one with .pearl-load <word> (bases: %s).", baseWords());
+            }
+            if (request != Request.NONE) endRequest();
+        } else if (request == Request.NONE && BOT_WAITING.matcher(text).find()) {
+            // A request made by hand: waiting from now on, so a press won't ask again
+            Base base = namedWord != null ? baseOfWord(namedWord) : null;
+            requestBase = base != null ? base : activeBaseEntry();
+            setRequest(Request.WAITING);
+        }
+    }
+
+    /** The bases from the setting; lines that are not word=loader are left out. */
+    public List<Base> bases() {
+        List<Base> cached = parsedBases;
+        if (cached != null) return cached;
+        List<Base> list = new ArrayList<>();
+        Set<String> words = new HashSet<>();
+        for (String line : basesSetting.get()) {
+            int split = line.indexOf('=');
+            if (split < 0) continue;
+            String word = line.substring(0, split).trim().toLowerCase(Locale.ROOT);
+            String loader = line.substring(split + 1).trim();
+            if (!BASE_WORD.matcher(word).matches() || !ACCOUNT_NAME.matcher(loader).matches() || !words.add(word)) continue;
+            list.add(new Base(word, loader));
+        }
+        parsedBases = List.copyOf(list);
+        return parsedBases;
+    }
+
+    private Base baseOfWord(String word) {
+        String key = word.trim().toLowerCase(Locale.ROOT);
+        return bases().stream().filter(base -> base.word().equals(key)).findFirst().orElse(null);
+    }
+
+    private Base baseOfLoader(String name) {
+        return bases().stream().filter(base -> base.loader().equalsIgnoreCase(name)).findFirst().orElse(null);
+    }
+
+    /** The active base, or the only one there is. */
+    private Base activeBaseEntry() {
+        Base base = baseOfWord(activeBase.get());
+        if (base == null && bases().size() == 1) base = bases().getFirst();
+        return base;
+    }
+
+    public String baseWords() {
+        List<Base> list = bases();
+        return list.isEmpty() ? "none" : String.join(", ", list.stream().map(Base::word).toList());
+    }
+
+    /** {@code .pearl-load <word>}: false when no base has that word. */
+    public boolean setActiveBase(String word) {
+        Base base = baseOfWord(word);
+        if (base == null) return false;
+        activeBase.set(base.word());
+        return true;
+    }
+
+    public String describeBases() {
+        Base active = activeBaseEntry();
+        return "Active base: " + (active == null ? "none" : active.word() + " (loader " + active.loader() + ")") + ". Bases: " + baseWords() + ".";
+    }
+
+    private static String baseLabel(Base base) {
+        return base == null || base.word().equals("load") ? "" : " \"" + base.word() + "\"";
     }
 
     private void endRequest() {
@@ -290,6 +435,7 @@ public class PearlLoad extends Module {
         private void onGameLeft(GameLeftEvent event) {
             setPhase(Phase.IDLE);
             setRequest(Request.NONE);
+            requestBase = null;
         }
 
         @EventHandler
@@ -334,7 +480,7 @@ public class PearlLoad extends Module {
             phaseTicks++;
             switch (phase) {
                 case AWAIT_TELEPORT -> awaitTeleport();
-                case SETTLE -> { if (phaseTicks >= SETTLE_TICKS) setPhase(Phase.OPEN_CHEST); }
+                case SETTLE -> settle();
                 case OPEN_CHEST -> openNearestChest();
                 case WAIT_SCREEN -> takeFromChest();
                 case AWAIT_THROW -> awaitThrow();
@@ -356,6 +502,22 @@ public class PearlLoad extends Module {
             return;
         }
         if (phaseTicks > TELEPORT_TIMEOUT_TICKS) setPhase(Phase.IDLE);
+    }
+
+    /**
+     * Right after the teleport: the chest is opened as soon as one with its block entity is in
+     * reach, instead of after a fixed wait; the chunks around may still be arriving meanwhile.
+     */
+    private void settle() {
+        if (phaseTicks < MIN_SETTLE_TICKS) return;
+        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) return;
+        if (nearestChest() != null) {
+            setPhase(Phase.OPEN_CHEST);
+            openNearestChest();
+        } else if (phaseTicks >= chestWait.get()) {
+            warning("No chest within %d blocks after the teleport.", searchRadius.get());
+            setPhase(Phase.IDLE);
+        }
     }
 
     private void openNearestChest() {
@@ -414,17 +576,35 @@ public class PearlLoad extends Module {
             || event == SoundEvents.BLOCK_BARREL_OPEN || event == SoundEvents.BLOCK_BARREL_CLOSE;
     }
 
+    /**
+     * Looks through the block entities of the chunks around, not every block in the cube: a
+     * handful of chests instead of over a thousand block lookups.
+     */
     private BlockPos nearestChest() {
         BlockPos origin = mc.player.getBlockPos();
-        List<BlockPos> found = new ArrayList<>();
-        for (BlockPos pos : BlockPos.iterate(origin.add(-SEARCH_RADIUS, -SEARCH_RADIUS, -SEARCH_RADIUS), origin.add(SEARCH_RADIUS, SEARCH_RADIUS, SEARCH_RADIUS))) {
-            BlockEntity entity = mc.world.getBlockEntity(pos);
-            if (!(entity instanceof ChestBlockEntity) && !(entity instanceof BarrelBlockEntity)) continue;
-            if (triedChests.contains(pos) || !mc.player.canInteractWithBlockAt(pos, 0)) continue;
-            found.add(pos.toImmutable());
-        }
+        int radius = searchRadius.get();
         Vec3d eye = mc.player.getEyePos();
-        return found.stream().min(Comparator.comparingDouble(pos -> Vec3d.ofCenter(pos).squaredDistanceTo(eye))).orElse(null);
+        BlockPos best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (int chunkX = (origin.getX() - radius) >> 4; chunkX <= (origin.getX() + radius) >> 4; chunkX++) {
+            for (int chunkZ = (origin.getZ() - radius) >> 4; chunkZ <= (origin.getZ() + radius) >> 4; chunkZ++) {
+                WorldChunk chunk = mc.world.getChunkManager().getWorldChunk(chunkX, chunkZ);
+                if (chunk == null) continue;
+                for (BlockEntity entity : chunk.getBlockEntities().values()) {
+                    if (!(entity instanceof ChestBlockEntity) && !(entity instanceof BarrelBlockEntity)) continue;
+                    BlockPos pos = entity.getPos();
+                    if (Math.abs(pos.getX() - origin.getX()) > radius || Math.abs(pos.getY() - origin.getY()) > radius
+                        || Math.abs(pos.getZ() - origin.getZ()) > radius) continue;
+                    if (triedChests.contains(pos) || !mc.player.canInteractWithBlockAt(pos, 0)) continue;
+                    double distance = Vec3d.ofCenter(pos).squaredDistanceTo(eye);
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        best = pos.toImmutable();
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     private void takeFromChest() {

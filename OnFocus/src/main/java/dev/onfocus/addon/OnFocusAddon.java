@@ -4,6 +4,7 @@ import com.mojang.logging.LogUtils;
 import dev.onfocus.addon.commands.LootMarkersCommand;
 import dev.onfocus.addon.commands.MapPainterCommand;
 import dev.onfocus.addon.commands.MicrosoftLoginCommand;
+import dev.onfocus.addon.commands.PearlLoadCommand;
 import dev.onfocus.addon.commands.RegroupMarkersCommand;
 import dev.onfocus.addon.modules.AreaExplorer;
 import dev.onfocus.addon.modules.AutoEat;
@@ -82,6 +83,7 @@ public class OnFocusAddon extends MeteorAddon {
         Commands.add(new LootMarkersCommand());
         Commands.add(new MicrosoftLoginCommand());
         Commands.add(new MapPainterCommand());
+        Commands.add(new PearlLoadCommand());
     }
 
     @Override
