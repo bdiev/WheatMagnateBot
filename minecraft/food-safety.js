@@ -16,7 +16,18 @@ function findSafeFood(bot) {
   return null;
 }
 
+function hasRegeneration(bot) {
+  const effects = bot.entity?.effects;
+  if (!effects) return false;
+  const id = bot.registry?.effectsByName?.Regeneration?.id;
+  if (Number.isInteger(id)) return Boolean(effects[id]);
+  return Object.values(effects).some(effect => /regeneration/i.test(String(effect?.name || '')));
+}
+
 function foodDisconnectReason(bot) {
+  // Regeneration keeps the bot alive without food; the periodic food monitors
+  // re-check once the effect ends.
+  if (hasRegeneration(bot)) return null;
   if (bot.entity && Number.isFinite(bot.food) && bot.food <= LOW_FOOD && !findSafeFood(bot)) {
     return `Emergency exit: food level ${bot.food}/20 and no safe food in inventory.`;
   }
@@ -34,4 +45,4 @@ function watchFoodDepletion(bot, check) {
   });
 }
 
-module.exports = { findSafeFood, foodDisconnectReason, watchFoodDepletion };
+module.exports = { findSafeFood, hasRegeneration, foodDisconnectReason, watchFoodDepletion };
