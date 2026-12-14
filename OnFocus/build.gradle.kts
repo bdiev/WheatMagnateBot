@@ -17,6 +17,15 @@ base {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = "Modrinth"
+                url = uri("https://api.modrinth.com/maven")
+            }
+        }
+        filter { includeGroup("maven.modrinth") }
+    }
     maven {
         name = "meteor-maven"
         url = uri("https://maven.meteordev.org/releases")
@@ -57,6 +66,10 @@ dependencies {
     // Baritone (compile-only: only touched at runtime when the Baritone mod is actually
     // installed, guarded by BaritoneUtils.IS_AVAILABLE, same as Meteor's own integration)
     modCompileOnly("meteordevelopment:baritone:$minecraftVersion-SNAPSHOT")
+
+    // Optional at runtime: the printer uses Litematica's schematic world and MaLiLib's layer range.
+    modCompileOnly("maven.modrinth:bEpr0Arc:Z7jnVo9V") { isTransitive = false }
+    modCompileOnly("maven.modrinth:GcWjdA9I:ifi4uRpL") { isTransitive = false }
 
     // Xaero's World Map (compile-only: the "Explore" right-click option is injected by an
     // optional mixin that is simply skipped when the mod isn't installed)

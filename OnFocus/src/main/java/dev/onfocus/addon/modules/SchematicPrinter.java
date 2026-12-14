@@ -1,0 +1,630 @@
+package dev.onfocus.addon.modules;
+
+import dev.onfocus.addon.ModuleLog;
+import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.mixin.BlockItemInvoker;
+import fi.dy.masa.litematica.data.DataManager;
+import fi.dy.masa.litematica.world.SchematicWorldHandler;
+import meteordevelopment.meteorclient.events.entity.player.SendMovementPacketsEvent;
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
+import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.DoubleSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.utils.world.BlockUtils;
+import meteordevelopment.orbit.EventHandler;
+import meteordevelopment.orbit.EventPriority;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.AbstractRedstoneGateBlock;
+import net.minecraft.block.BedBlock;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.CakeBlock;
+import net.minecraft.block.CandleCakeBlock;
+import net.minecraft.block.ComposterBlock;
+import net.minecraft.block.DoorBlock;
+import net.minecraft.block.DragonEggBlock;
+import net.minecraft.block.LeverBlock;
+import net.minecraft.block.RespawnAnchorBlock;
+import net.minecraft.block.ShapeContext;
+import net.minecraft.block.TallPlantBlock;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.BlockStateComponent;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemPlacementContext;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
+import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.BlockView;
+import net.minecraft.world.RaycastContext;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+
+/** Builds the nearby part of a Litematica placement using normal block interactions. */
+public class SchematicPrinter extends Module {
+    private static final double[] FACE_SAMPLES = {0.5, 0.2, 0.8};
+    private static final double FACE_EPSILON = 0.001;
+    private static final int SEARCH_INTERVAL = 2;
+    private static final int MAX_CONSECUTIVE_TIMEOUTS = 3;
+    private static final int ROTATION_PRIORITY = 0;
+    private static final int REJECT_BACKOFF_TICKS = 100;
+    private static final long LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
+    private static final ModuleLog LOG = new ModuleLog("schematic-printer", "SchematicPrinter");
+
+    private final SettingGroup general = settings.getDefaultGroup();
+    private final Setting<Double> range = general.add(new DoubleSetting.Builder()
+        .name("range").description("Maximum reach, capped by the player's actual interaction range.")
+        .defaultValue(4.25).min(1).max(6).sliderRange(1, 6).build());
+    private final Setting<Integer> placeDelay = general.add(new IntSetting.Builder()
+        .name("place-delay").description("Minimum ticks between block interactions.")
+        .defaultValue(4).range(1, 40).sliderRange(1, 20).build());
+    private final Setting<Integer> confirmationTimeout = general.add(new IntSetting.Builder()
+        .name("confirmation-timeout").description("Ticks to wait for the placed block state from the server.")
+        .defaultValue(30).range(5, 200).sliderRange(5, 80).build());
+    private final Setting<Integer> retryDelay = general.add(new IntSetting.Builder()
+        .name("retry-delay").description("Ticks before trying a position again after a failed placement.")
+        .defaultValue(80).range(20, 600).sliderRange(20, 200).build());
+    private final Setting<Integer> inFlight = general.add(new IntSetting.Builder()
+        .name("in-flight").description("Placements that may wait for the server's answer at once. 1 waits for every block; "
+            + "2-3 keep placing one block per tick while the answers travel. Drops to 1 for a while when the server rejects a placement.")
+        .defaultValue(1).range(1, 4).sliderRange(1, 4).build());
+    private final Setting<Boolean> autoAim = general.add(new BoolSetting.Builder()
+        .name("auto-aim").description("Aims at the placement face on the server while leaving your camera free. With this off, aim at the support yourself.")
+        .defaultValue(true).build());
+    private final Setting<Boolean> autoSwitch = general.add(new BoolSetting.Builder()
+        .name("auto-switch").description("Selects building blocks from the hotbar and keeps the selected slot.")
+        .defaultValue(true).build());
+    private final Setting<Boolean> diagnosticLogging = general.add(new BoolSetting.Builder()
+        .name("diagnostic-logging").description("Logs search costs, rotation delays and server confirmations every 10 seconds.")
+        .defaultValue(true).build());
+
+    private record Target(BlockPos pos, BlockState state, int slot) {}
+    private record Placement(Target target, float yaw, float pitch) {}
+    private record Schematic(BlockView blocks, Predicate<BlockPos> inLayer) {}
+    private record Tuning(double reach, double range, int delay, int timeout, int retry, int inFlight, boolean autoAim, boolean autoSwitch) {
+        @Override
+        public String toString() {
+            return String.format(Locale.ROOT, "reach=%.2f/%.2f delay=%dt timeout=%dt retry=%dt inFlight=%d autoAim=%s autoSwitch=%s",
+                reach, range, delay, timeout, retry, inFlight, autoAim, autoSwitch);
+        }
+    }
+
+    private static final class Attempt {
+        final Target target;
+        final long expires;
+        final long sentAt;
+        volatile BlockState otherReply;
+
+        Attempt(Target target, long expires) {
+            this.target = target;
+            this.expires = expires;
+            this.sentAt = System.nanoTime();
+        }
+    }
+
+    private final Map<BlockPos, Long> retryAt = new HashMap<>();
+    private ClientWorld world;
+    private Target switchedTarget;
+    private Placement rotating;
+    private final List<Attempt> pending = new CopyOnWriteArrayList<>();
+    private long backoffUntil;
+    private long tick;
+    private long nextSearch;
+    private long nextPlace;
+    private int confirmed;
+    private int consecutiveTimeouts;
+    private Diagnostics diagnostics;
+    private long rotationRequestedAt;
+
+    public SchematicPrinter() {
+        super(OnFocusAddon.CATEGORY, "schematic-printer", "Places nearby blocks from an enabled Litematica placement.");
+    }
+
+    @Override
+    public void onActivate() {
+        if (!FabricLoader.getInstance().isModLoaded("litematica") || !FabricLoader.getInstance().isModLoaded("malilib")) {
+            error("Install Litematica and MaLiLib to use the schematic printer.");
+            toggle();
+            return;
+        }
+        reset();
+    }
+
+    @Override
+    public void onDeactivate() {
+        finishDiagnostics("disabled", System.nanoTime());
+        reset();
+    }
+
+    @Override
+    public String getInfoString() {
+        return pending.isEmpty() ? Integer.toString(confirmed) : confirmed + " / " + pending.size();
+    }
+
+    private void reset() {
+        world = mc.world;
+        pending.clear();
+        switchedTarget = null;
+        rotating = null;
+        retryAt.clear();
+        tick = nextPlace = nextSearch = backoffUntil = 0;
+        confirmed = 0;
+        consecutiveTimeouts = 0;
+    }
+
+    @EventHandler
+    private void tickPrinter(TickEvent.Pre event) {
+        if (world != mc.world) {
+            finishDiagnostics("world changed", System.nanoTime());
+            reset();
+        }
+        if (world == null || mc.player == null || mc.interactionManager == null) return;
+        tick++;
+        tickDiagnostics();
+        for (Attempt attempt : pending) {
+            if (tick < attempt.expires) continue;
+            pending.remove(attempt);
+            if (diagnostics != null) diagnostics.timeout(attempt);
+            retryAt.put(attempt.target.pos(), tick + retryDelay.get());
+            // Placements sent back to back time out together on one lag spike: allow one extra miss per slot.
+            if (++consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS + inFlight.get() - 1) {
+                warning("The server did not confirm several placements in a row. Check build permissions, reach and connection.");
+                toggle();
+                return;
+            }
+        }
+        if (pending.size() >= inFlightLimit()) {
+            if (diagnostics != null) diagnostics.serverWaitTicks++;
+            return;
+        }
+
+        if (!canPrint()) {
+            if (diagnostics != null) diagnostics.pausedTicks++;
+            switchedTarget = null;
+            rotating = null;
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH)
+    private void onMovement(SendMovementPacketsEvent.Pre event) {
+        // The player has moved this tick and Meteor hasn't yet selected the outgoing look.
+        if (autoAim.get()) printNext();
+    }
+
+    @EventHandler
+    private void onTick(TickEvent.Post event) {
+        if (!autoAim.get()) printNext();
+    }
+
+    private void printNext() {
+        if (!canPrint() || pending.size() >= inFlightLimit()) return;
+        if (rotating != null) {
+            if (diagnostics != null) diagnostics.rotationWaitTicks++;
+            return;
+        }
+        if (tick < nextPlace || tick < nextSearch) {
+            if (diagnostics != null && tick < nextPlace) diagnostics.placeDelayTicks++;
+            return;
+        }
+        Schematic schematic = LitematicaAccess.current();
+        if (schematic == null) {
+            if (diagnostics != null) diagnostics.noSchematic++;
+            switchedTarget = null;
+            nextSearch = tick + SEARCH_INTERVAL;
+            return;
+        }
+
+        retryAt.values().removeIf(until -> until <= tick);
+        long searchStarted = diagnostics == null ? 0 : System.nanoTime();
+        double reach = reach();
+        Target preferred = switchedTarget;
+        switchedTarget = null;
+        Placement placement = null;
+        if (autoAim.get() && preferred != null && isCurrentTarget(preferred, schematic)) {
+            placement = aimAtSupport(preferred, mc.player.getEyePos(), reach);
+        }
+        if (placement == null) placement = findPlacement(schematic, reach);
+        if (diagnostics != null) diagnostics.search.record(System.nanoTime() - searchStarted);
+        if (placement == null) {
+            if (diagnostics != null) diagnostics.emptySearches++;
+            nextSearch = tick + SEARCH_INTERVAL;
+            return;
+        }
+
+        Target target = placement.target();
+        if (mc.player.getInventory().selectedSlot != target.slot()) {
+            if (InvUtils.swap(target.slot(), false)) {
+                switchedTarget = target;
+                nextPlace = tick + 1;
+                if (diagnostics != null) diagnostics.slotSwaps++;
+            }
+            return;
+        }
+
+        if (!autoAim.get()) {
+            tryPlace(target, schematic, reach);
+            return;
+        }
+
+        Placement aimed = placement;
+        rotating = aimed;
+        rotationRequestedAt = System.nanoTime();
+        Rotations.rotate(aimed.yaw(), aimed.pitch(), ROTATION_PRIORITY, false, () -> placeAfterRotation(aimed));
+    }
+
+    private boolean canPrint() {
+        return isActive() && world != null && world == mc.world && mc.player != null && mc.interactionManager != null
+            && mc.currentScreen == null && mc.getCameraEntity() == mc.player && !mc.player.hasVehicle()
+            && mc.player.isAlive() && !mc.player.isUsingItem() && mc.player.getAbilities().allowModifyWorld
+            && !mc.player.isSpectator() && !mc.options.attackKey.isPressed() && !mc.options.useKey.isPressed();
+    }
+
+    private int inFlightLimit() {
+        return tick < backoffUntil ? 1 : inFlight.get();
+    }
+
+    private boolean isPending(BlockPos pos) {
+        for (Attempt attempt : pending) if (attempt.target.pos().equals(pos)) return true;
+        return false;
+    }
+
+    private double reach() {
+        return Math.min(range.get(), mc.player.getBlockInteractionRange());
+    }
+
+    private void placeAfterRotation(Placement placement) {
+        if (rotating != placement) return;
+        rotating = null;
+        if (diagnostics != null) diagnostics.rotation.record(System.nanoTime() - rotationRequestedAt);
+        if (!autoAim.get() || !canPrint()) return;
+
+        Schematic schematic = LitematicaAccess.current();
+        if (schematic == null) return;
+
+        // Meteor has sent the look. Use it for the client raycast and vanilla placement prediction
+        // too, including when another module's rotation ran first and Meteor left our view alone.
+        var player = mc.player;
+        float yaw = player.getYaw(), pitch = player.getPitch();
+        try {
+            player.setYaw(placement.yaw());
+            player.setPitch(placement.pitch());
+            tryPlace(placement.target(), schematic, reach());
+        } finally {
+            player.setYaw(yaw);
+            player.setPitch(pitch);
+        }
+    }
+
+    private Placement findPlacement(Schematic schematic, double reach) {
+        Map<Item, Integer> slots = hotbarSlots();
+        if (slots.isEmpty()) {
+            if (diagnostics != null) diagnostics.emptyHotbar++;
+            return null;
+        }
+        if (!autoAim.get()) {
+            if (diagnostics != null) diagnostics.raycasts++;
+            BlockHitResult hit = (BlockHitResult) mc.player.raycast(reach, 1, false);
+            if (hit.getType() != HitResult.Type.BLOCK) return null;
+            Target target = targetAt(schematic, hit.getBlockPos().offset(hit.getSide()), slots);
+            if (target == null) return null;
+            if (matches(target, hit, stack(target.slot()))) return new Placement(target, mc.player.getYaw(), mc.player.getPitch());
+            if (diagnostics != null) diagnostics.geometryRejected++;
+            return null;
+        }
+
+        Vec3d eye = mc.player.getEyePos();
+        BlockPos first = BlockPos.ofFloored(eye.add(-reach, -reach, -reach));
+        BlockPos last = BlockPos.ofFloored(eye.add(reach, reach, reach));
+        List<Target> targets = new ArrayList<>();
+        for (BlockPos pos : BlockPos.iterate(first, last)) {
+            if (new Box(pos).squaredMagnitude(eye) > reach * reach) continue;
+            Target target = targetAt(schematic, pos, slots);
+            if (target != null) targets.add(target);
+        }
+        targets.sort(Comparator.comparingDouble(target -> eye.squaredDistanceTo(Vec3d.ofCenter(target.pos()))));
+        for (Target target : targets) {
+            Placement placement = aimAtSupport(target, eye, reach);
+            if (placement != null) return placement;
+        }
+        return null;
+    }
+
+    private Map<Item, Integer> hotbarSlots() {
+        Map<Item, Integer> slots = new HashMap<>();
+        int selected = mc.player.getInventory().selectedSlot;
+        ItemStack held = stack(selected);
+        if (!held.isEmpty() && held.getItem() instanceof BlockItem) slots.put(held.getItem(), selected);
+        if (autoSwitch.get()) {
+            for (int slot = 0; slot < 9; slot++) {
+                ItemStack stack = stack(slot);
+                if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) slots.putIfAbsent(stack.getItem(), slot);
+            }
+        }
+        return slots;
+    }
+
+    private Target targetAt(Schematic schematic, BlockPos pos, Map<Item, Integer> slots) {
+        if (!schematic.inLayer().test(pos) || retryAt.containsKey(pos) || isPending(pos) || !canFill(pos)) return null;
+        BlockState wanted = schematic.blocks().getBlockState(pos);
+        if (wanted.isAir() || wanted.getBlock() instanceof DoorBlock
+            || wanted.getBlock() instanceof BedBlock || wanted.getBlock() instanceof TallPlantBlock) return null;
+        Integer slot = slots.get(wanted.getBlock().asItem());
+        if (slot == null) {
+            if (diagnostics != null) diagnostics.missingMaterial++;
+            return null;
+        }
+        if (diagnostics != null) diagnostics.candidates++;
+        return new Target(pos.toImmutable(), wanted, slot);
+    }
+
+    private boolean canFill(BlockPos pos) {
+        return world.isInBuildLimit(pos) && world.getWorldBorder().contains(pos)
+            && world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4) && world.getBlockState(pos).isAir();
+    }
+
+    private Placement aimAtSupport(Target target, Vec3d eye, double reach) {
+        ItemStack stack = stack(target.slot());
+        for (Direction side : Direction.values()) {
+            BlockPos support = target.pos().offset(side.getOpposite());
+            BlockState base = world.getBlockState(support);
+            if (base.isAir() || !canUseSupport(base.getBlock())) continue;
+
+            Vec3d normal = Vec3d.of(side.getVector());
+            for (Box box : base.getOutlineShape(world, support, ShapeContext.of(mc.player)).getBoundingBoxes()) {
+                for (double u : FACE_SAMPLES) {
+                    for (double v : FACE_SAMPLES) {
+                        Vec3d point = facePoint(box, side, u, v).add(Vec3d.of(support));
+                        if (eye.subtract(point).dotProduct(normal) <= 0 || eye.squaredDistanceTo(point) > reach * reach) continue;
+
+                        if (diagnostics != null) diagnostics.raycasts++;
+                        BlockHitResult hit = traceFromEye(eye, point.subtract(normal.multiply(FACE_EPSILON)));
+                        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(support) || hit.getSide() != side) continue;
+
+                        float yaw = (float) Rotations.getYaw(hit.getPos());
+                        Vec3d offset = hit.getPos().subtract(eye);
+                        float pitch = (float) -Math.toDegrees(Math.atan2(offset.y, offset.horizontalLength()));
+                        if (matchesAtAngle(target, hit, stack, yaw, pitch)) return new Placement(target, yaw, pitch);
+                        if (diagnostics != null) diagnostics.geometryRejected++;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Vec3d facePoint(Box box, Direction side, double u, double v) {
+        boolean positive = side.getDirection() == Direction.AxisDirection.POSITIVE;
+        return switch (side.getAxis()) {
+            case X -> new Vec3d(positive ? box.maxX : box.minX, MathHelper.lerp(u, box.minY, box.maxY), MathHelper.lerp(v, box.minZ, box.maxZ));
+            case Y -> new Vec3d(MathHelper.lerp(u, box.minX, box.maxX), positive ? box.maxY : box.minY, MathHelper.lerp(v, box.minZ, box.maxZ));
+            case Z -> new Vec3d(MathHelper.lerp(u, box.minX, box.maxX), MathHelper.lerp(v, box.minY, box.maxY), positive ? box.maxZ : box.minZ);
+        };
+    }
+
+    private boolean matchesAtAngle(Target target, BlockHitResult hit, ItemStack stack, float yaw, float pitch) {
+        float oldYaw = mc.player.getYaw(), oldPitch = mc.player.getPitch();
+        try {
+            // Some vanilla blocks read the player's facing directly during placement prediction.
+            mc.player.setYaw(yaw);
+            mc.player.setPitch(pitch);
+            return matches(target, hit, stack);
+        } finally {
+            mc.player.setYaw(oldYaw);
+            mc.player.setPitch(oldPitch);
+        }
+    }
+
+    private boolean matches(Target target, BlockHitResult hit, ItemStack stack) {
+        if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)
+            || stack.getItem() != target.state().getBlock().asItem() || hit.isInsideBlock()
+            || !hit.getBlockPos().offset(hit.getSide()).equals(target.pos())) return false;
+        if (!canUseSupport(world.getBlockState(hit.getBlockPos()).getBlock())) return false;
+
+        ItemPlacementContext context = new ItemPlacementContext(mc.player, Hand.MAIN_HAND, stack, hit);
+        if (!context.canPlace()) return false;
+        context = item.getPlacementContext(context);
+        if (context == null || !context.getBlockPos().equals(target.pos())) return false;
+        BlockState placed = ((BlockItemInvoker) item).onfocus$getPlacementState(context);
+        return placed != null && stack.getOrDefault(DataComponentTypes.BLOCK_STATE, BlockStateComponent.DEFAULT)
+            .applyToState(placed).equals(target.state());
+    }
+
+    private boolean canUseSupport(Block block) {
+        return mc.player.isSneaking() || !(BlockUtils.isClickable(block) || block instanceof LeverBlock
+            || block instanceof AbstractRedstoneGateBlock || block instanceof CakeBlock || block instanceof CandleCakeBlock
+            || block instanceof ComposterBlock || block instanceof DragonEggBlock || block instanceof RespawnAnchorBlock);
+    }
+
+    private boolean isCurrentTarget(Target target, Schematic schematic) {
+        return mc.player.getInventory().selectedSlot == target.slot() && canFill(target.pos())
+            && schematic.inLayer().test(target.pos()) && schematic.blocks().getBlockState(target.pos()).equals(target.state());
+    }
+
+    private BlockHitResult traceFromEye(Vec3d eye, Vec3d end) {
+        return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE,
+            RaycastContext.FluidHandling.NONE, mc.player));
+    }
+
+    private void tryPlace(Target target, Schematic schematic, double reach) {
+        if (!isCurrentTarget(target, schematic)) {
+            if (diagnostics != null) diagnostics.staleTargets++;
+            return;
+        }
+        Vec3d eye = mc.player.getEyePos();
+        BlockHitResult hit = autoAim.get()
+            ? traceFromEye(eye, eye.add(mc.player.getRotationVec(1).multiply(reach)))
+            : (BlockHitResult) mc.player.raycast(reach, 1, false);
+        if (hit.getType() != HitResult.Type.BLOCK || !matches(target, hit, mc.player.getMainHandStack())) {
+            if (diagnostics != null) diagnostics.missedAim++;
+            return;
+        }
+
+        pending.add(new Attempt(target, tick + confirmationTimeout.get()));
+        nextPlace = tick + placeDelay.get();
+        ActionResult result = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
+        if (diagnostics != null) {
+            diagnostics.sent++;
+            if (!result.isAccepted()) diagnostics.localDeclines++;
+        }
+        if (result instanceof ActionResult.Success success && success.swingSource() == ActionResult.SwingSource.CLIENT) {
+            mc.player.swingHand(Hand.MAIN_HAND);
+        }
+    }
+
+    private ItemStack stack(int slot) {
+        return mc.player.getInventory().getStack(slot);
+    }
+
+    @EventHandler
+    private void onPacket(PacketEvent.Receive event) {
+        if (pending.isEmpty()) return;
+        if (event.packet instanceof BlockUpdateS2CPacket update) confirm(update.getPos(), update.getState());
+        else if (event.packet instanceof ChunkDeltaUpdateS2CPacket updates) updates.visitUpdates(this::confirm);
+    }
+
+    private void confirm(BlockPos pos, BlockState state) {
+        // visitUpdates reuses one mutable position, so compare it here and keep only the attempt.
+        for (Attempt attempt : pending) {
+            if (attempt.target.pos().equals(pos)) answer(attempt, state);
+        }
+    }
+
+    private void answer(Attempt attempt, BlockState state) {
+        long receivedAt = System.nanoTime();
+        boolean placed = attempt.target.state().equals(state);
+        if (!placed) attempt.otherReply = state;
+        mc.execute(() -> {
+            if (!pending.remove(attempt)) return;
+            if (diagnostics != null) diagnostics.response.record(receivedAt - attempt.sentAt);
+            if (placed) {
+                consecutiveTimeouts = 0;
+                confirmed++;
+                return;
+            }
+            // The server answered with another state: it refused the placement (anti-cheat, protection or a
+            // support it doesn't have). Stop pipelining for a while so a strict server sees one placement at a time.
+            retryAt.put(attempt.target.pos(), tick + retryDelay.get());
+            if (inFlight.get() > 1 && tick >= backoffUntil) LOG.info("Rejected " + attempt.target.state() + " at "
+                + attempt.target.pos().toShortString() + " (server has " + state + "), placing one at a time for "
+                + REJECT_BACKOFF_TICKS + " ticks");
+            backoffUntil = tick + REJECT_BACKOFF_TICKS;
+            if (diagnostics != null) diagnostics.reject(attempt, state);
+        });
+    }
+
+    private void tickDiagnostics() {
+        if (!diagnosticLogging.get()) {
+            if (diagnostics != null) finishDiagnostics("logging disabled", System.nanoTime());
+            return;
+        }
+        long now = System.nanoTime();
+        Tuning tuning = new Tuning(reach(), range.get(), placeDelay.get(), confirmationTimeout.get(), retryDelay.get(),
+            inFlight.get(), autoAim.get(), autoSwitch.get());
+        if (diagnostics != null && mc.currentScreen == null && !diagnostics.tuning.equals(tuning)) {
+            finishDiagnostics("settings changed", now);
+        }
+        if (diagnostics != null && now - diagnostics.startedAt >= LOG_INTERVAL_NANOS) finishDiagnostics("interval", now);
+        if (diagnostics == null) {
+            diagnostics = new Diagnostics(now, tuning);
+            if (tick == 1) LOG.info("Started | " + tuning);
+        }
+        diagnostics.ticks++;
+    }
+
+    private void finishDiagnostics(String reason, long now) {
+        if (diagnostics == null) return;
+        LOG.info(diagnostics.summary(reason, now, confirmed));
+        diagnostics = null;
+    }
+
+    private static final class Diagnostics {
+        final long startedAt;
+        final Tuning tuning;
+        final Timings search = new Timings();
+        final Timings rotation = new Timings();
+        final Timings response = new Timings();
+        int ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks;
+        int noSchematic, emptySearches, emptyHotbar, missingMaterial, candidates, raycasts, geometryRejected;
+        int sent, slotSwaps, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout, rejected;
+        String lastReject = "-";
+        String lastTimeout = "-";
+
+        Diagnostics(long startedAt, Tuning tuning) {
+            this.startedAt = startedAt;
+            this.tuning = tuning;
+        }
+
+        void timeout(Attempt attempt) {
+            timeouts++;
+            BlockState reply = attempt.otherReply;
+            if (reply != null) otherStateOnTimeout++;
+            lastTimeout = "wanted=" + attempt.target.state() + " received=" + (reply == null ? "no block update" : reply);
+        }
+
+        void reject(Attempt attempt, BlockState reply) {
+            rejected++;
+            lastReject = "wanted=" + attempt.target.state() + " received=" + reply;
+        }
+
+        String summary(String reason, long now, int confirmedTotal) {
+            double seconds = (now - startedAt) / 1e9;
+            return String.format(Locale.ROOT,
+                "%s %.1fs | %s | ticks=%d paused=%d waitingForServer=%d waitingForRotation=%d placeDelayTicks=%d | "
+                    + "searches=%d empty=%d noSchematic=%d emptyHotbar=%d missingMaterial=%d candidates=%d raycasts=%d stateOrContextRejected=%d searchAvgMaxMs=%s | "
+                    + "sent=%d slotSwaps=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
+                    + "timeouts=%d timeoutsWithDifferentState=%d rejected=%d rotationAvgMaxMs=%s responseAvgMaxMs=%s lastTimeout=[%s] lastReject=[%s]",
+                reason, seconds, tuning, ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks,
+                search.count, emptySearches, noSchematic, emptyHotbar, missingMaterial, candidates, raycasts,
+                geometryRejected, search.averageAndMax(), sent, slotSwaps, response.count, response.count / Math.max(0.001, seconds),
+                confirmedTotal, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout,
+                rejected, rotation.averageAndMax(), response.averageAndMax(), lastTimeout, lastReject);
+        }
+    }
+
+    private static final class Timings {
+        int count;
+        long total, max;
+
+        void record(long nanos) {
+            count++;
+            total += nanos;
+            max = Math.max(max, nanos);
+        }
+
+        String averageAndMax() {
+            return count == 0 ? "-" : String.format(Locale.ROOT, "%.2f/%.2f", total / (count * 1e6), max / 1e6);
+        }
+    }
+
+    /** Kept separate so the module can be loaded on profiles without Litematica. */
+    private static final class LitematicaAccess {
+        static Schematic current() {
+            var schematic = SchematicWorldHandler.getSchematicWorld();
+            return schematic == null ? null : new Schematic(schematic, DataManager.getRenderLayerRange()::isPositionWithinRange);
+        }
+    }
+}
