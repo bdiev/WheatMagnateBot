@@ -6,6 +6,7 @@
     "ClientPlayerEntityMixin",
     "ConnectScreenMixin",
     "DrawContextMixin",
+    "ElytraBoostMixin",
     "EventBusMixin",
     "GameRendererMixin",
     "HandledScreenMixin",
