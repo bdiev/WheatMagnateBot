@@ -7144,13 +7144,13 @@ const AREA_EXPLORER_LOG_KEEP = 200;
 const AREA_EXPLORER_LOG_TYPES = Object.freeze({
   start: 'Start', stop: 'Stopped', pause: 'Paused', resume: 'Resumed', phase: 'Phase', progress: 'Progress',
   finish: 'Done', disconnect: 'Kicked', reconnect: 'Reconnect', rejoin: 'Back', totem: 'Totem', leave: 'Left',
-  warning: 'Warning', error: 'Error'
+  death: 'Died', warning: 'Warning', error: 'Error'
 });
 // The item shown in each event's slot (the site's /items pictures)
 const AREA_EXPLORER_LOG_ICONS = Object.freeze({
   start: 'Elytra', stop: 'Lever', pause: 'Clock', resume: 'Firework_Rocket', phase: 'Compass', progress: 'Filled_Map',
   finish: 'Nether_Star', disconnect: 'Tnt', reconnect: 'Ender_Pearl', rejoin: 'Oak_Door', totem: 'Totem_Of_Undying',
-  leave: 'Oak_Door', warning: 'Bell', error: 'Redstone_Torch'
+  leave: 'Oak_Door', death: 'Bone', warning: 'Bell', error: 'Redstone_Torch'
 });
 const AREA_EXPLORER_LOG_CONNECTION =Object.freeze(['disconnect', 'reconnect', 'rejoin', 'totem', 'leave']);
 
@@ -8197,7 +8197,7 @@ const AREA_EXPLORER_RUN_BACK = Object.freeze(['rejoin', 'start', 'stop', 'finish
 const AREA_EXPLORER_RUN_UNPAUSE = Object.freeze(['resume', 'start', 'stop', 'finish', 'disconnect']);
 // What each kind of event looks like along the timeline and in the list
 const AREA_EXPLORER_RUN_MARKS = Object.freeze({
-  disconnect: 'is-bad', reconnect: 'is-bad', totem: 'is-gold', error: 'is-bad', warning: 'is-warn', rejoin: 'is-back',
+  disconnect: 'is-bad', reconnect: 'is-bad', totem: 'is-gold', death: 'is-bad', error: 'is-bad', warning: 'is-warn', rejoin: 'is-back',
   pause: 'is-warn', resume: 'is-ok', start: 'is-ok', finish: 'is-ok', stop: 'is-muted', leave: 'is-muted', phase: 'is-muted', progress: 'is-muted'
 });
 

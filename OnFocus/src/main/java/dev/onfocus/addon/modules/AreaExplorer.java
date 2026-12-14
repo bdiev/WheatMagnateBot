@@ -104,6 +104,7 @@ import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.toast.SystemToast;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
+import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
@@ -112,6 +113,7 @@ import net.minecraft.block.enums.ChestType;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityStatuses;
+import net.minecraft.network.packet.s2c.play.DeathMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.passive.CatEntity;
@@ -153,6 +155,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -1172,7 +1175,7 @@ public class AreaExplorer extends Module {
     private final List<BlockPos> deathSpots = new ArrayList<>();
     /** How far a death's drops scatter and roll. */
     private static final double DEATH_DROP_RADIUS = 8;
-    private boolean wasDead;
+    private ClientPlayerEntity deadPlayer;
     /** How near the player an item just thrown has to come in to be taken for one it threw. */
     private static final double TOSS_RADIUS = 4;
 
@@ -2070,6 +2073,7 @@ public class AreaExplorer extends Module {
             return;
         }
         paused = false;
+        deadPlayer = mc.player.isDead() ? mc.player : null;
         stopLogged = false;
         StaleRegions.setMaxAgeDays(useXaeroMap.get() ? redrawAfterDays.get() : 0);
         stopSiteRetry(); // the run sends every half minute itself
@@ -2159,7 +2163,7 @@ public class AreaExplorer extends Module {
         playerBroken.clear();
         playerDrops.clear();
         deathSpots.clear();
-        wasDead = false;
+        deadPlayer = null;
         if (mc.world != null) markLootPiles(true);
         lootPiles.clear();
         baseEntityCheckTicks = 0;
@@ -3557,11 +3561,38 @@ public class AreaExplorer extends Module {
         }
     }
 
-    /** Notes where the player died, once per death. */
-    private void noteDeath() {
-        boolean dead = mc.player.isDead();
-        if (dead && !wasDead) deathSpots.add(mc.player.getBlockPos());
-        wasDead = dead;
+    /** Called when health changes as well as on ticks, so an automatic respawn can't hide the death. */
+    public void observeDeath() {
+        if (mc.player != null && mc.player.isDead()) noteDeath(null);
+    }
+
+    /**
+     * Logs a death once, with where it happened: paused or rejoining too, since the site's log is the only
+     * place to see it from afar. The game makes a new player on respawn, so one player object dies once.
+     */
+    private void noteDeath(Text cause) {
+        if (phase == Phase.IDLE || mc.player == null || mc.world == null || deadPlayer == mc.player) return;
+        deadPlayer = mc.player;
+        BlockPos pos = mc.player.getBlockPos();
+        deathSpots.add(pos); // Keep filtering the player's drops during pauses, too.
+
+        String how = cause == null ? "" : cause.getString().replaceAll("\\s+", " ").strip();
+        String message = "Died %s at X %d, Y %d, Z %d%s".formatted(paused ? "while paused" : reconnecting ? "while rejoining" : "while scanning",
+            pos.getX(), pos.getY(), pos.getZ(), how.isEmpty() ? "" : " - " + how);
+        String line = "%s  %s  %s  %s  %s%n".formatted(Instant.now(), mc.getSession().getUsername(), sessionKey(),
+            mc.world.getRegistryKey().getValue(), message);
+        Path file = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("area-explorer").resolve("scan-deaths.log");
+        onSessionFiles(() -> {
+            try {
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                FILE_LOG.error("Saving the scan death failed", e);
+            }
+        });
+        FILE_LOG.warn(message);
+        siteEvent("error", "death", message);
+        saveSession();
     }
 
     /** True for an item the player threw, dropped dying, or that dropped where it broke something lately; remembered after. */
@@ -3589,6 +3620,13 @@ public class AreaExplorer extends Module {
     /** The player's totem popping: something is attacking. Comes on the network thread. */
     @EventHandler
     private void onPacket(PacketEvent.Receive event) {
+        // The death message comes even when the server respawns the player at once and health never reads 0
+        if (event.packet instanceof DeathMessageS2CPacket death && phase != Phase.IDLE) {
+            mc.execute(() -> {
+                if (mc.player != null && death.playerId() == mc.player.getId()) noteDeath(death.message());
+            });
+            return;
+        }
         if (!leaveOnTotemPop.get() || reconnecting || phase == Phase.IDLE) return;
         if (!(event.packet instanceof EntityStatusS2CPacket packet) || packet.getStatus() != EntityStatuses.USE_TOTEM_OF_UNDYING) return;
         if (mc.world == null || mc.player == null || packet.getEntity(mc.world) != mc.player) return;
@@ -6313,12 +6351,12 @@ public class AreaExplorer extends Module {
             return;
         }
         rememberRunConnection();
+        observeDeath();
 
         if (syncAreaMode()) return;
         tickStats();
         tickEstimate();
         checkFlying();
-        noteDeath();
         scanItems();
         scanPets();
         scanBaseEntities();
