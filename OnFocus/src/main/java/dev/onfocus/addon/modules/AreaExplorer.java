@@ -991,6 +991,7 @@ public class AreaExplorer extends Module {
     private static final int CRUISE_Y = NorthExit.MIN_Y + 2;
     private NorthExit northExit;
     private double lastSafetyY = Double.NaN;
+    private boolean takeoffInProgress;
     private double takeoffPeakY = Double.NaN;
     private int takeoffWaitTicks;
     private boolean startedElytraControl;
@@ -1793,7 +1794,7 @@ public class AreaExplorer extends Module {
         diagnostic("pause-change", paused ? "paused" : "resumed");
         diagnosticSnapshot(paused ? "pause" : "resume", false);
         if (paused) {
-            Modules.get().get(ElytraControl.class).stopExplorerClimb();
+            stopExplorerTakeoff();
             if (holdForward.get()) mc.options.forwardKey.setPressed(false);
             if (phase == Phase.SWEEP) endStrip(false); // what's flown of it so far counts
             if (phase == Phase.SPIRAL) info("Paused - press the bind again to continue the spiral.");
@@ -2156,10 +2157,8 @@ public class AreaExplorer extends Module {
         if (northExit != null || phase != Phase.IDLE && holdForward.get()) mc.options.forwardKey.setPressed(false);
         northExit = null;
         lastSafetyY = Double.NaN;
-        takeoffPeakY = Double.NaN;
-        takeoffWaitTicks = 0;
+        stopExplorerTakeoff();
         ElytraControl flight = Modules.get().get(ElytraControl.class);
-        flight.stopExplorerClimb();
         if (startedElytraControl) {
             startedElytraControl = false;
             if (flight.isActive()) flight.toggle();
@@ -3718,9 +3717,21 @@ public class AreaExplorer extends Module {
     }
 
     private void startExplorerFlight() {
+        if (mc.player.isGliding()) {
+            stopExplorerTakeoff();
+            return;
+        }
         enableExplorerFlight();
+        takeoffInProgress = true;
         takeoffPeakY = mc.player.isOnGround() && mc.player.getY() < NorthExit.MIN_Y ? mc.player.getY() : Double.NaN;
         takeoffWaitTicks = 0;
+    }
+
+    private void stopExplorerTakeoff() {
+        takeoffInProgress = false;
+        takeoffPeakY = Double.NaN;
+        takeoffWaitTicks = 0;
+        Modules.get().get(ElytraControl.class).stopExplorerClimb();
     }
 
     /** Hold the route while opening the elytra or climbing vertically from a ground launch. */
@@ -3730,16 +3741,17 @@ public class AreaExplorer extends Module {
         }
         boolean climbing = !Double.isNaN(takeoffPeakY);
         boolean flying = enableExplorerFlight().takeOffForExplorer(climbing);
-        boolean preparing = climbing || !flying;
-        if (!preparing) {
-            takeoffWaitTicks = 0;
-        } else if (climbing && flying && y >= takeoffPeakY + 0.5) {
+        if (flying && !climbing) {
+            stopExplorerTakeoff();
+            return false;
+        }
+        if (climbing && flying && y >= takeoffPeakY + 0.5) {
             takeoffPeakY = y;
             takeoffWaitTicks = 0;
         } else if (++takeoffWaitTicks >= TAKEOFF_STALL_TICKS) {
             queueSafetyLeave("error", climbing && flying ? "Climb after takeoff stalled" : "Could not open the elytra");
         }
-        return preparing;
+        return true;
     }
 
     /** Runs even while paused or waiting for the flight to resume after a reconnect. */
@@ -3756,14 +3768,12 @@ public class AreaExplorer extends Module {
         if (reconnecting && (!mc.world.getRegistryKey().equals(leftDimension)
             || mc.currentScreen instanceof DownloadingTerrainScreen)) return false;
         double y = mc.player.getY();
-        boolean preparing = false;
-        if (!paused && northExit == null && (!reconnecting || readyForRejoinFlight())) {
-            if (reconnecting && !rejoinFlightStarted) {
-                startExplorerFlight();
-                rejoinFlightStarted = true;
-            }
-            preparing = prepareExplorerFlight(y);
+        boolean canTakeOff = !paused && northExit == null && (!reconnecting || readyForRejoinFlight());
+        if (canTakeOff && reconnecting && !rejoinFlightStarted) {
+            startExplorerFlight();
+            rejoinFlightStarted = true;
         }
+        boolean preparing = canTakeOff && takeoffInProgress && prepareExplorerFlight(y);
         if (pendingSafetyLeave != null) return true;
         Vec3d velocity = mc.player.getVelocity();
         boolean airborne = !mc.player.isOnGround() && !mc.player.isTouchingWater()
@@ -3773,6 +3783,7 @@ public class AreaExplorer extends Module {
         lastSafetyY = y;
         if (northExit == null) {
             if (!belowCutoff || preparing && !Double.isNaN(takeoffPeakY)) return preparing && !reconnecting;
+            stopExplorerTakeoff();
             northExit = new NorthExit(phase == Phase.SPIRAL ? null : area, y, mc.player.getZ(),
                 mc.player.getWidth() / 2.0);
             siteEvent("warn", "warning", "Below Y=%d, exiting north".formatted(NorthExit.MIN_Y));
@@ -3789,7 +3800,7 @@ public class AreaExplorer extends Module {
             queueSafetyLeave(result == NorthExit.Result.EXITED ? "leave" : "error",
                 reason != null ? reason : "Flight ended during the north exit");
         } else {
-            enableExplorerFlight().takeOffForExplorer(false);
+            if (!mc.player.isGliding()) enableExplorerFlight().takeOffForExplorer(false);
             float yaw = mc.player.getYaw();
             mc.player.setYaw(yaw + MathHelper.clamp(MathHelper.wrapDegrees(180 - yaw), -30, 30));
             mc.player.setPitch(-5);
@@ -6203,8 +6214,7 @@ public class AreaExplorer extends Module {
         if (reconnecting) {
             rejoinTicks = elsewhereTicks = 0; // dropped again before getting back (a queue?): keep waiting
             rejoinFlightStarted = false;
-            takeoffPeakY = Double.NaN;
-            Modules.get().get(ElytraControl.class).stopExplorerClimb();
+            stopExplorerTakeoff();
             return;
         }
         rememberRunConnection();
@@ -6223,8 +6233,7 @@ public class AreaExplorer extends Module {
     private void beginReconnect() {
         lastSafetyY = Double.NaN;
         rejoinFlightStarted = false;
-        takeoffPeakY = Double.NaN;
-        Modules.get().get(ElytraControl.class).stopExplorerClimb();
+        stopExplorerTakeoff();
         reconnectServer = lastRunServer; // also used to save the run when we stop while offline
         if (!autoReconnect.get() || reconnectServer == null) {
             String why = autoReconnect.get() ? "Left the world - no multiplayer server to reconnect to" : "Left the server - auto-reconnect is off";
