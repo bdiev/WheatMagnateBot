@@ -31,6 +31,7 @@ import dev.onfocus.addon.explore.ItemDetails;
 import dev.onfocus.addon.explore.ExplorerDiagnostics;
 import dev.onfocus.addon.explore.MapSync;
 import dev.onfocus.addon.explore.MarkerDeletions;
+import dev.onfocus.addon.explore.NorthExit;
 import dev.onfocus.addon.explore.ShareClient;
 import dev.onfocus.addon.explore.SiteMarkerColors;
 import dev.onfocus.addon.explore.ShareServer;
@@ -193,10 +194,8 @@ import java.util.function.Predicate;
  * Steers the player over a rectangular chunk area (picked with "Explore" in Xaero's World Map
  * right-click menu) so every chunk in it gets loaded, and therefore mapped.
  * <p>
- * This module only aims the camera and optionally holds the forward key; the actual flying is
- * left to another client's elytra module (e.g. RusherHack's ElytraFly in a look-direction mode)
- * that the player has already started at the altitude they want. Elytra upkeep - spares, reopening
- * after a stall - is {@link ElytraKeeper}'s job, turned on alongside.
+ * {@link ElytraControl} handles takeoff and flight. This module aims the camera and optionally
+ * holds the forward key. {@link ElytraKeeper} handles spare elytras.
  * <p>
  * The route is planned up front by {@link CoveragePlanner}, in two phases:
  * <ol>
@@ -987,6 +986,18 @@ public class AreaExplorer extends Module {
         .build()
     );
 
+    private static final float SAFETY_HEALTH = 14;
+    private static final int TAKEOFF_STALL_TICKS = 60;
+    private static final int CRUISE_Y = NorthExit.MIN_Y + 2;
+    private NorthExit northExit;
+    private double lastSafetyY = Double.NaN;
+    private double takeoffPeakY = Double.NaN;
+    private int takeoffWaitTicks;
+    private boolean startedElytraControl;
+    private boolean rejoinFlightStarted;
+    private String pendingSafetyLeave;
+    private boolean startedAutoTotem;
+
     /** Back in the world, how far from where we were dropped still counts as the same spot (not a queue or a lobby). */
     private static final double MAX_REJOIN_DISTANCE = 1024;
     /** Ticks back in place before steering again: chunks arrive, the elytra module gets going. */
@@ -1331,7 +1342,7 @@ public class AreaExplorer extends Module {
     private int nextProgressReport;
 
     public AreaExplorer() {
-        super(OnFocusAddon.CATEGORY, "area-explorer", "Steers you over an area picked on Xaero's World Map (right click > Explore) until every chunk in it is loaded. Pair it with an elytra fly module.");
+        super(OnFocusAddon.CATEGORY, "area-explorer", "Automatically takes off and flies over an area picked on Xaero's World Map (right click > Explore) until every chunk in it is loaded.");
         // Stays on through a disconnect so it can reconnect and carry on: Meteor turns other modules off on leaving
         runInMainMenu = true;
         MeteorClient.EVENT_BUS.subscribe(new OffBindListener());
@@ -1782,6 +1793,7 @@ public class AreaExplorer extends Module {
         diagnostic("pause-change", paused ? "paused" : "resumed");
         diagnosticSnapshot(paused ? "pause" : "resume", false);
         if (paused) {
+            Modules.get().get(ElytraControl.class).stopExplorerClimb();
             if (holdForward.get()) mc.options.forwardKey.setPressed(false);
             if (phase == Phase.SWEEP) endStrip(false); // what's flown of it so far counts
             if (phase == Phase.SPIRAL) info("Paused - press the bind again to continue the spiral.");
@@ -1790,6 +1802,7 @@ public class AreaExplorer extends Module {
             // Quitting the game now leaves it to carry on next time
             saveSession();
         } else {
+            if (northExit == null && mc.player.isOnGround()) startExplorerFlight();
             lastX = mc.player.getX();
             lastZ = mc.player.getZ();
             if (sectorBlocked) {
@@ -2096,6 +2109,11 @@ public class AreaExplorer extends Module {
         }
         stepStart = slowStep("starting the run", stepStart);
         if (phase != Phase.IDLE) {
+            AutoTotem autoTotem = Modules.get().get(AutoTotem.class);
+            if (!autoTotem.isActive()) {
+                autoTotem.toggle();
+                startedAutoTotem = true;
+            }
             scanLoadedChunksForMarkers();
             scanLoadedChunksForSigns();
             stepStart = slowStep("checking the loaded chunks for markers and signs", stepStart);
@@ -2135,7 +2153,18 @@ public class AreaExplorer extends Module {
         // Stopped before done: turning it on again carries on, even after a restart. Done runs forget it right after.
         saveSession();
         if (phase != Phase.IDLE && activeTicks >= MIN_FLIGHT_SECONDS * 20) lastFlightSpeed = flightDistance * 20 / activeTicks;
-        if (phase != Phase.IDLE && holdForward.get()) mc.options.forwardKey.setPressed(false);
+        if (northExit != null || phase != Phase.IDLE && holdForward.get()) mc.options.forwardKey.setPressed(false);
+        northExit = null;
+        lastSafetyY = Double.NaN;
+        takeoffPeakY = Double.NaN;
+        takeoffWaitTicks = 0;
+        ElytraControl flight = Modules.get().get(ElytraControl.class);
+        flight.stopExplorerClimb();
+        if (startedElytraControl) {
+            startedElytraControl = false;
+            if (flight.isActive()) flight.toggle();
+        }
+        pendingSafetyLeave = null;
         phase = Phase.IDLE;
         paused = false;
         if (scan != null) scan.cancel();
@@ -2212,11 +2241,17 @@ public class AreaExplorer extends Module {
             ElytraKeeper keeper = Modules.get().get(ElytraKeeper.class);
             if (keeper.isActive()) keeper.toggle();
         }
+        if (startedAutoTotem) {
+            startedAutoTotem = false;
+            AutoTotem autoTotem = Modules.get().get(AutoTotem.class);
+            if (autoTotem.isActive()) autoTotem.toggle();
+        }
     }
 
     @Override
     public String getInfoString() {
         if (phase == Phase.IDLE) return null;
+        if (northExit != null) return "Exiting north";
         if (reconnecting) return "Reconnecting";
         if (phase == Phase.SPIRAL) {
             String info = "Spiral " + formatBlocks(spiralExtent() * 16);
@@ -2496,6 +2531,7 @@ public class AreaExplorer extends Module {
 
     /** State both modes start from: counters, view distance and swath width. */
     private void resetFlightState() {
+        startExplorerFlight();
         diagnosticRun = UUID.randomUUID().toString();
         diagnosticSequence = diagnosticTicks = 0;
         diagnosticChunks = diagnosticProgress = diagnosticLastExplored = 0;
@@ -3566,6 +3602,13 @@ public class AreaExplorer extends Module {
         if (mc.player != null && mc.player.isDead()) noteDeath(null);
     }
 
+    /** Called as a health packet is applied, before the next flight tick. */
+    public void observeDamage(ClientPlayerEntity player, float health) {
+        if (player == mc.player && health > 0 && health < player.getHealth()) {
+            queueSafetyLeave("error", "Took damage (%.1f health left)".formatted(health));
+        }
+    }
+
     /**
      * Logs a death once, with where it happened: paused or rejoining too, since the site's log is the only
      * place to see it from afar. The game makes a new player on respawn, so one player object dies once.
@@ -3593,6 +3636,7 @@ public class AreaExplorer extends Module {
         FILE_LOG.warn(message);
         siteEvent("error", "death", message);
         saveSession();
+        queueSafetyLeave("error", "Player died");
     }
 
     /** True for an item the player threw, dropped dying, or that dropped where it broke something lately; remembered after. */
@@ -3627,26 +3671,137 @@ public class AreaExplorer extends Module {
             });
             return;
         }
-        if (!leaveOnTotemPop.get() || reconnecting || phase == Phase.IDLE) return;
+        if (!leaveOnTotemPop.get() || phase == Phase.IDLE) return;
         if (!(event.packet instanceof EntityStatusS2CPacket packet) || packet.getStatus() != EntityStatuses.USE_TOTEM_OF_UNDYING) return;
         if (mc.world == null || mc.player == null || packet.getEntity(mc.world) != mc.player) return;
-        mc.execute(this::leaveAfterTotemPop);
+        ClientPlayerEntity player = mc.player;
+        mc.execute(() -> {
+            if (player == mc.player) queueSafetyLeave("totem", "Totem popped");
+        });
     }
 
-    /** Stops for good: off (the run is saved), off the server, and no reconnecting - ours is off with the module, and no disconnect screen for Meteor's to act on. */
-    private void leaveAfterTotemPop() {
-        if (!isActive() || mc.world == null || mc.player == null) return;
-        BlockPos pos = mc.player.getBlockPos();
-        String why = "Totem popped at %d, %d, %d with %.0f health left - left the server and won't reconnect."
-            .formatted(pos.getX(), pos.getY(), pos.getZ(), mc.player.getHealth());
-        FILE_LOG.warn(why);
-        siteEvent("error", "totem", why);
+    private void queueSafetyLeave(String kind, String reason) {
+        if (!isActive() || phase == Phase.IDLE || mc.world == null || mc.player == null || pendingSafetyLeave != null) return;
+        pendingSafetyLeave = reason;
+        var world = mc.world;
+        // Finish the current packet or movement event before tearing down the client world.
+        mc.send(() -> {
+            if (isActive() && pendingSafetyLeave == reason && mc.world == world && mc.player != null) {
+                safetyLeave(kind, reason);
+            } else if (pendingSafetyLeave == reason) {
+                pendingSafetyLeave = null;
+            }
+        });
+    }
+
+    private void safetyLeave(String kind, String reason) {
+        String why = "%s at X %.1f, Y %.1f, Z %.1f. Leaving with progress saved."
+            .formatted(reason, mc.player.getX(), mc.player.getY(), mc.player.getZ());
         stopLogged = true;
-        turnOff();
-        if (mc.world == null) return;
+        // Close the connection before the run's save and file cleanup.
         mc.world.disconnect();
+        FILE_LOG.warn(why);
+        siteEvent("leave".equals(kind) ? "info" : "error", kind, why);
+        if (phase != Phase.SPIRAL) reportSiteCommand(SiteCommands.State.STOPPED, why, false);
+        turnOff();
         mc.disconnect(new NoticeScreen(() -> mc.setScreen(new MultiplayerScreen(new TitleScreen())),
             Text.literal("Area Explorer"), Text.literal(why)));
+    }
+
+    private ElytraControl enableExplorerFlight() {
+        ElytraControl flight = Modules.get().get(ElytraControl.class);
+        if (!flight.isActive()) {
+            flight.toggle();
+            startedElytraControl = true;
+        }
+        return flight;
+    }
+
+    private void startExplorerFlight() {
+        enableExplorerFlight();
+        takeoffPeakY = mc.player.isOnGround() && mc.player.getY() < NorthExit.MIN_Y ? mc.player.getY() : Double.NaN;
+        takeoffWaitTicks = 0;
+    }
+
+    /** Hold the route while opening the elytra or climbing vertically from a ground launch. */
+    private boolean prepareExplorerFlight(double y) {
+        if (y >= CRUISE_Y || y < takeoffPeakY - 2 || NorthExit.needed(y, lastSafetyY, false)) {
+            takeoffPeakY = Double.NaN;
+        }
+        boolean climbing = !Double.isNaN(takeoffPeakY);
+        boolean flying = enableExplorerFlight().takeOffForExplorer(climbing);
+        boolean preparing = climbing || !flying;
+        if (!preparing) {
+            takeoffWaitTicks = 0;
+        } else if (climbing && flying && y >= takeoffPeakY + 0.5) {
+            takeoffPeakY = y;
+            takeoffWaitTicks = 0;
+        } else if (++takeoffWaitTicks >= TAKEOFF_STALL_TICKS) {
+            queueSafetyLeave("error", climbing && flying ? "Climb after takeoff stalled" : "Could not open the elytra");
+        }
+        return preparing;
+    }
+
+    /** Runs even while paused or waiting for the flight to resume after a reconnect. */
+    private boolean checkFlightSafety() {
+        if (pendingSafetyLeave != null) return true;
+        if (mc.player.isDead()) return true;
+        boolean burning = mc.player.isInLava() || mc.player.isOnFire();
+        if (!mc.player.getAbilities().invulnerable && (burning || mc.player.getHealth() <= SAFETY_HEALTH)) {
+            queueSafetyLeave("error", burning ? "Player is in lava or on fire"
+                : "Health fell to %.1f".formatted(mc.player.getHealth()));
+            return true;
+        }
+
+        if (reconnecting && (!mc.world.getRegistryKey().equals(leftDimension)
+            || mc.currentScreen instanceof DownloadingTerrainScreen)) return false;
+        double y = mc.player.getY();
+        boolean preparing = false;
+        if (!paused && northExit == null && (!reconnecting || readyForRejoinFlight())) {
+            if (reconnecting && !rejoinFlightStarted) {
+                startExplorerFlight();
+                rejoinFlightStarted = true;
+            }
+            preparing = prepareExplorerFlight(y);
+        }
+        if (pendingSafetyLeave != null) return true;
+        Vec3d velocity = mc.player.getVelocity();
+        boolean airborne = !mc.player.isOnGround() && !mc.player.isTouchingWater()
+            && (mc.player.isGliding() || mc.player.getAbilities().flying || velocity.horizontalLengthSquared() >= 0.25
+                || velocity.y <= -0.35);
+        boolean belowCutoff = NorthExit.needed(y, lastSafetyY, airborne);
+        lastSafetyY = y;
+        if (northExit == null) {
+            if (!belowCutoff || preparing && !Double.isNaN(takeoffPeakY)) return preparing && !reconnecting;
+            northExit = new NorthExit(phase == Phase.SPIRAL ? null : area, y, mc.player.getZ(),
+                mc.player.getWidth() / 2.0);
+            siteEvent("warn", "warning", "Below Y=%d, exiting north".formatted(NorthExit.MIN_Y));
+        }
+
+        NorthExit.Result result = northExit.tick(y, mc.player.getZ());
+        String reason = switch (result) {
+            case EXITED -> "Completed the north exit";
+            case LOST_ALTITUDE -> "Lost more altitude during the north exit";
+            case STALLED -> "The north exit stalled";
+            case FLY_NORTH -> null;
+        };
+        if (reason != null || mc.player.isOnGround() || mc.player.isTouchingWater()) {
+            queueSafetyLeave(result == NorthExit.Result.EXITED ? "leave" : "error",
+                reason != null ? reason : "Flight ended during the north exit");
+        } else {
+            enableExplorerFlight().takeOffForExplorer(false);
+            float yaw = mc.player.getYaw();
+            mc.player.setYaw(yaw + MathHelper.clamp(MathHelper.wrapDegrees(180 - yaw), -30, 30));
+            mc.player.setPitch(-5);
+            mc.options.forwardKey.setPressed(true);
+        }
+        return true;
+    }
+
+    private boolean readyForRejoinFlight() {
+        ServerInfo server = mc.getCurrentServerEntry();
+        return server != null && reconnectServer != null && server.address.equalsIgnoreCase(reconnectServer.address)
+            && Math.hypot(mc.player.getX() - leftX, mc.player.getZ() - leftZ) <= MAX_REJOIN_DISTANCE;
     }
 
     /** Leaves the server once done, with leave-on-finish. */
@@ -6040,8 +6195,16 @@ public class AreaExplorer extends Module {
     @EventHandler
     private void onGameLeft(GameLeftEvent event) {
         if (phase == Phase.IDLE) return;
+        if (northExit != null || pendingSafetyLeave != null) {
+            if (!reconnecting) rememberRunConnection();
+            turnOff();
+            return;
+        }
         if (reconnecting) {
             rejoinTicks = elsewhereTicks = 0; // dropped again before getting back (a queue?): keep waiting
+            rejoinFlightStarted = false;
+            takeoffPeakY = Double.NaN;
+            Modules.get().get(ElytraControl.class).stopExplorerClimb();
             return;
         }
         rememberRunConnection();
@@ -6058,6 +6221,10 @@ public class AreaExplorer extends Module {
     }
 
     private void beginReconnect() {
+        lastSafetyY = Double.NaN;
+        rejoinFlightStarted = false;
+        takeoffPeakY = Double.NaN;
+        Modules.get().get(ElytraControl.class).stopExplorerClimb();
         reconnectServer = lastRunServer; // also used to save the run when we stop while offline
         if (!autoReconnect.get() || reconnectServer == null) {
             String why = autoReconnect.get() ? "Left the world - no multiplayer server to reconnect to" : "Left the server - auto-reconnect is off";
@@ -6264,6 +6431,8 @@ public class AreaExplorer extends Module {
     private void resumeAfterReconnect() {
         reconnecting = false;
         reconnectServer = null;
+        if (!paused && !rejoinFlightStarted) startExplorerFlight();
+        rejoinFlightStarted = false;
         lastX = mc.player.getX();
         lastZ = mc.player.getZ();
         lastFlownChunk = Long.MIN_VALUE;
@@ -6324,6 +6493,10 @@ public class AreaExplorer extends Module {
     }
 
     private void tickModule() {
+        if (phase != Phase.IDLE && mc.player != null && mc.world != null) {
+            observeDeath();
+            if (checkFlightSafety()) return;
+        }
         // A sector run is one continuous job: short sweeps must not restart the 30 s
         // throughput window every time they settle or clean up. Local reads confirm
         // this run's work; the initial bulk map import remains excluded.
@@ -6351,7 +6524,6 @@ public class AreaExplorer extends Module {
             return;
         }
         rememberRunConnection();
-        observeDeath();
 
         if (syncAreaMode()) return;
         tickStats();
@@ -6527,7 +6699,8 @@ public class AreaExplorer extends Module {
     /** Applied after flight modules choose movement; turns and settling cannot cross a sector edge. */
     @EventHandler(priority = -10000)
     private void onSectorMove(PlayerMoveEvent event) {
-        if (sectors == null || sectors.current() == null || paused || reconnecting || mc.player == null
+        if (northExit != null || pendingSafetyLeave != null
+            || sectors == null || sectors.current() == null || paused || reconnecting || mc.player == null
             || phase == Phase.IDLE || phase == Phase.SCAN || phase == Phase.SPIRAL) return;
         Area sector = sectors.current();
         // Leave room for the player's bounding box, not just its centre.
@@ -6542,6 +6715,35 @@ public class AreaExplorer extends Module {
         ((IVec3d) event.movement).meteor$set(x, event.movement.y, z);
         var velocity = mc.player.getVelocity();
         mc.player.setVelocity(x, velocity.y, z);
+    }
+
+    /** Check the movement actually chosen by the flight controller, after sector clamping. */
+    @EventHandler(priority = -10001)
+    private void onSafetyMove(PlayerMoveEvent event) {
+        if (phase == Phase.IDLE || mc.player == null || mc.world == null || mc.player.isDead()
+            || mc.player.getAbilities().invulnerable) return;
+        if (pendingSafetyLeave == null) {
+            Vec3d movement = event.movement;
+            boolean fastFlight = !mc.player.isOnGround() && movement.horizontalLengthSquared() >= 0.36;
+            boolean hardFall = !mc.player.isOnGround() && mc.player.fallDistance >= 4 && movement.y <= -0.5;
+            boolean guidedFlight = (northExit != null || !paused && !Double.isNaN(takeoffPeakY))
+                && movement.lengthSquared() >= 0.04;
+            if (!(fastFlight || hardFall || guidedFlight) || !obstacleAhead(movement)) return;
+            queueSafetyLeave("error", "Terrain is in the flight path");
+        }
+        if (event.movement.lengthSquared() > 0) ((IVec3d) event.movement).meteor$set(0, 0, 0);
+    }
+
+    private boolean obstacleAhead(Vec3d movement) {
+        var box = mc.player.getBoundingBox();
+        Vec3d lookAhead = movement.multiply(2);
+        if (!mc.world.getBlockCollisions(mc.player, box.stretch(lookAhead)).iterator().hasNext()) return false;
+        int samples = MathHelper.ceil(lookAhead.length() / 0.5);
+        for (int step = 1; step <= samples; step++) {
+            if (mc.world.getBlockCollisions(mc.player, box.offset(lookAhead.multiply((double) step / samples)))
+                .iterator().hasNext()) return true;
+        }
+        return false;
     }
 
     /** Largest square ring of loaded chunks around the player, i.e. the effective server view distance. */
@@ -6882,7 +7084,7 @@ public class AreaExplorer extends Module {
         // The finds file gets what's waiting for it too, so it matches what's saved
         if (mc.world != null) flushFoundFile();
         flushArchive();
-        RegistryKey<World> dimension = mc.world != null ? mc.world.getRegistryKey() : leftDimension;
+        RegistryKey<World> dimension = reconnecting || mc.world == null ? leftDimension : mc.world.getRegistryKey();
         Path file = sessionFile();
         if (dimension == null || file == null) return;
 

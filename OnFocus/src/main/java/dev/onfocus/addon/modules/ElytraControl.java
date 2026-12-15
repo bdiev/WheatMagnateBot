@@ -196,6 +196,8 @@ public class ElytraControl extends Module {
     private int sameCeiling;
     /** Vertical speed set last tick, blocks per tick. */
     private double velY;
+    private boolean explorerClimb;
+    private int explorerJumpCooldown;
 
     // Report
     private int flightTicks, durabilityLost, lastDamage = -1;
@@ -207,6 +209,38 @@ public class ElytraControl extends Module {
     /** Whether flying with this module costs no elytra durability. */
     public boolean savesDurability() {
         return isActive() && durabilitySaver.get();
+    }
+
+    /**
+     * The two jump actions used to take off: jump on the ground, then open the elytra as soon as
+     * the player is airborne. Keep the second action in this controller so auto-open and the
+     * durability reset share its glide state and can't send a second start packet on the same tick.
+     */
+    boolean takeOffForExplorer(boolean climb) {
+        explorerClimb = climb;
+        if (explorerJumpCooldown > 0) explorerJumpCooldown--;
+        boolean grounded = mc.player.isOnGround();
+        if (!grounded && (flying() || mc.player.isGliding())) return true;
+        if (!canTakeOffHere()
+            || !LivingEntity.canGlideWith(mc.player.getEquippedStack(EquipmentSlot.CHEST), EquipmentSlot.CHEST)) return false;
+        if (grounded) {
+            if (explorerJumpCooldown == 0) {
+                serverGliding = false;
+                closedFor = 0;
+                reopenCooldown = 0;
+                mc.player.jump();
+                explorerJumpCooldown = 8;
+            }
+            return false;
+        }
+        if (reopenCooldown > 0) return false;
+        open();
+        return true;
+    }
+
+    void stopExplorerClimb() {
+        explorerClimb = false;
+        explorerJumpCooldown = 0;
     }
 
     @Override
@@ -229,6 +263,7 @@ public class ElytraControl extends Module {
 
     @Override
     public void onDeactivate() {
+        stopExplorerClimb();
         if (!report.get() || flightTicks < 20) return;
         int seconds = flightTicks / 20;
         info("Flew (highlight)%dm %02ds(default), elytra lost (highlight)%d(default) durability (without the saver: about %d).",
@@ -358,7 +393,11 @@ public class ElytraControl extends Module {
 
     /** What the server's canGlide / checkGliding need besides the elytra. */
     private boolean canGlideHere() {
-        return !mc.player.isOnGround() && !mc.player.hasVehicle() && !mc.player.isTouchingWater()
+        return !mc.player.isOnGround() && canTakeOffHere();
+    }
+
+    private boolean canTakeOffHere() {
+        return !mc.player.hasVehicle() && !mc.player.isTouchingWater()
             && !mc.player.hasStatusEffect(StatusEffects.LEVITATION) && !mc.player.getAbilities().flying;
     }
 
@@ -379,6 +418,14 @@ public class ElytraControl extends Module {
     @EventHandler
     private void onPlayerMove(PlayerMoveEvent event) {
         if (mc.player == null || !flying()) return;
+
+        if (explorerClimb) {
+            velX = velZ = 0;
+            velY = verticalSpeed.get() / 20;
+            ((IVec3d) event.movement).meteor$set(0, velY, 0);
+            mc.player.setVelocity(0, velY, 0);
+            return;
+        }
 
         double yaw = Math.toRadians(mc.player.getYaw());
         // Minecraft's yaw: 0 faces +Z, 90 faces -X

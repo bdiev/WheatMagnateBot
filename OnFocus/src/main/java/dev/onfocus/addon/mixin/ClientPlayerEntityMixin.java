@@ -10,6 +10,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPlayerEntity.class)
 public class ClientPlayerEntityMixin {
+    @Inject(method = "updateHealth", at = @At("HEAD"))
+    private void onfocus$observeScanDamage(float health, CallbackInfo ci) {
+        Modules modules = Modules.get();
+        AreaExplorer explorer = modules == null ? null : modules.get(AreaExplorer.class);
+        if (explorer != null && explorer.isActive()) explorer.observeDamage((ClientPlayerEntity) (Object) this, health);
+    }
+
     @Inject(method = "updateHealth", at = @At("RETURN"))
     private void onfocus$observeScanDeath(float health, CallbackInfo ci) {
         Modules modules = Modules.get();

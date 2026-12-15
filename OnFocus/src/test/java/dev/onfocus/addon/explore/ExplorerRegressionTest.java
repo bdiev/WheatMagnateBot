@@ -20,6 +20,7 @@ import dev.onfocus.addon.auth.MicrosoftLoginStoreRegression;
 public final class ExplorerRegressionTest {
     public static void main(String[] args) throws Exception {
         waypointArrival();
+        emergencyNorthExit();
         coverageGrid();
         sectorTraversal();
         sectorRouting();
@@ -53,6 +54,33 @@ public final class ExplorerRegressionTest {
         MicrosoftLoginStoreRegression.run();
         mapCacheFiles();
         System.out.println("Explorer regressions passed (deferred coverage, reach stability, mid-strip widths, fresh chunks, narrow corridors, route efficiency, ETA, waypoints and 240 patchy coverage scenarios).");
+    }
+
+    private static void emergencyNorthExit() {
+        require(!NorthExit.needed(320, 321, true) && NorthExit.needed(319.99, 320, true),
+            "The airborne cutoff is strictly below Y=320");
+        require(NorthExit.needed(319.99, 320, false), "Flight flags can clear in the tick that crossed the cutoff");
+        require(!NorthExit.needed(64, 64, false), "A grounded player should not start an evacuation");
+
+        Area selection = new Area(0, -2, 4, 8);
+        NorthExit exit = new NorthExit(selection, 319, 40, 0.3);
+        require(exit.tick(321, -32.1) == NorthExit.Result.FLY_NORTH,
+            "Climbing back above the cutoff should not cancel the exit or stop before the whole player is outside");
+        require(exit.tick(319, -32.4) == NorthExit.Result.EXITED, "The north boundary is the minimum Z edge");
+
+        NorthExit spiralExit = new NorthExit(null, 319, 100, 0.3);
+        require(spiralExit.tick(319, 69) == NorthExit.Result.FLY_NORTH
+            && spiralExit.tick(319, 68) == NorthExit.Result.EXITED, "A spiral has a short north exit with no selection");
+        require(new NorthExit(selection, 319, 40, 0.3).tick(303, 39) == NorthExit.Result.LOST_ALTITUDE,
+            "Continued altitude loss should stop the exit immediately");
+
+        NorthExit stalled = new NorthExit(selection, 319, 40, 0.3);
+        for (int tick = 0; tick < 59; tick++) {
+            require(stalled.tick(319, 40) == NorthExit.Result.FLY_NORTH, "Allow time to turn north");
+        }
+        require(stalled.tick(319, 39) == NorthExit.Result.FLY_NORTH, "Northward progress resets the timer");
+        for (int tick = 0; tick < 59; tick++) stalled.tick(319, 39.5);
+        require(stalled.tick(319, 39.5) == NorthExit.Result.STALLED, "Movement away from the exit does not reset the timer");
     }
 
     private static void obsidianBaseClue() {
