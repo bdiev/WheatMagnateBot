@@ -5,8 +5,6 @@ import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.entity.player.SendMovementPacketsEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.pathing.NopPathManager;
-import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
@@ -27,6 +25,7 @@ import net.minecraft.block.ShapeContext;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
+import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.BlockItem;
@@ -116,7 +115,7 @@ public class ConcreteMixer extends Module {
         .name("min-durability").description("Doesn't use a pickaxe with this much durability left or less.")
         .defaultValue(10).range(0, 500).sliderRange(0, 100).build());
     private final Setting<Boolean> collectLeftovers = general.add(new BoolSetting.Builder()
-        .name("collect-leftovers").description("After the last powder walks to the concrete still lying within 8 blocks. Needs Baritone; without it only waits for what is in pickup range.")
+        .name("collect-leftovers").description("After the last powder walks straight to the concrete still lying within 8 blocks. Never breaks blocks: stops at walls, drops of more than 2 blocks and lava.")
         .defaultValue(true).build());
 
     private final Setting<Integer> placeDelay = timing.add(new IntSetting.Builder()
@@ -826,7 +825,6 @@ public class ConcreteMixer extends Module {
             }
             if (!room) problem = "the inventory is full";
             else if (!collectLeftovers.get()) problem = "collect-leftovers is off";
-            else if (PathManagers.get() instanceof NopPathManager) problem = "Baritone is not installed";
             else if (elapsed >= COLLECT_LIMIT) problem = "it takes too long";
         }
         ItemEntity target = drops.isEmpty() || problem != null ? null : nextDrop(drops);
@@ -838,23 +836,58 @@ public class ConcreteMixer extends Module {
         if (target != collectTarget) {
             collectTarget = target;
             collectTargetSince = tick;
-            walking = true;
-            BlockPos pos = BlockPos.ofFloored(target.getPos().add(0, 0.2, 0));
-            LOG.info("Walking to " + target.getStack().getCount() + " concrete at " + pos.toShortString());
-            // A goal with Y stops next to the block, where the drop can be just out of pickup range
-            PathManagers.get().moveTo(pos, Math.abs(target.getY() - mc.player.getY()) < 1.5);
+            LOG.info("Walking to " + target.getStack().getCount() + " concrete at " + target.getBlockPos().toShortString());
         } else if (tick - collectTargetSince >= COLLECT_ITEM_LIMIT) {
             LOG.warn("Couldn't pick up the concrete at " + target.getBlockPos().toShortString());
             unreachable.add(target.getId());
             stopWalking();
+            return;
         }
+        if (!walkTo(target)) {
+            LOG.info("No safe straight way to the concrete at " + target.getBlockPos().toShortString());
+            unreachable.add(target.getId());
+            stopWalking();
+        }
+    }
+
+    /**
+     * Walks straight to the drop with the movement keys. Nothing is ever broken, unlike with a pathfinder:
+     * it gives up in front of a drop of more than 2 blocks or lava, and a wall it can't jump over runs
+     * out the time for the drop.
+     */
+    private boolean walkTo(ItemEntity target) {
+        Vec3d feet = mc.player.getPos();
+        if (target.getPos().subtract(feet).horizontalLength() < 0.3) {
+            stopWalking();
+            return true;
+        }
+        float yaw = (float) Rotations.getYaw(target.getPos());
+        BlockPos ahead = BlockPos.ofFloored(feet.add(Vec3d.fromPolar(0, yaw).multiply(0.8)));
+        if (dangerous(ahead)) return false;
+        mc.player.setYaw(yaw);
+        mc.options.forwardKey.setPressed(true);
+        // Steps up a block, and keeps afloat in water
+        mc.options.jumpKey.setPressed(mc.player.horizontalCollision && mc.player.isOnGround() || mc.player.isTouchingWater());
+        walking = true;
+        return true;
+    }
+
+    private boolean dangerous(BlockPos ahead) {
+        if (world.getFluidState(ahead).isIn(FluidTags.LAVA)) return true;
+        for (int down = 1; down <= 3; down++) {
+            BlockPos pos = ahead.down(down);
+            if (world.getFluidState(pos).isIn(FluidTags.LAVA)) return true;
+            if (!world.getBlockState(pos).getCollisionShape(world, pos).isEmpty() || world.getFluidState(pos).isIn(FluidTags.WATER)) return false;
+        }
+        return true; // a fall of more than 2 blocks
     }
 
     /** Keeps to the same drop until it is picked up or given up. */
     private ItemEntity nextDrop(List<ItemEntity> drops) {
         if (collectTarget != null && drops.contains(collectTarget) && !unreachable.contains(collectTarget.getId())) return collectTarget;
         return drops.stream()
-            .filter(drop -> !unreachable.contains(drop.getId()) && !world.getFluidState(drop.getBlockPos()).isIn(FluidTags.LAVA))
+            .filter(drop -> !unreachable.contains(drop.getId()) && !world.getFluidState(drop.getBlockPos()).isIn(FluidTags.LAVA)
+                && Math.abs(drop.getY() - mc.player.getY()) <= 2)
             .min(Comparator.comparingDouble(drop -> drop.squaredDistanceTo(mc.player))).orElse(null);
     }
 
@@ -870,7 +903,8 @@ public class ConcreteMixer extends Module {
     private void stopWalking() {
         if (!walking) return;
         walking = false;
-        PathManagers.get().stop();
+        // Back to what the keyboard really holds
+        KeyBinding.updatePressedStates();
     }
 
     private int count(Predicate<ItemStack> filter) {
