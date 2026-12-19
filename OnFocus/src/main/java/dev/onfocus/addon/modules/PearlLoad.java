@@ -730,7 +730,7 @@ public class PearlLoad extends Module {
         PlayerInventory inventory = mc.player.getInventory();
         if (displacedTo != -1 && inventory.getStack(pearlSlot).isEmpty()
             && ItemStack.areItemsAndComponentsEqual(inventory.getStack(displacedTo), displaced)) {
-            InvUtils.move().from(displacedTo).toHotbar(pearlSlot);
+            InvUtils.quickSwap().fromId(pearlSlot).to(displacedTo); // a swap: the cursor is never used
         }
         finishRestore();
     }

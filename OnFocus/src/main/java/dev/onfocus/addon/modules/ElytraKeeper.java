@@ -9,7 +9,7 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.Utils;
-import meteordevelopment.meteorclient.utils.player.InvUtils;
+import net.minecraft.screen.slot.SlotActionType;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.EquipmentSlot;
@@ -31,6 +31,8 @@ import net.minecraft.sound.SoundEvents;
  */
 public class ElytraKeeper extends Module {
     private static final int SWAP_COOLDOWN_TICKS = 10;
+    /** The chest armor slot in the player's own screen handler. */
+    private static final int CHEST_SLOT_ID = 6;
     private static final int REDEPLOY_WINDOW_TICKS = 60;
     /**
      * Ticks between reopens: long enough for the server's answer to come back first. A reopen the
@@ -265,8 +267,18 @@ public class ElytraKeeper extends Module {
         if (best == -1) return;
 
         int durability = remaining(mc.player.getInventory().getStack(best));
-        // pickup spare -> swap with chest -> put worn one back: the chest slot is never empty, so gliding isn't interrupted
-        InvUtils.move().from(best).toArmor(2);
+        // Swaps through the hotbar, never through the cursor: a click going wrong with the inventory
+        // closed would leave an elytra on an invisible cursor. The chest slot is never empty, so
+        // gliding isn't interrupted.
+        int sync = mc.player.playerScreenHandler.syncId;
+        if (best < 9) {
+            mc.interactionManager.clickSlot(sync, CHEST_SLOT_ID, best, SlotActionType.SWAP, mc.player);
+        } else {
+            int hotbar = mc.player.getInventory().selectedSlot;
+            mc.interactionManager.clickSlot(sync, best, hotbar, SlotActionType.SWAP, mc.player);         // spare -> hotbar
+            mc.interactionManager.clickSlot(sync, CHEST_SLOT_ID, hotbar, SlotActionType.SWAP, mc.player); // spare on, worn -> hotbar
+            mc.interactionManager.clickSlot(sync, best, hotbar, SlotActionType.SWAP, mc.player);         // worn back, hotbar item back
+        }
         swapCooldown = SWAP_COOLDOWN_TICKS;
         info("Swapped elytra (highlight)(%d durability)(default), (highlight)%d(default) spare left.", durability, spares - 1);
     }
