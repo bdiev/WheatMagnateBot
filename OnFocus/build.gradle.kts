@@ -71,6 +71,9 @@ dependencies {
     modCompileOnly("maven.modrinth:bEpr0Arc:Z7jnVo9V") { isTransitive = false }
     modCompileOnly("maven.modrinth:GcWjdA9I:ifi4uRpL") { isTransitive = false }
 
+    // Chest Tracker (compile-only: an optional mixin fixes its crash on rejoining a server)
+    modCompileOnly("maven.modrinth:ni4SrKmq:b7fm4GOU") { isTransitive = false }
+
     // Xaero's World Map (compile-only: the "Explore" right-click option is injected by an
     // optional mixin that is simply skipped when the mod isn't installed)
     modCompileOnly(files("libs/xaeroworldmap-fabric-1.21.4-1.40.11.jar", "libs/xaerolib-fabric-1.21.4-1.1.0.jar"))

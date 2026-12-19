@@ -1,0 +1,11 @@
+{
+  "required": false,
+  "package": "dev.onfocus.addon.mixin.chesttracker",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "StorageMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

@@ -17,6 +17,7 @@
     "onfocus.mixins.json",
     "onfocus.baritone.mixins.json",
     "onfocus.xaero.mixins.json",
+    "onfocus.chesttracker.mixins.json",
     "onfocus.hud.mixins.json"
   ],
   "custom": {
