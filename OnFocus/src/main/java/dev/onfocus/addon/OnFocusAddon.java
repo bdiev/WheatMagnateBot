@@ -29,6 +29,7 @@ import dev.onfocus.addon.modules.PearlLoad;
 import dev.onfocus.addon.modules.RandomPath;
 import dev.onfocus.addon.modules.SetShulker;
 import dev.onfocus.addon.modules.SchematicPrinter;
+import dev.onfocus.addon.modules.SpongeDryer;
 import dev.onfocus.addon.modules.ConcreteMixer;
 import dev.onfocus.addon.modules.StayFocused;
 import dev.onfocus.addon.modules.TrailExplorer;
@@ -72,6 +73,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new EzBundles());
         Modules.get().add(new MapPainter());
         Modules.get().add(new SchematicPrinter());
+        Modules.get().add(new SpongeDryer());
         Modules.get().add(new ConcreteMixer());
         Modules.get().add(new HudHider());
         Modules.get().add(new AutoTotem());
