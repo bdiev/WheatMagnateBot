@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
@@ -10,14 +11,20 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.network.packet.s2c.common.DisconnectS2CPacket;
+import net.minecraft.network.packet.s2c.play.EntityDamageS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Elytra flight in the style of RusherHack's Control mode: no fireworks, no gliding physics - the
@@ -45,15 +52,52 @@ public class ElytraControl extends Module {
     /** Ticks in the air before auto-open fires, so a jump off the ground isn't caught. */
     private static final int AUTO_OPEN_AIR_TICKS = 3;
     private static final int REOPEN_COOLDOWN_TICKS = 10;
+    /** Blocks under the player in which the ground guard holds the sink and the elytra open. */
+    private static final double GROUND_GUARD_BLOCKS = 3;
+    /** Blocks per tick down at which a glide still resets its fall distance (vanilla: above -0.5). */
+    private static final double SAFE_SINK = 0.45;
+    private static final int LOG_INTERVAL_TICKS = 200;
+    /** Setbacks this many ticks apart or closer count as one burst. */
+    private static final int SETBACK_STREAK_TICKS = 60;
+    /** Ticks the lowered climb speed holds after a vertical setback. */
+    private static final int VERTICAL_SCALE_TICKS = 200;
+    /** Ticks past the round trip after our last glide packet before the echoed glide flag is trusted. */
+    private static final int ECHO_MARGIN_TICKS = 3;
+    private static final ModuleLog LOG = new ModuleLog("elytra-control", "ElytraControl");
+
+    /** Flight numbers for the log, started over every summary. */
+    private static final class Stats {
+        int ticks, slowdownTicks, groundGuardTicks, wallClamps, resets, resetsSkipped, resyncs, setbacks, hits;
+        double speedSum, maxSpeed, maxClampLoss, minClearance = Double.MAX_VALUE;
+        float damage;
+
+        void sample(double speed, double clearance) {
+            ticks++;
+            speedSum += speed;
+            maxSpeed = Math.max(maxSpeed, speed);
+            if (clearance >= 0) minClearance = Math.min(minClearance, clearance);
+        }
+
+        String summary() {
+            return String.format(Locale.ROOT, "10s flight | speed avg %.1f max %.1f b/s | slowed %d ticks, min clearance %s | "
+                    + "wall clamps %d (max speed cut %.1f b/s) | ground guard %d ticks | durability resets %d, skipped near ground %d, resyncs %d | "
+                    + "setbacks %d | hits %d, %.1f damage",
+                ticks == 0 ? 0 : speedSum / ticks, maxSpeed, slowdownTicks,
+                minClearance == Double.MAX_VALUE ? "-" : String.format(Locale.ROOT, "%.2f", minClearance),
+                wallClamps, maxClampLoss * 20, groundGuardTicks, resets, resetsSkipped, resyncs, setbacks, hits, damage);
+        }
+    }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgTight = settings.createGroup("Tight Spaces");
     private final SettingGroup sgAutoSpeed = settings.createGroup("Auto Speed");
     private final SettingGroup sgDurability = settings.createGroup("Durability");
 
     private final Setting<Double> horizontalSpeed = sgGeneral.add(new DoubleSetting.Builder()
         .name("speed")
         .description("Blocks per second when moving. Servers with movement checks may set you back if it's too high.")
-        .defaultValue(40)
+        .defaultValue(61.15)
+        .decimalPlaces(3)
         .range(1, 200)
         .sliderRange(1, 100)
         .build()
@@ -96,6 +140,66 @@ public class ElytraControl extends Module {
     private final Setting<Boolean> autoOpen = sgGeneral.add(new BoolSetting.Builder()
         .name("auto-open")
         .description("Opens the elytra by itself when you're falling - jump off something and it takes over.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> wallGuard = sgTight.add(new BoolSetting.Builder()
+        .name("wall-guard")
+        .description("Shortens each step so you never run into a block: you slide along walls instead of hitting them. "
+            + "Hitting a wall while gliding hurts by (speed lost in blocks per tick x 10 - 3).")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> obstacleSlowdown = sgTight.add(new BoolSetting.Builder()
+        .name("obstacle-slowdown")
+        .description("Slows down when a block is ahead in the flight direction, enough to stop in time.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> lookAhead = sgTight.add(new DoubleSetting.Builder()
+        .name("look-ahead")
+        .description("Seconds of flight that must stay clear ahead; the speed drops so that a block ahead is at least this far away. Higher = slower and safer in tunnels.")
+        .defaultValue(0.5)
+        .decimalPlaces(2)
+        .range(0.1, 3)
+        .sliderRange(0.1, 1.5)
+        .visible(obstacleSlowdown::get)
+        .build()
+    );
+
+    private final Setting<Double> tightSpeed = sgTight.add(new DoubleSetting.Builder()
+        .name("min-speed")
+        .description("Blocks per second the slowdown never goes below. Up to 6 a wall hit can't hurt.")
+        .defaultValue(6)
+        .range(1, 40)
+        .sliderRange(1, 20)
+        .visible(obstacleSlowdown::get)
+        .build()
+    );
+
+    private final Setting<Boolean> groundGuard = sgTight.add(new BoolSetting.Builder()
+        .name("ground-guard")
+        .description("Near the ground sinks at most 9 b/s and keeps the elytra open, so no fall distance builds up for the landing.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> setbackPause = sgTight.add(new IntSetting.Builder()
+        .name("setback-pause")
+        .description("Ticks to hover still after the server pulls you back, then speed up again from zero. Flying on at once draws "
+            + "more setbacks, and anticheats kick after a burst of them. Doubles for each further setback within 3 seconds.")
+        .defaultValue(10)
+        .range(0, 60)
+        .sliderRange(0, 40)
+        .build()
+    );
+
+    private final Setting<Boolean> logging = sgTight.add(new BoolSetting.Builder()
+        .name("logging")
+        .description("Writes onfocus/logs/elytra-control.log: a summary every 10 seconds of flight and every hit taken with speed, clearance and glide state.")
         .defaultValue(true)
         .build()
     );
@@ -188,6 +292,8 @@ public class ElytraControl extends Module {
     /** Ticks the elytra has been closed for a reset, 0 when not resetting. */
     private int closedFor;
     private int noGlideTicks, airTicks, reopenCooldown;
+    /** Ticks since we last sent START_FALL_FLYING: once past the round trip, the glide flag the server echoed back is settled. */
+    private int sinceSent = 1000;
     private double velX, velZ;
     /** Auto speed: the speed now, the last speed that drew a setback (0 = none yet), and ticks left holding below it. */
     private double autoSpeedNow, ceiling;
@@ -201,6 +307,20 @@ public class ElytraControl extends Module {
 
     // Report
     private int flightTicks, durabilityLost, lastDamage = -1;
+
+    // Tight spaces and log
+    private boolean groundNear;
+    /** Blocks clear ahead found by the last slowdown check, -1 when not checked. */
+    private double clearance = -1;
+    private Stats stats = new Stats();
+    private float lastHealth = -1;
+    private int logTicks;
+    /** Ticks left hovering after a setback; setbacks close together (within the streak window) lengthen it. */
+    private int pauseTicks, setbackStreak;
+    private long lastSetbackTick = -1000, moduleTicks;
+    /** After a setback while climbing or sinking: share of climb-speed allowed, and ticks until it's lifted. */
+    private double verticalScale = 1;
+    private int verticalScaleTicks;
 
     public ElytraControl() {
         super(OnFocusAddon.CATEGORY, "elytra-control", "Elytra flight like RusherHack's Control mode - set speed, no fireworks - that can avoid wearing the elytra down.");
@@ -254,6 +374,7 @@ public class ElytraControl extends Module {
     public void onActivate() {
         serverGliding = mc.player != null && mc.player.isGliding();
         glideTicks = closedFor = noGlideTicks = airTicks = reopenCooldown = 0;
+        sinceSent = 1000;
         velX = velZ = 0;
         if (mc.player != null) {
             Vec3d v = mc.player.getVelocity();
@@ -266,6 +387,47 @@ public class ElytraControl extends Module {
         ceiling = 0;
         holdTicks = setbacks = sameCeiling = 0;
         velY = 0;
+        stats = new Stats();
+        logTicks = 0;
+        pauseTicks = setbackStreak = verticalScaleTicks = 0;
+        verticalScale = 1;
+        lastSetbackTick = -1000;
+        lastHealth = mc.player != null ? mc.player.getHealth() : -1;
+        if (logging.get()) LOG.info(String.format(Locale.ROOT,
+            "Started | speed %.3f climb %.1f sink %.1f accel %.2fs | wall-guard %s slowdown %s look-ahead %.2fs min-speed %.1f ground-guard %s | "
+                + "auto-speed %s | durability-saver %s every %d ticks, closed %d",
+            horizontalSpeed.get(), verticalSpeed.get(), fallSpeed.get(), acceleration.get(), wallGuard.get(), obstacleSlowdown.get(),
+            lookAhead.get(), tightSpeed.get(), groundGuard.get(), autoSpeed.get(), durabilitySaver.get(), resetInterval.get(), closedTicks.get()));
+    }
+
+    /** A summary every 10 seconds of flight, and the health lost since the last tick. */
+    private void tickLog() {
+        if (!logging.get()) return;
+        if (++logTicks >= LOG_INTERVAL_TICKS) {
+            LOG.info(stats.summary());
+            stats = new Stats();
+            logTicks = 0;
+        }
+    }
+
+    private void trackHealth() {
+        float health = mc.player.getHealth();
+        if (logging.get() && lastHealth >= 0 && health < lastHealth - 0.01f && (flying() || mc.player.isGliding())) {
+            float lost = lastHealth - health;
+            stats.damage += lost;
+            LOG.warn(String.format(Locale.ROOT, "Lost %.1f health (%.1f left) | %s", lost, health, flightState()));
+        }
+        lastHealth = health;
+    }
+
+    /** What the flight looked like this tick, for a hit in the log. */
+    private String flightState() {
+        Vec3d pos = mc.player.getPos();
+        return String.format(Locale.ROOT, "speed %.1f b/s (target %.1f) vertical %.1f b/s | clearance ahead %s | ground near %s | "
+                + "wall contact %s | fall distance %.1f | server glide %s, closed %d, client gliding %s | pos %.1f %.1f %.1f",
+            Math.hypot(velX, velZ) * 20, speed(), velY * 20, clearance < 0 ? "-" : String.format(Locale.ROOT, "%.2f", clearance),
+            groundNear, mc.player.horizontalCollision, mc.player.fallDistance, serverGliding, closedFor, mc.player.isGliding(),
+            pos.x, pos.y, pos.z);
     }
 
     @Override
@@ -293,7 +455,12 @@ public class ElytraControl extends Module {
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
+        moduleTicks++;
+        if (sinceSent < 1000) sinceSent++;
+        if (pauseTicks > 0) pauseTicks--;
+        if (verticalScaleTicks > 0 && --verticalScaleTicks == 0) verticalScale = 1;
         trackDurability();
+        trackHealth();
 
         ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
         if (!LivingEntity.canGlideWith(chest, EquipmentSlot.CHEST) || !canGlideHere()) {
@@ -325,14 +492,36 @@ public class ElytraControl extends Module {
         flightTicks++;
         // The server's glide flag comes back to the client; if it says "not gliding" well after any reset of ours, it stopped us
         if (mc.player.isGliding()) noGlideTicks = 0;
-        else if (++noGlideTicks > LOST_GRACE_TICKS + roundTripTicks()) {
-            serverGliding = false;
-            OnFocusAddon.LOG.info("[ElytraControl] Server stopped the glide");
-            return;
+        else {
+            noGlideTicks++;
+            // Every START_FALL_FLYING flips the server's glide. Once the server drops it by itself (a setback, a refused start)
+            // the durability resets run backwards: the "close" opens it and the "open" closes it. The server then sees flight
+            // without a glide most of the time and keeps setting us back, and the short glide in each gap keeps the echoed flag
+            // flickering, so the lost check below never fires. The flag still saying "not gliding" well after our last packet
+            // means the server isn't gliding: open it again right away.
+            if (sinceSent > roundTripTicks() + ECHO_MARGIN_TICKS && reopenCooldown == 0) {
+                stats.resyncs++;
+                if (logging.get()) LOG.info("Server isn't gliding - reopening | " + flightState());
+                open();
+                return;
+            }
+            if (noGlideTicks > LOST_GRACE_TICKS + roundTripTicks()) {
+                serverGliding = false;
+                OnFocusAddon.LOG.info("[ElytraControl] Server stopped the glide");
+                return;
+            }
         }
 
-        if (durabilitySaver.get() && ++glideTicks >= resetInterval.get()) close();
+        // Not near the ground: with the elytra closed the server counts fall distance, and a landing in the gap is a fall
+        if (durabilitySaver.get() && ++glideTicks >= resetInterval.get()) {
+            if (groundNear) stats.resetsSkipped++;
+            else {
+                close();
+                stats.resets++;
+            }
+        }
         tickAutoSpeed();
+        tickLog();
     }
 
     /** Speeds up a little each tick of flying at full speed, unless holding after a setback. */
@@ -356,16 +545,47 @@ public class ElytraControl extends Module {
     @EventHandler
     private void onPacket(PacketEvent.Receive event) {
         if (event.packet instanceof PlayerPositionLookS2CPacket) mc.execute(this::onSetback);
+        else if (event.packet instanceof EntityDamageS2CPacket hit) mc.execute(() -> onHit(hit));
+        else if (event.packet instanceof DisconnectS2CPacket kick && logging.get()) {
+            String reason = kick.reason().getString();
+            mc.execute(() -> LOG.warn(String.format(Locale.ROOT, "Kicked: \"%s\" | setbacks in the last 3 s: %d, %s",
+                reason, moduleTicks - lastSetbackTick <= SETBACK_STREAK_TICKS ? setbackStreak + 1 : 0,
+                mc.player != null ? flightState() : "no player")));
+        }
+    }
+
+    /** The server says what hurt us: a wall (fly_into_wall), a fall, something else. */
+    private void onHit(EntityDamageS2CPacket hit) {
+        if (!logging.get() || mc.player == null || hit.entityId() != mc.player.getId()) return;
+        if (!flying() && !mc.player.isGliding()) return;
+        stats.hits++;
+        String type = hit.sourceType().getKey().map(key -> key.getValue().getPath()).orElse("unknown");
+        LOG.warn("Hit by " + type + " | " + flightState());
     }
 
     private void onSetback() {
         if (mc.player == null || !flying()) return;
         setbacks++;
+        stats.setbacks++;
         double was = Math.hypot(velX, velZ) * 20;
         // Below full speed the horizontal speed isn't what was refused: climbing or sinking too fast is checked on its own
         boolean horizontal = was >= speed() - 1;
-        OnFocusAddon.LOG.info("[ElytraControl] Setback at {} b/s (target {}), vertical {} b/s, y {}{}", "%.1f".formatted(was), "%.1f".formatted(speed()),
-            "%.1f".formatted(velY * 20), "%.1f".formatted(mc.player.getY()), horizontal ? "" : " - not at full speed, kept");
+        String setback = String.format(Locale.ROOT, "Setback at %.1f b/s (target %.1f), vertical %.1f b/s, y %.1f%s",
+            was, speed(), velY * 20, mc.player.getY(), horizontal ? "" : " - not at full speed, kept");
+        // Hover a moment and start again from zero: flying straight on draws the next setback, and a burst gets a kick.
+        // Setbacks close together double the pause each time.
+        setbackStreak = moduleTicks - lastSetbackTick <= SETBACK_STREAK_TICKS ? Math.min(setbackStreak + 1, 3) : 0;
+        lastSetbackTick = moduleTicks;
+        pauseTicks = setbackPause.get() << setbackStreak;
+        velX = velZ = 0;
+        // Refused while climbing or sinking, not at full horizontal speed: the vertical speed is what's too high here
+        if (!horizontal && Math.abs(velY) > 0.05) {
+            verticalScale = Math.max(0.2, verticalScale * 0.7);
+            verticalScaleTicks = VERTICAL_SCALE_TICKS;
+        }
+        setback += String.format(Locale.ROOT, " | pause %d ticks (streak %d), climb x%.2f", pauseTicks, setbackStreak, verticalScale);
+        if (logging.get()) LOG.info(setback);
+        else OnFocusAddon.LOG.info("[ElytraControl] {}", setback);
         if (!autoSpeed.get() || !horizontal) return;
         sameCeiling = ceiling > 0 && Math.abs(autoSpeedNow - ceiling) < backOff.get() ? Math.min(sameCeiling + 1, 4) : 0;
         ceiling = autoSpeedNow;
@@ -395,6 +615,7 @@ public class ElytraControl extends Module {
     }
 
     private void sendFallFlying() {
+        sinceSent = 0;
         mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
     }
 
@@ -426,9 +647,17 @@ public class ElytraControl extends Module {
     private void onPlayerMove(PlayerMoveEvent event) {
         if (mc.player == null || !flying()) return;
 
+        if (pauseTicks > 0) {
+            // After a setback: stand still in the air until the pause is over
+            velX = velZ = velY = 0;
+            ((IVec3d) event.movement).meteor$set(0, 0, 0);
+            mc.player.setVelocity(0, 0, 0);
+            return;
+        }
+
         if (explorerClimb) {
             velX = velZ = 0;
-            velY = verticalSpeed.get() / 20;
+            velY = verticalSpeed.get() * verticalScale / 20;
             ((IVec3d) event.movement).meteor$set(0, velY, 0);
             mc.player.setVelocity(0, velY, 0);
             return;
@@ -445,14 +674,36 @@ public class ElytraControl extends Module {
         // Settings are in blocks per second, movement is per tick
         double speed = speed() / 20, sink = fallSpeed.get() / 20;
         double y;
-        if (mc.options.jumpKey.isPressed()) y = verticalSpeed.get() / 20;
-        else if (mc.options.sneakKey.isPressed()) y = -verticalSpeed.get() / 20;
+        if (mc.options.jumpKey.isPressed()) y = verticalSpeed.get() * verticalScale / 20;
+        else if (mc.options.sneakKey.isPressed()) y = -verticalSpeed.get() * verticalScale / 20;
         else y = -sink;
 
         if (pitchControl.get() && forward > 0 && y == -sink) {
             double pitch = Math.toRadians(mc.player.getPitch());
             y = -Math.sin(pitch) * speed;
             speed *= Math.cos(pitch);
+        }
+
+        // Ground guard: faster than 0.5 blocks a tick down, a glide keeps its fall distance (vanilla resets it only above
+        // that), and it lands as a fall. Near the ground sink slower, so the landing is soft.
+        groundNear = groundGuard.get() && groundBelow(GROUND_GUARD_BLOCKS);
+        if (groundNear && y < -SAFE_SINK) {
+            y = -SAFE_SINK;
+            stats.groundGuardTicks++;
+        }
+
+        // Obstacle slowdown: keep look-ahead seconds of flight clear ahead, so a block ahead is never reached at speed.
+        clearance = -1;
+        boolean slowed = false;
+        if (obstacleSlowdown.get() && len > 0 && speed > tightSpeed.get() / 20) {
+            double aheadTicks = lookAhead.get() * 20;
+            clearance = clearanceAhead(dx / len, dz / len, speed * aheadTicks);
+            double allowed = Math.max(tightSpeed.get() / 20, clearance / aheadTicks);
+            if (allowed < speed) {
+                speed = allowed;
+                slowed = true;
+                stats.slowdownTicks++;
+            }
         }
 
         double targetX = len > 0 ? dx / len * speed : 0, targetZ = len > 0 ? dz / len * speed : 0;
@@ -472,9 +723,45 @@ public class ElytraControl extends Module {
             }
         }
 
+        // Braking never waits for the acceleration time: slowing down for a wall must happen now
+        double now = Math.hypot(velX, velZ), cap = Math.hypot(targetX, targetZ);
+        if (slowed && now > cap) {
+            velX *= cap / now;
+            velZ *= cap / now;
+        }
+
+        // Wall guard: move only as far as the blocks let us. The step then needs no shortening by the game, so it isn't
+        // a collision: no wall hit for the server to hurt us for, and the part along the wall carries on as a slide.
+        if (wallGuard.get() && (velX != 0 || velZ != 0)) {
+            Vec3d wanted = new Vec3d(velX, y, velZ);
+            Vec3d allowed = Entity.adjustMovementForCollisions(mc.player, wanted, mc.player.getBoundingBox(), mc.world, List.of());
+            if (Math.abs(allowed.x - velX) > 1.0E-4 || Math.abs(allowed.z - velZ) > 1.0E-4) {
+                stats.wallClamps++;
+                double lost = Math.hypot(velX, velZ) - Math.hypot(allowed.x, allowed.z);
+                stats.maxClampLoss = Math.max(stats.maxClampLoss, lost);
+                velX = allowed.x;
+                velZ = allowed.z;
+            }
+        }
+
         ((IVec3d) event.movement).meteor$set(velX, y, velZ);
         mc.player.setVelocity(velX, y, velZ);
         velY = y;
+        stats.sample(Math.hypot(velX, velZ) * 20, clearance);
+    }
+
+    /** Blocks the player's box can move along (dirX, dirZ) before touching a block, up to max. */
+    private double clearanceAhead(double dirX, double dirZ, double max) {
+        Vec3d probe = new Vec3d(dirX * max, 0, dirZ * max);
+        Vec3d allowed = Entity.adjustMovementForCollisions(mc.player, probe, mc.player.getBoundingBox(), mc.world, List.of());
+        // The sweep stops at the first block on either axis; the distance along the flight direction is what's left
+        return Math.max(0, allowed.x * dirX + allowed.z * dirZ);
+    }
+
+    /** Whether a block is within the given distance under the player's box. */
+    private boolean groundBelow(double distance) {
+        Vec3d allowed = Entity.adjustMovementForCollisions(mc.player, new Vec3d(0, -distance, 0), mc.player.getBoundingBox(), mc.world, List.of());
+        return allowed.y > -distance + 1.0E-4;
     }
 
     private static double key(boolean pressed) {
