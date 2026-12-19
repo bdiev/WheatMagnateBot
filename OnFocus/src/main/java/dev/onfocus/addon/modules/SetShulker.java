@@ -261,6 +261,13 @@ public class SetShulker extends Module {
 
         if (ownOpen) return;
         if (mc.world.getBlockState(pos).getBlock() instanceof ShulkerBoxBlock && !placesInstead) {
+            // The shulker being worked on is opened by the module itself: a click of the player's
+            // would open it a second time, and the packing in progress would break off
+            if (busy() && pos.equals(shulkerPos)) {
+                log("Player clicks shulker at %s while it's being worked on: ignored", pos.toShortString());
+                event.cancel();
+                return;
+            }
             // Opening a shulker: remember where, in case packing has to close and reopen it
             shulkerPos = pos.toImmutable();
             boolean known = gearAt.contains(shulkerPos), canStrip = canStripFirst();
@@ -498,9 +505,12 @@ public class SetShulker extends Module {
             .forEach(e -> moves.add(new int[] {e.getKey(), e.getValue()}));
         moves.addAll(carried());
         log("Pack: %d moves (stripped armor %s first, then carried) as [from->place]: %s", moves.size(), stripped, moves.stream().map(m -> m[0] + "->" + m[1]).toList());
-        stripped.clear();
         resume = Resume.NONE;
-        for (int[] m : moves) queue(sync, () -> packOne(handler, m[0], m[1], 0));
+        // A stripped piece is forgotten only once it's in: if packing breaks off before, it goes back on
+        for (int[] m : moves) queue(sync, () -> {
+            packOne(handler, m[0], m[1], 0);
+            if (stripped.get(m[0]) instanceof Integer armor && armor == m[1] && inv(m[0]).isEmpty()) stripped.remove(m[0]);
+        });
         onDone = () -> finishPack(name);
     }
 
@@ -808,9 +818,17 @@ public class SetShulker extends Module {
         steps.clear();
         onDone = null;
         savePacked();
-        warning(stripped.isEmpty() ? "Interrupted - the screen closed or an item is on the cursor." : "Interrupted - the armor taken off is left in your inventory.");
+        // Armor taken off but not packed yet goes back on, so it isn't packed later as plain items
+        Map<Integer, Integer> back = new LinkedHashMap<>(stripped);
+        warning(back.isEmpty() ? "Interrupted - the screen closed or an item is on the cursor." : "Interrupted - putting the armor taken off back on.");
         endWork();
-        if (hidden()) closeShulker();
+        if (back.isEmpty()) {
+            if (hidden()) closeShulker();
+            return;
+        }
+        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) closeFor("putting the stripped armor back on after the interruption");
+        stripped.putAll(back);
+        putStrippedBack();
     }
 
     // ---- Helpers ----
