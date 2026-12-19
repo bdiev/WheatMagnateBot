@@ -51,6 +51,7 @@ public class OnFocusAddon extends MeteorAddon {
 
         OrderedItemListSetting.registerWidget();
         meteordevelopment.meteorclient.MeteorClient.EVENT_BUS.subscribe(new CursorGuard());
+        InventoryLock.init();
 
         Modules.get().add(new StayFocused());
         Modules.get().add(new AutoStripper());

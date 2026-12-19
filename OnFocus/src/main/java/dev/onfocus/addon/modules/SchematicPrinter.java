@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.mixin.BlockItemInvoker;
@@ -29,6 +30,7 @@ import net.minecraft.block.CandleCakeBlock;
 import net.minecraft.block.ComposterBlock;
 import net.minecraft.block.DoorBlock;
 import net.minecraft.block.DragonEggBlock;
+import net.minecraft.block.FallingBlock;
 import net.minecraft.block.LeverBlock;
 import net.minecraft.block.RespawnAnchorBlock;
 import net.minecraft.block.ShapeContext;
@@ -42,6 +44,7 @@ import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
+import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
@@ -57,9 +60,11 @@ import net.minecraft.world.RaycastContext;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -98,6 +103,10 @@ public class SchematicPrinter extends Module {
     private final Setting<Boolean> autoSwitch = general.add(new BoolSetting.Builder()
         .name("auto-switch").description("Selects building blocks from the hotbar and keeps the selected slot.")
         .defaultValue(true).build());
+    private final Setting<Boolean> fromInventory = general.add(new BoolSetting.Builder()
+        .name("from-inventory").description("Brings building blocks that are not on the hotbar from the main inventory, "
+            + "into an empty hotbar slot or in place of a block not needed in reach. Needs auto-switch.")
+        .defaultValue(true).visible(autoSwitch::get).build());
     private final Setting<Boolean> airPlace = general.add(new BoolSetting.Builder()
         .name("air-place").description("Places blocks that have no neighbour to click on by clicking the empty spot itself. "
             + "Used only when no support is in reach; needs auto-aim. Strict anti-cheats may refuse it.")
@@ -110,11 +119,11 @@ public class SchematicPrinter extends Module {
     /** airHit is the click on the empty target spot itself, or null for a click on a neighbouring support. */
     private record Placement(Target target, float yaw, float pitch, BlockHitResult airHit) {}
     private record Schematic(BlockView blocks, Predicate<BlockPos> inLayer) {}
-    private record Tuning(double reach, double range, int delay, int timeout, int retry, int inFlight, boolean autoAim, boolean autoSwitch, boolean airPlace) {
+    private record Tuning(double reach, double range, int delay, int timeout, int retry, int inFlight, boolean autoAim, boolean autoSwitch, boolean fromInventory, boolean airPlace) {
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "reach=%.2f/%.2f delay=%dt timeout=%dt retry=%dt inFlight=%d autoAim=%s autoSwitch=%s airPlace=%s",
-                reach, range, delay, timeout, retry, inFlight, autoAim, autoSwitch, airPlace);
+            return String.format(Locale.ROOT, "reach=%.2f/%.2f delay=%dt timeout=%dt retry=%dt inFlight=%d autoAim=%s autoSwitch=%s fromInventory=%s airPlace=%s",
+                reach, range, delay, timeout, retry, inFlight, autoAim, autoSwitch, fromInventory, airPlace);
         }
     }
 
@@ -132,6 +141,8 @@ public class SchematicPrinter extends Module {
     }
 
     private final Map<BlockPos, Long> retryAt = new HashMap<>();
+    /** Blocks the last search wanted in reach: these keep their hotbar slots when one is freed for the inventory. */
+    private final Set<Item> wantedItems = new HashSet<>();
     private ClientWorld world;
     private Target switchedTarget;
     private Placement rotating;
@@ -176,6 +187,7 @@ public class SchematicPrinter extends Module {
         switchedTarget = null;
         rotating = null;
         retryAt.clear();
+        wantedItems.clear();
         tick = nextPlace = nextSearch = backoffUntil = 0;
         confirmed = 0;
         consecutiveTimeouts = 0;
@@ -263,7 +275,12 @@ public class SchematicPrinter extends Module {
         }
 
         Target target = placement.target();
+        if (target.slot() >= 9) {
+            fetchFromInventory(target);
+            return;
+        }
         if (mc.player.getInventory().selectedSlot != target.slot()) {
+            if (!InventoryLock.claim(this, InventoryLock.WORK)) return; // another module is using the inventory: next tick
             if (InvUtils.swap(target.slot(), false)) {
                 switchedTarget = target;
                 nextPlace = tick + 1;
@@ -281,6 +298,39 @@ public class SchematicPrinter extends Module {
         rotating = aimed;
         rotationRequestedAt = System.nanoTime();
         Rotations.rotate(aimed.yaw(), aimed.pitch(), ROTATION_PRIORITY, false, () -> placeAfterRotation(aimed));
+    }
+
+    /**
+     * Brings the target's block from the main inventory to the hotbar with a hotbar swap (no cursor), then
+     * selects it. The slot it lands in gives up an empty space first, then a block not needed in reach.
+     */
+    private void fetchFromInventory(Target target) {
+        int hotbar = hotbarSlotForFetch();
+        if (hotbar < 0) {
+            if (diagnostics != null) diagnostics.noFreeHotbar++;
+            retryAt.put(target.pos(), tick + retryDelay.get());
+            return;
+        }
+        if (!InventoryLock.claim(this, InventoryLock.WORK)) return; // another module is using the inventory: next tick
+        // Main inventory slots 9-35 have the same ids in the player's screen handler; the button is the hotbar slot.
+        mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, target.slot(), hotbar, SlotActionType.SWAP, mc.player);
+        InvUtils.swap(hotbar, false);
+        switchedTarget = new Target(target.pos(), target.state(), hotbar);
+        nextPlace = tick + 1;
+        if (diagnostics != null) diagnostics.inventoryFetches++;
+    }
+
+    private int hotbarSlotForFetch() {
+        for (int slot = 0; slot < 9; slot++) if (stack(slot).isEmpty()) return slot;
+        // Tools, weapons, food and totems stay; only building blocks make room, unneeded ones first.
+        int fallback = -1;
+        for (int slot = 0; slot < 9; slot++) {
+            Item item = stack(slot).getItem();
+            if (!(item instanceof BlockItem)) continue;
+            if (!wantedItems.contains(item)) return slot;
+            if (fallback < 0) fallback = slot;
+        }
+        return fallback;
     }
 
     private boolean canPrint() {
@@ -347,12 +397,17 @@ public class SchematicPrinter extends Module {
         BlockPos first = BlockPos.ofFloored(eye.add(-reach, -reach, -reach));
         BlockPos last = BlockPos.ofFloored(eye.add(reach, reach, reach));
         List<Target> targets = new ArrayList<>();
+        wantedItems.clear();
         for (BlockPos pos : BlockPos.iterate(first, last)) {
             if (new Box(pos).squaredMagnitude(eye) > reach * reach) continue;
             Target target = targetAt(schematic, pos, slots);
-            if (target != null) targets.add(target);
+            if (target == null) continue;
+            targets.add(target);
+            wantedItems.add(target.state().getBlock().asItem());
         }
-        targets.sort(Comparator.comparingDouble(target -> eye.squaredDistanceTo(Vec3d.ofCenter(target.pos()))));
+        // Blocks already on the hotbar go first, so the inventory is touched only when they have nothing left to place.
+        targets.sort(Comparator.<Target>comparingInt(target -> target.slot() >= 9 ? 1 : 0)
+            .thenComparingDouble(target -> eye.squaredDistanceTo(Vec3d.ofCenter(target.pos()))));
         for (Target target : targets) {
             Placement placement = aimAtSupport(target, eye, reach);
             if (placement != null) return placement;
@@ -377,6 +432,12 @@ public class SchematicPrinter extends Module {
                 ItemStack stack = stack(slot);
                 if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) slots.putIfAbsent(stack.getItem(), slot);
             }
+            if (fromInventory.get()) {
+                for (int slot = 9; slot < 36; slot++) {
+                    ItemStack stack = stack(slot);
+                    if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) slots.putIfAbsent(stack.getItem(), slot);
+                }
+            }
         }
         return slots;
     }
@@ -384,7 +445,8 @@ public class SchematicPrinter extends Module {
     private Target targetAt(Schematic schematic, BlockPos pos, Map<Item, Integer> slots) {
         if (!schematic.inLayer().test(pos) || retryAt.containsKey(pos) || isPending(pos) || !canFill(pos)) return null;
         BlockState wanted = schematic.blocks().getBlockState(pos);
-        if (wanted.isAir() || wanted.getBlock() instanceof DoorBlock
+        // Falling blocks (sand, gravel, concrete powder, anvils) are never placed or fetched: they fall where nothing holds them.
+        if (wanted.isAir() || wanted.getBlock() instanceof FallingBlock || wanted.getBlock() instanceof DoorBlock
             || wanted.getBlock() instanceof BedBlock || wanted.getBlock() instanceof TallPlantBlock) return null;
         Integer slot = slots.get(wanted.getBlock().asItem());
         if (slot == null) {
@@ -601,7 +663,7 @@ public class SchematicPrinter extends Module {
         }
         long now = System.nanoTime();
         Tuning tuning = new Tuning(reach(), range.get(), placeDelay.get(), confirmationTimeout.get(), retryDelay.get(),
-            inFlight.get(), autoAim.get(), autoSwitch.get(), airPlace.get());
+            inFlight.get(), autoAim.get(), autoSwitch.get(), autoSwitch.get() && fromInventory.get(), airPlace.get());
         if (diagnostics != null && mc.currentScreen == null && !diagnostics.tuning.equals(tuning)) {
             finishDiagnostics("settings changed", now);
         }
@@ -627,6 +689,7 @@ public class SchematicPrinter extends Module {
         final Timings response = new Timings();
         int ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks;
         int noSchematic, emptySearches, emptyHotbar, missingMaterial, candidates, raycasts, geometryRejected;
+        int inventoryFetches, noFreeHotbar;
         int sent, airSent, slotSwaps, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout, rejected;
         String lastReject = "-";
         String lastTimeout = "-";
@@ -653,11 +716,11 @@ public class SchematicPrinter extends Module {
             return String.format(Locale.ROOT,
                 "%s %.1fs | %s | ticks=%d paused=%d waitingForServer=%d waitingForRotation=%d placeDelayTicks=%d | "
                     + "searches=%d empty=%d noSchematic=%d emptyHotbar=%d missingMaterial=%d candidates=%d raycasts=%d stateOrContextRejected=%d searchAvgMaxMs=%s | "
-                    + "sent=%d airSent=%d slotSwaps=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
+                    + "sent=%d airSent=%d slotSwaps=%d inventoryFetches=%d noFreeHotbar=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
                     + "timeouts=%d timeoutsWithDifferentState=%d rejected=%d rotationAvgMaxMs=%s responseAvgMaxMs=%s lastTimeout=[%s] lastReject=[%s]",
                 reason, seconds, tuning, ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks,
                 search.count, emptySearches, noSchematic, emptyHotbar, missingMaterial, candidates, raycasts,
-                geometryRejected, search.averageAndMax(), sent, airSent, slotSwaps, response.count, response.count / Math.max(0.001, seconds),
+                geometryRejected, search.averageAndMax(), sent, airSent, slotSwaps, inventoryFetches, noFreeHotbar, response.count, response.count / Math.max(0.001, seconds),
                 confirmedTotal, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout,
                 rejected, rotation.averageAndMax(), response.averageAndMax(), lastTimeout, lastReject);
         }
