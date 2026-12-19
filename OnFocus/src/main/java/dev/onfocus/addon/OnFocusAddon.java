@@ -29,6 +29,7 @@ import dev.onfocus.addon.modules.PearlLoad;
 import dev.onfocus.addon.modules.RandomPath;
 import dev.onfocus.addon.modules.SetShulker;
 import dev.onfocus.addon.modules.SchematicPrinter;
+import dev.onfocus.addon.modules.ConcreteMixer;
 import dev.onfocus.addon.modules.StayFocused;
 import dev.onfocus.addon.modules.TrailExplorer;
 import dev.onfocus.addon.modules.WhisperNotifier;
@@ -71,6 +72,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new EzBundles());
         Modules.get().add(new MapPainter());
         Modules.get().add(new SchematicPrinter());
+        Modules.get().add(new ConcreteMixer());
         Modules.get().add(new HudHider());
         Modules.get().add(new AutoTotem());
         // Always on: its toggle only turns it on, so a saved "off" can't turn it off either
