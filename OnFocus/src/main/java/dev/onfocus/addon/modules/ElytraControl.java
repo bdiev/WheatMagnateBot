@@ -238,6 +238,13 @@ public class ElytraControl extends Module {
         return true;
     }
 
+    /** Back on the server with a new player: what was known of the last one's glide no longer holds. */
+    void rejoinedForExplorer() {
+        serverGliding = mc.player.isGliding();
+        glideTicks = closedFor = noGlideTicks = airTicks = reopenCooldown = 0;
+        velX = velY = velZ = 0;
+    }
+
     void stopExplorerClimb() {
         explorerClimb = false;
         explorerJumpCooldown = 0;

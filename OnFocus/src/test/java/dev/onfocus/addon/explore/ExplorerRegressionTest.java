@@ -21,6 +21,7 @@ public final class ExplorerRegressionTest {
     public static void main(String[] args) throws Exception {
         waypointArrival();
         emergencyNorthExit();
+        safetyRetry();
         coverageGrid();
         sectorTraversal();
         sectorRouting();
@@ -81,6 +82,21 @@ public final class ExplorerRegressionTest {
         require(stalled.tick(319, 39) == NorthExit.Result.FLY_NORTH, "Northward progress resets the timer");
         for (int tick = 0; tick < 59; tick++) stalled.tick(319, 39.5);
         require(stalled.tick(319, 39.5) == NorthExit.Result.STALLED, "Movement away from the exit does not reset the timer");
+    }
+
+    private static void safetyRetry() {
+        SafetyRetry retry = new SafetyRetry();
+        require(retry.next() == 60 && retry.next() == 120 && retry.next() == 300 && retry.next() == 600 && retry.next() == 600,
+            "Problems in a row wait longer, up to a limit, and never give up");
+        for (int tick = 0; tick < 2399; tick++) retry.flown();
+        require(retry.next() == 600, "A short flight doesn't start the pauses over");
+        for (int tick = 0; tick < 2400; tick++) retry.flown();
+        require(retry.next() == 60, "Two minutes of good flight start the pauses over");
+
+        require(SafetyRetry.deadlyFall(false, false, -2, 200, 64), "Falling near the ground must not rejoin into the same fall");
+        require(!SafetyRetry.deadlyFall(false, false, -2, 1288, 64), "There is room for another try high up");
+        require(!SafetyRetry.deadlyFall(false, true, -2, 200, 64) && !SafetyRetry.deadlyFall(true, false, -2, 64, 64)
+            && !SafetyRetry.deadlyFall(false, false, 0, 200, 64), "Gliding, standing or hovering is no fall");
     }
 
     private static void obsidianBaseClue() {
