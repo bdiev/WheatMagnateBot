@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.CursorGuard;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
@@ -30,7 +31,18 @@ import net.minecraft.block.CandleCakeBlock;
 import net.minecraft.block.ComposterBlock;
 import net.minecraft.block.DoorBlock;
 import net.minecraft.block.DragonEggBlock;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.ConnectingBlock;
 import net.minecraft.block.FallingBlock;
+import net.minecraft.block.FenceGateBlock;
+import net.minecraft.block.HorizontalConnectingBlock;
+import net.minecraft.block.TrapdoorBlock;
+import net.minecraft.block.TripwireBlock;
+import net.minecraft.block.WallBlock;
+import net.minecraft.block.enums.SlabType;
+import net.minecraft.state.property.IntProperty;
+import net.minecraft.state.property.Properties;
+import net.minecraft.state.property.Property;
 import net.minecraft.block.LeverBlock;
 import net.minecraft.block.RespawnAnchorBlock;
 import net.minecraft.block.ShapeContext;
@@ -58,6 +70,7 @@ import net.minecraft.world.BlockView;
 import net.minecraft.world.RaycastContext;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -65,6 +78,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -77,8 +91,33 @@ public class SchematicPrinter extends Module {
     private static final int MAX_CONSECUTIVE_TIMEOUTS = 3;
     private static final int ROTATION_PRIORITY = 0;
     private static final int REJECT_BACKOFF_TICKS = 100;
+    /** Ticks a just-answered spot is left alone, so the server's late copy of the old block can't trigger a second click. */
+    private static final int SETTLE_TICKS = 10;
+    /** A hotbar slot filled from the inventory this recently is the last one to give up its block again. */
+    private static final int FRESH_TICKS = 40;
     private static final long LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
     private static final ModuleLog LOG = new ModuleLog("schematic-printer", "SchematicPrinter");
+    /** Facing is accepted only if it holds this far around the aim too, so the server's rounding can't turn the block. */
+    private static final float ANGLE_MARGIN = 2.0f;
+    /** Likewise for the clicked point: how far it may move along the face without changing the placed half. */
+    private static final double HIT_MARGIN = 0.05;
+    /**
+     * Properties the placement doesn't decide: neighbours, power, water or later clicks set them. They are left out
+     * when the placed block is compared with the schematic, or a fence would wait forever for the fence next to it.
+     */
+    private static final Set<Property<?>> NOT_PLACED = Set.of(
+        Properties.STAIR_SHAPE, Properties.RAIL_SHAPE, Properties.STRAIGHT_RAIL_SHAPE,
+        Properties.NORTH_WALL_SHAPE, Properties.EAST_WALL_SHAPE, Properties.SOUTH_WALL_SHAPE, Properties.WEST_WALL_SHAPE,
+        Properties.NORTH_WIRE_CONNECTION, Properties.EAST_WIRE_CONNECTION, Properties.SOUTH_WIRE_CONNECTION, Properties.WEST_WIRE_CONNECTION,
+        Properties.POWER, Properties.POWERED, Properties.WATERLOGGED, Properties.LIT, Properties.OPEN, Properties.IN_WALL,
+        Properties.DISTANCE_1_7, Properties.DISTANCE_0_7, Properties.PERSISTENT, Properties.SNOWY, Properties.CHEST_TYPE,
+        Properties.NOTE, Properties.INSTRUMENT, Properties.ATTACHED, Properties.DISARMED, Properties.TRIGGERED,
+        Properties.ENABLED, Properties.EXTENDED, Properties.OCCUPIED, Properties.UNSTABLE, Properties.INVERTED);
+    /** How many of one item stand in the spot; one click adds one. Lit candles are placed unlit: LIT is not compared. */
+    private static final List<IntProperty> COUNTS = List.of(Properties.CANDLES, Properties.PICKLES, Properties.EGGS, Properties.LAYERS);
+    /** Connection sides of fences, panes, walls, chorus plants and tripwire: set by the neighbours. */
+    private static final Set<Property<?>> CONNECTIONS = Set.of(
+        Properties.NORTH, Properties.EAST, Properties.SOUTH, Properties.WEST, Properties.UP, Properties.DOWN);
 
     private final SettingGroup general = settings.getDefaultGroup();
     private final Setting<Double> range = general.add(new DoubleSetting.Builder()
@@ -115,7 +154,12 @@ public class SchematicPrinter extends Module {
         .name("diagnostic-logging").description("Logs search costs, rotation delays and server confirmations every 10 seconds.")
         .defaultValue(true).build());
 
-    private record Target(BlockPos pos, BlockState state, int slot) {}
+    /** toggle: the block is already there and only needs a click to open or close it like the schematic. */
+    private record Target(BlockPos pos, BlockState state, int slot, boolean toggle) {
+        Target(BlockPos pos, BlockState state, int slot) {
+            this(pos, state, slot, false);
+        }
+    }
     /** airHit is the click on the empty target spot itself, or null for a click on a neighbouring support. */
     private record Placement(Target target, float yaw, float pitch, BlockHitResult airHit) {}
     private record Schematic(BlockView blocks, Predicate<BlockPos> inLayer) {}
@@ -129,20 +173,33 @@ public class SchematicPrinter extends Module {
 
     private static final class Attempt {
         final Target target;
+        /** What the client had in the spot before the click: a reply equal to it may be an old update, not the answer. */
+        final BlockState before;
         final long expires;
         final long sentAt;
         volatile BlockState otherReply;
 
-        Attempt(Target target, long expires) {
+        Attempt(Target target, BlockState before, long expires) {
             this.target = target;
+            this.before = before;
             this.expires = expires;
             this.sentAt = System.nanoTime();
         }
     }
 
+    private record Settling(Target target, long until) {}
+    /**
+     * Spots answered a moment ago. At the end of its tick the server sends every changed block again, and that copy can
+     * arrive after the next click: the client briefly shows the old block. Acting on it again would add a second candle,
+     * or put the block into the next spot when the server's spot is already full. The spot is left alone meanwhile.
+     */
+    private final Map<BlockPos, Settling> settling = new ConcurrentHashMap<>();
+
     private final Map<BlockPos, Long> retryAt = new HashMap<>();
     /** Blocks the last search wanted in reach: these keep their hotbar slots when one is freed for the inventory. */
     private final Set<Item> wantedItems = new HashSet<>();
+    /** The tick each hotbar slot last received a block from the main inventory. */
+    private final long[] fetchedAt = new long[9];
     private ClientWorld world;
     private Target switchedTarget;
     private Placement rotating;
@@ -184,10 +241,12 @@ public class SchematicPrinter extends Module {
     private void reset() {
         world = mc.world;
         pending.clear();
+        settling.clear();
         switchedTarget = null;
         rotating = null;
         retryAt.clear();
         wantedItems.clear();
+        Arrays.fill(fetchedAt, -FRESH_TICKS);
         tick = nextPlace = nextSearch = backoffUntil = 0;
         confirmed = 0;
         consecutiveTimeouts = 0;
@@ -202,11 +261,15 @@ public class SchematicPrinter extends Module {
         if (world == null || mc.player == null || mc.interactionManager == null) return;
         tick++;
         tickDiagnostics();
+        settling.values().removeIf(entry -> entry.until() <= tick);
         for (Attempt attempt : pending) {
             if (tick < attempt.expires) continue;
             pending.remove(attempt);
             if (diagnostics != null) diagnostics.timeout(attempt);
             retryAt.put(attempt.target.pos(), tick + retryDelay.get());
+            // A click into a block already there (a trapdoor, a slab, a candle) whose answer never differed from the old
+            // state: the server refused it quietly. That says nothing about the connection, so it doesn't count below.
+            if (!attempt.before.isAir()) continue;
             // Placements sent back to back time out together on one lag spike: allow one extra miss per slot.
             if (++consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS + inFlight.get() - 1) {
                 warning("The server did not confirm several placements in a row. Check build permissions, reach and connection.");
@@ -275,11 +338,12 @@ public class SchematicPrinter extends Module {
         }
 
         Target target = placement.target();
-        if (target.slot() >= 9) {
+        // A toggle needs no slot: any held item opens a trapdoor or gate while the player stands.
+        if (!target.toggle() && target.slot() >= 9) {
             fetchFromInventory(target);
             return;
         }
-        if (mc.player.getInventory().selectedSlot != target.slot()) {
+        if (!target.toggle() && mc.player.getInventory().selectedSlot != target.slot()) {
             if (!InventoryLock.claim(this, InventoryLock.WORK)) return; // another module is using the inventory: next tick
             if (InvUtils.swap(target.slot(), false)) {
                 switchedTarget = target;
@@ -311,10 +375,17 @@ public class SchematicPrinter extends Module {
             retryAt.put(target.pos(), tick + retryDelay.get());
             return;
         }
+        // Another module (Meteor's Auto Replenish, for one) clicked this tick, or something is on the cursor: our swap
+        // would work from the same guess of the slots and could leave a stack on the cursor. Next tick.
+        if (CursorGuard.clickedThisTick() || !mc.player.playerScreenHandler.getCursorStack().isEmpty()) {
+            if (diagnostics != null) diagnostics.fetchWaits++;
+            return;
+        }
         if (!InventoryLock.claim(this, InventoryLock.WORK)) return; // another module is using the inventory: next tick
         // Main inventory slots 9-35 have the same ids in the player's screen handler; the button is the hotbar slot.
         mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, target.slot(), hotbar, SlotActionType.SWAP, mc.player);
         InvUtils.swap(hotbar, false);
+        fetchedAt[hotbar] = tick;
         switchedTarget = new Target(target.pos(), target.state(), hotbar);
         nextPlace = tick + 1;
         if (diagnostics != null) diagnostics.inventoryFetches++;
@@ -322,15 +393,19 @@ public class SchematicPrinter extends Module {
 
     private int hotbarSlotForFetch() {
         for (int slot = 0; slot < 9; slot++) if (stack(slot).isEmpty()) return slot;
-        // Tools, weapons, food and totems stay; only building blocks make room, unneeded ones first.
-        int fallback = -1;
+        // Tools, weapons, food and totems stay; only building blocks make room. Best a block not needed in reach and
+        // not just brought in: swapping out what came a moment ago only sends it back and forth.
+        int best = -1, bestRank = Integer.MAX_VALUE;
         for (int slot = 0; slot < 9; slot++) {
             Item item = stack(slot).getItem();
             if (!(item instanceof BlockItem)) continue;
-            if (!wantedItems.contains(item)) return slot;
-            if (fallback < 0) fallback = slot;
+            int rank = (wantedItems.contains(item) ? 2 : 0) + (tick - fetchedAt[slot] < FRESH_TICKS ? 1 : 0);
+            if (rank < bestRank) {
+                best = slot;
+                bestRank = rank;
+            }
         }
-        return fallback;
+        return best;
     }
 
     private boolean canPrint() {
@@ -378,14 +453,14 @@ public class SchematicPrinter extends Module {
 
     private Placement findPlacement(Schematic schematic, double reach) {
         Map<Item, Integer> slots = hotbarSlots();
-        if (slots.isEmpty()) {
-            if (diagnostics != null) diagnostics.emptyHotbar++;
-            return null;
-        }
+        // An empty hotbar still leaves trapdoors and gates to open or close.
+        if (slots.isEmpty() && diagnostics != null) diagnostics.emptyHotbar++;
         if (!autoAim.get()) {
             if (diagnostics != null) diagnostics.raycasts++;
             BlockHitResult hit = (BlockHitResult) mc.player.raycast(reach, 1, false);
             if (hit.getType() != HitResult.Type.BLOCK) return null;
+            Target toggle = toggleAt(schematic, hit.getBlockPos());
+            if (toggle != null) return new Placement(toggle, mc.player.getYaw(), mc.player.getPitch(), null);
             Target target = targetAt(schematic, hit.getBlockPos().offset(hit.getSide()), slots);
             if (target == null) return null;
             if (matches(target, hit, stack(target.slot()))) return new Placement(target, mc.player.getYaw(), mc.player.getPitch(), null);
@@ -401,7 +476,11 @@ public class SchematicPrinter extends Module {
         for (BlockPos pos : BlockPos.iterate(first, last)) {
             if (new Box(pos).squaredMagnitude(eye) > reach * reach) continue;
             Target target = targetAt(schematic, pos, slots);
-            if (target == null) continue;
+            if (target == null) {
+                Target toggle = toggleAt(schematic, pos);
+                if (toggle != null) targets.add(toggle);
+                continue;
+            }
             targets.add(target);
             wantedItems.add(target.state().getBlock().asItem());
         }
@@ -409,12 +488,13 @@ public class SchematicPrinter extends Module {
         targets.sort(Comparator.<Target>comparingInt(target -> target.slot() >= 9 ? 1 : 0)
             .thenComparingDouble(target -> eye.squaredDistanceTo(Vec3d.ofCenter(target.pos()))));
         for (Target target : targets) {
-            Placement placement = aimAtSupport(target, eye, reach);
+            Placement placement = target.toggle() ? aimAtToggle(target, eye, reach) : aimAtSupport(target, eye, reach);
             if (placement != null) return placement;
         }
         // Only when nothing in reach can be placed against a neighbour, so normal builds keep growing from supports.
         if (airPlace.get()) {
             for (Target target : targets) {
+                if (target.toggle()) continue;
                 Placement placement = aimInAir(target, eye, reach);
                 if (placement != null) return placement;
             }
@@ -433,18 +513,25 @@ public class SchematicPrinter extends Module {
                 if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) slots.putIfAbsent(stack.getItem(), slot);
             }
             if (fromInventory.get()) {
+                // The biggest stack of each block: a small one would at once be topped up by Meteor's Auto Replenish,
+                // whose clicks then cross ours.
+                Map<Item, Integer> fromMain = new HashMap<>();
                 for (int slot = 9; slot < 36; slot++) {
                     ItemStack stack = stack(slot);
-                    if (!stack.isEmpty() && stack.getItem() instanceof BlockItem) slots.putIfAbsent(stack.getItem(), slot);
+                    if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem)) continue;
+                    Integer known = fromMain.get(stack.getItem());
+                    if (known == null || stack.getCount() > stack(known).getCount()) fromMain.put(stack.getItem(), slot);
                 }
+                fromMain.forEach(slots::putIfAbsent);
             }
         }
         return slots;
     }
 
     private Target targetAt(Schematic schematic, BlockPos pos, Map<Item, Integer> slots) {
-        if (!schematic.inLayer().test(pos) || retryAt.containsKey(pos) || isPending(pos) || !canFill(pos)) return null;
+        if (!schematic.inLayer().test(pos) || retryAt.containsKey(pos) || isPending(pos)) return null;
         BlockState wanted = schematic.blocks().getBlockState(pos);
+        if (!fillable(pos, wanted)) return null;
         // Falling blocks (sand, gravel, concrete powder, anvils) are never placed or fetched: they fall where nothing holds them.
         if (wanted.isAir() || wanted.getBlock() instanceof FallingBlock || wanted.getBlock() instanceof DoorBlock
             || wanted.getBlock() instanceof BedBlock || wanted.getBlock() instanceof TallPlantBlock) return null;
@@ -457,6 +544,70 @@ public class SchematicPrinter extends Module {
         return new Target(pos.toImmutable(), wanted, slot);
     }
 
+    /** A trapdoor or fence gate standing as the schematic wants, only open where it should be closed or the other way round. */
+    private Target toggleAt(Schematic schematic, BlockPos pos) {
+        if (mc.player.isSneaking() || !schematic.inLayer().test(pos) || retryAt.containsKey(pos) || isPending(pos)) return null;
+        BlockState current = world.getBlockState(pos);
+        if (!canToggleByHand(current)) return null;
+        BlockState wanted = schematic.blocks().getBlockState(pos);
+        if (!current.isOf(wanted.getBlock()) || current.get(Properties.OPEN) == wanted.get(Properties.OPEN)
+            || !samePlacement(current, wanted)) return null;
+        if (diagnostics != null) diagnostics.candidates++;
+        return new Target(pos.toImmutable(), wanted, -1, true);
+    }
+
+    private static boolean canToggleByHand(BlockState state) {
+        Block block = state.getBlock();
+        return state.contains(Properties.OPEN)
+            && (block instanceof TrapdoorBlock && !state.isOf(Blocks.IRON_TRAPDOOR) || block instanceof FenceGateBlock);
+    }
+
+    /** Whether the placed state agrees with the schematic in everything the placement itself decides. */
+    private static boolean samePlacement(BlockState placed, BlockState wanted) {
+        if (placed.getBlock() != wanted.getBlock()) return false;
+        Block block = wanted.getBlock();
+        boolean connecting = block instanceof HorizontalConnectingBlock || block instanceof WallBlock
+            || block instanceof ConnectingBlock || block instanceof TripwireBlock;
+        for (Property<?> property : wanted.getProperties()) {
+            if (NOT_PLACED.contains(property) || connecting && CONNECTIONS.contains(property)) continue;
+            if (!placed.get(property).equals(wanted.get(property))) return false;
+        }
+        return true;
+    }
+
+    /** The server's state answers the attempt: the right placement, or for a toggle also the right open state. */
+    private static boolean answered(Target target, BlockState state) {
+        // For a double slab either half answers the first click, and one more candle any click: the next search sends the rest.
+        if (isDoubleSlab(target.state())) return state.isOf(target.state().getBlock());
+        if (countOf(target.state()) != null) return stepTowards(state, target.state());
+        if (!samePlacement(state, target.state())) return false;
+        return !target.toggle() || state.get(Properties.OPEN) == target.state().get(Properties.OPEN);
+    }
+
+    private Placement aimAtToggle(Target target, Vec3d eye, double reach) {
+        BlockPos pos = target.pos();
+        BlockState state = world.getBlockState(pos);
+        for (Direction side : Direction.values()) {
+            Vec3d normal = Vec3d.of(side.getVector());
+            for (Box box : state.getOutlineShape(world, pos, ShapeContext.of(mc.player)).getBoundingBoxes()) {
+                for (double u : FACE_SAMPLES) {
+                    for (double v : FACE_SAMPLES) {
+                        Vec3d point = facePoint(box, side, u, v).add(Vec3d.of(pos));
+                        if (eye.subtract(point).dotProduct(normal) <= 0 || eye.squaredDistanceTo(point) > reach * reach) continue;
+                        if (diagnostics != null) diagnostics.raycasts++;
+                        BlockHitResult hit = traceFromEye(eye, point.subtract(normal.multiply(FACE_EPSILON)));
+                        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(pos)) continue;
+                        Vec3d offset = hit.getPos().subtract(eye);
+                        float yaw = (float) Rotations.getYaw(hit.getPos());
+                        float pitch = (float) -Math.toDegrees(Math.atan2(offset.y, offset.horizontalLength()));
+                        return new Placement(target, yaw, pitch, null);
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private boolean canFill(BlockPos pos) {
         return world.isInBuildLimit(pos) && world.getWorldBorder().contains(pos)
             && world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4) && world.getBlockState(pos).isAir();
@@ -465,31 +616,76 @@ public class SchematicPrinter extends Module {
     private Placement aimAtSupport(Target target, Vec3d eye, double reach) {
         ItemStack stack = stack(target.slot());
         for (Direction side : Direction.values()) {
-            BlockPos support = target.pos().offset(side.getOpposite());
-            BlockState base = world.getBlockState(support);
-            if (base.isAir() || !canUseSupport(base.getBlock())) continue;
+            Placement placement = aimAtFace(target, target.pos().offset(side.getOpposite()), side, stack, eye, reach);
+            if (placement != null) return placement;
+        }
+        // The second half of a double slab also goes in by clicking the slab already there.
+        if (growsInPlace(target.pos(), target.state())) {
+            for (Direction side : Direction.values()) {
+                Placement placement = aimAtFace(target, target.pos(), side, stack, eye, reach);
+                if (placement != null) return placement;
+            }
+        }
+        return null;
+    }
 
-            Vec3d normal = Vec3d.of(side.getVector());
-            for (Box box : base.getOutlineShape(world, support, ShapeContext.of(mc.player)).getBoundingBoxes()) {
-                for (double u : FACE_SAMPLES) {
-                    for (double v : FACE_SAMPLES) {
-                        Vec3d point = facePoint(box, side, u, v).add(Vec3d.of(support));
-                        if (eye.subtract(point).dotProduct(normal) <= 0 || eye.squaredDistanceTo(point) > reach * reach) continue;
+    private Placement aimAtFace(Target target, BlockPos support, Direction side, ItemStack stack, Vec3d eye, double reach) {
+        BlockState base = world.getBlockState(support);
+        if (base.isAir() || !canUseSupport(base.getBlock())) return null;
 
-                        if (diagnostics != null) diagnostics.raycasts++;
-                        BlockHitResult hit = traceFromEye(eye, point.subtract(normal.multiply(FACE_EPSILON)));
-                        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(support) || hit.getSide() != side) continue;
+        Vec3d normal = Vec3d.of(side.getVector());
+        for (Box box : base.getOutlineShape(world, support, ShapeContext.of(mc.player)).getBoundingBoxes()) {
+            for (double u : FACE_SAMPLES) {
+                for (double v : FACE_SAMPLES) {
+                    Vec3d point = facePoint(box, side, u, v).add(Vec3d.of(support));
+                    if (eye.subtract(point).dotProduct(normal) <= 0 || eye.squaredDistanceTo(point) > reach * reach) continue;
 
-                        float yaw = (float) Rotations.getYaw(hit.getPos());
-                        Vec3d offset = hit.getPos().subtract(eye);
-                        float pitch = (float) -Math.toDegrees(Math.atan2(offset.y, offset.horizontalLength()));
-                        if (matchesAtAngle(target, hit, stack, yaw, pitch)) return new Placement(target, yaw, pitch, null);
-                        if (diagnostics != null) diagnostics.geometryRejected++;
-                    }
+                    if (diagnostics != null) diagnostics.raycasts++;
+                    BlockHitResult hit = traceFromEye(eye, point.subtract(normal.multiply(FACE_EPSILON)));
+                    if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(support) || hit.getSide() != side) continue;
+
+                    float yaw = (float) Rotations.getYaw(hit.getPos());
+                    Vec3d offset = hit.getPos().subtract(eye);
+                    float pitch = (float) -Math.toDegrees(Math.atan2(offset.y, offset.horizontalLength()));
+                    if (matchesAtAngle(target, hit, stack, yaw, pitch)) return new Placement(target, yaw, pitch, null);
+                    if (diagnostics != null) diagnostics.geometryRejected++;
                 }
             }
         }
         return null;
+    }
+
+    private static boolean isDoubleSlab(BlockState state) {
+        return state.contains(Properties.SLAB_TYPE) && state.get(Properties.SLAB_TYPE) == SlabType.DOUBLE;
+    }
+
+    /** Blocks that take more of the same item into one spot: candles, sea pickles, turtle eggs, snow layers. */
+    private static IntProperty countOf(BlockState state) {
+        for (IntProperty property : COUNTS) if (state.contains(property)) return property;
+        return null;
+    }
+
+    /**
+     * Whether a block placed now (or standing there) is a step towards the schematic's: a single slab of a double one,
+     * or fewer candles, pickles, eggs or layers than wanted, standing as wanted otherwise.
+     */
+    private static boolean stepTowards(BlockState state, BlockState wanted) {
+        if (!state.isOf(wanted.getBlock())) return false;
+        if (isDoubleSlab(wanted)) return true;
+        IntProperty count = countOf(wanted);
+        return count != null && state.get(count) <= wanted.get(count) && samePlacement(state.with(count, wanted.get(count)), wanted);
+    }
+
+    /** Part of the schematic's block stands there already: the rest goes into the same spot with another click. */
+    private boolean growsInPlace(BlockPos pos, BlockState wanted) {
+        BlockState current = world.getBlockState(pos);
+        if (isDoubleSlab(wanted)) return current.isOf(wanted.getBlock()) && !isDoubleSlab(current);
+        IntProperty count = countOf(wanted);
+        return count != null && stepTowards(current, wanted) && current.get(count) < wanted.get(count);
+    }
+
+    private boolean fillable(BlockPos pos, BlockState wanted) {
+        return canFill(pos) || growsInPlace(pos, wanted) && world.isInBuildLimit(pos) && world.getWorldBorder().contains(pos);
     }
 
     /**
@@ -542,7 +738,14 @@ public class SchematicPrinter extends Module {
             // Some vanilla blocks read the player's facing directly during placement prediction.
             mc.player.setYaw(yaw);
             mc.player.setPitch(pitch);
-            return matches(target, hit, stack);
+            if (!matchesAround(target, hit, stack)) return false;
+            // Near the border of two facings the server could pick the other one: the facing must hold a little around the aim.
+            for (int corner = 0; corner < 4; corner++) {
+                mc.player.setYaw(yaw + ((corner & 1) == 0 ? -ANGLE_MARGIN : ANGLE_MARGIN));
+                mc.player.setPitch(MathHelper.clamp(pitch + (corner < 2 ? -ANGLE_MARGIN : ANGLE_MARGIN), -90, 90));
+                if (!matches(target, hit, stack)) return false;
+            }
+            return true;
         } finally {
             mc.player.setYaw(oldYaw);
             mc.player.setPitch(oldPitch);
@@ -552,8 +755,10 @@ public class SchematicPrinter extends Module {
     private boolean matches(Target target, BlockHitResult hit, ItemStack stack) {
         if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)
             || stack.getItem() != target.state().getBlock().asItem() || hit.isInsideBlock()) return false;
-        boolean inAir = hit.getBlockPos().equals(target.pos());
-        if (inAir ? !world.getBlockState(target.pos()).isAir() : !hit.getBlockPos().offset(hit.getSide()).equals(target.pos())) return false;
+        boolean inPlace = hit.getBlockPos().equals(target.pos());
+        BlockState current = world.getBlockState(target.pos());
+        if (inPlace ? !(current.isAir() || growsInPlace(target.pos(), target.state()))
+            : !hit.getBlockPos().offset(hit.getSide()).equals(target.pos())) return false;
         if (!canUseSupport(world.getBlockState(hit.getBlockPos()).getBlock())) return false;
 
         ItemPlacementContext context = new ItemPlacementContext(mc.player, Hand.MAIN_HAND, stack, hit);
@@ -561,8 +766,31 @@ public class SchematicPrinter extends Module {
         context = item.getPlacementContext(context);
         if (context == null || !context.getBlockPos().equals(target.pos())) return false;
         BlockState placed = ((BlockItemInvoker) item).onfocus$getPlacementState(context);
-        return placed != null && stack.getOrDefault(DataComponentTypes.BLOCK_STATE, BlockStateComponent.DEFAULT)
-            .applyToState(placed).equals(target.state());
+        if (placed == null) return false;
+        placed = stack.getOrDefault(DataComponentTypes.BLOCK_STATE, BlockStateComponent.DEFAULT).applyToState(placed);
+        // The first half of a double slab may be either half, and a candle may go in one at a time: later clicks add the rest.
+        if (isDoubleSlab(target.state()) && current.isAir() && placed.isOf(target.state().getBlock())) return true;
+        if (countOf(target.state()) != null) return stepTowards(placed, target.state());
+        return samePlacement(placed, target.state());
+    }
+
+    /**
+     * matches, and still so with the click moved a little along the face. Halves of slabs, stairs and trapdoors
+     * flip at the middle of a side: a click right there could land on the other half once the server rounds it.
+     */
+    private boolean matchesAround(Target target, BlockHitResult hit, ItemStack stack) {
+        if (!matches(target, hit, stack)) return false;
+        Direction.Axis across = hit.getSide().getAxis();
+        for (Direction.Axis axis : Direction.Axis.values()) {
+            if (axis == across) continue;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                double shift = sign * HIT_MARGIN;
+                Vec3d moved = hit.getPos().add(axis == Direction.Axis.X ? shift : 0, axis == Direction.Axis.Y ? shift : 0,
+                    axis == Direction.Axis.Z ? shift : 0);
+                if (!matches(target, new BlockHitResult(moved, hit.getSide(), hit.getBlockPos(), hit.isInsideBlock()), stack)) return false;
+            }
+        }
+        return true;
     }
 
     private boolean canUseSupport(Block block) {
@@ -572,7 +800,11 @@ public class SchematicPrinter extends Module {
     }
 
     private boolean isCurrentTarget(Target target, Schematic schematic) {
-        return mc.player.getInventory().selectedSlot == target.slot() && canFill(target.pos())
+        if (target.toggle()) {
+            Target still = toggleAt(schematic, target.pos());
+            return still != null && still.state().equals(target.state());
+        }
+        return mc.player.getInventory().selectedSlot == target.slot() && fillable(target.pos(), target.state())
             && schematic.inLayer().test(target.pos()) && schematic.blocks().getBlockState(target.pos()).equals(target.state());
     }
 
@@ -597,13 +829,17 @@ public class SchematicPrinter extends Module {
                 ? traceFromEye(eye, eye.add(mc.player.getRotationVec(1).multiply(reach)))
                 : (BlockHitResult) mc.player.raycast(reach, 1, false);
         }
-        if (hit == null || hit.getType() != HitResult.Type.BLOCK || !matches(target, hit, mc.player.getMainHandStack())) {
+        boolean aimed = hit != null && hit.getType() == HitResult.Type.BLOCK && (target.toggle()
+            ? hit.getBlockPos().equals(target.pos())
+            : matchesAround(target, hit, mc.player.getMainHandStack()));
+        if (!aimed) {
             if (diagnostics != null) diagnostics.missedAim++;
             return;
         }
-        if (airHit != null && diagnostics != null) diagnostics.airSent++;
+        if (diagnostics != null && airHit != null) diagnostics.airSent++;
+        if (diagnostics != null && target.toggle()) diagnostics.toggles++;
 
-        pending.add(new Attempt(target, tick + confirmationTimeout.get()));
+        pending.add(new Attempt(target, world.getBlockState(target.pos()), tick + confirmationTimeout.get()));
         nextPlace = tick + placeDelay.get();
         ActionResult result = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
         if (diagnostics != null) {
@@ -621,7 +857,7 @@ public class SchematicPrinter extends Module {
 
     @EventHandler
     private void onPacket(PacketEvent.Receive event) {
-        if (pending.isEmpty()) return;
+        if (pending.isEmpty() && settling.isEmpty()) return;
         if (event.packet instanceof BlockUpdateS2CPacket update) confirm(update.getPos(), update.getState());
         else if (event.packet instanceof ChunkDeltaUpdateS2CPacket updates) updates.visitUpdates(this::confirm);
     }
@@ -631,11 +867,24 @@ public class SchematicPrinter extends Module {
         for (Attempt attempt : pending) {
             if (attempt.target.pos().equals(pos)) answer(attempt, state);
         }
+        Settling recent = settling.get(pos);
+        if (recent != null && !answered(recent.target(), state)) {
+            // Most likely the server's end-of-tick copy of the old block: keep the spot alone until the real one is in.
+            BlockPos spot = pos.toImmutable();
+            String seen = "pos=" + spot.toShortString() + " wanted=" + recent.target().state() + " update=" + state;
+            mc.execute(() -> {
+                retryAt.merge(spot, tick + SETTLE_TICKS, Math::max);
+                if (diagnostics != null) diagnostics.lateUpdate(seen);
+            });
+        }
     }
 
     private void answer(Attempt attempt, BlockState state) {
         long receivedAt = System.nanoTime();
-        boolean placed = attempt.target.state().equals(state);
+        boolean placed = answered(attempt.target, state);
+        // An old copy of the block before the click, sent before the server saw it: wait for the real answer.
+        // For a click into air the old state is air, which is also how the server refuses: that stays a refusal.
+        if (!placed && !attempt.before.isAir() && state.equals(attempt.before)) return;
         if (!placed) attempt.otherReply = state;
         mc.execute(() -> {
             if (!pending.remove(attempt)) return;
@@ -643,6 +892,9 @@ public class SchematicPrinter extends Module {
             if (placed) {
                 consecutiveTimeouts = 0;
                 confirmed++;
+                BlockPos spot = attempt.target.pos();
+                settling.put(spot, new Settling(attempt.target, tick + SETTLE_TICKS));
+                retryAt.merge(spot, tick + SETTLE_TICKS, Math::max);
                 return;
             }
             // The server answered with another state: it refused the placement (anti-cheat, protection or a
@@ -689,7 +941,8 @@ public class SchematicPrinter extends Module {
         final Timings response = new Timings();
         int ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks;
         int noSchematic, emptySearches, emptyHotbar, missingMaterial, candidates, raycasts, geometryRejected;
-        int inventoryFetches, noFreeHotbar;
+        int inventoryFetches, fetchWaits, noFreeHotbar, toggles, lateUpdates;
+        String lastLate = "-";
         int sent, airSent, slotSwaps, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout, rejected;
         String lastReject = "-";
         String lastTimeout = "-";
@@ -706,6 +959,11 @@ public class SchematicPrinter extends Module {
             lastTimeout = "wanted=" + attempt.target.state() + " received=" + (reply == null ? "no block update" : reply);
         }
 
+        void lateUpdate(String seen) {
+            lateUpdates++;
+            lastLate = seen;
+        }
+
         void reject(Attempt attempt, BlockState reply) {
             rejected++;
             lastReject = "wanted=" + attempt.target.state() + " received=" + reply;
@@ -716,13 +974,13 @@ public class SchematicPrinter extends Module {
             return String.format(Locale.ROOT,
                 "%s %.1fs | %s | ticks=%d paused=%d waitingForServer=%d waitingForRotation=%d placeDelayTicks=%d | "
                     + "searches=%d empty=%d noSchematic=%d emptyHotbar=%d missingMaterial=%d candidates=%d raycasts=%d stateOrContextRejected=%d searchAvgMaxMs=%s | "
-                    + "sent=%d airSent=%d slotSwaps=%d inventoryFetches=%d noFreeHotbar=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
-                    + "timeouts=%d timeoutsWithDifferentState=%d rejected=%d rotationAvgMaxMs=%s responseAvgMaxMs=%s lastTimeout=[%s] lastReject=[%s]",
+                    + "sent=%d airSent=%d slotSwaps=%d inventoryFetches=%d fetchWaits=%d noFreeHotbar=%d toggles=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
+                    + "timeouts=%d timeoutsWithDifferentState=%d rejected=%d rotationAvgMaxMs=%s responseAvgMaxMs=%s lastTimeout=[%s] lastReject=[%s] lateUpdates=%d lastLate=[%s]",
                 reason, seconds, tuning, ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks,
                 search.count, emptySearches, noSchematic, emptyHotbar, missingMaterial, candidates, raycasts,
-                geometryRejected, search.averageAndMax(), sent, airSent, slotSwaps, inventoryFetches, noFreeHotbar, response.count, response.count / Math.max(0.001, seconds),
+                geometryRejected, search.averageAndMax(), sent, airSent, slotSwaps, inventoryFetches, fetchWaits, noFreeHotbar, toggles, response.count, response.count / Math.max(0.001, seconds),
                 confirmedTotal, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout,
-                rejected, rotation.averageAndMax(), response.averageAndMax(), lastTimeout, lastReject);
+                rejected, rotation.averageAndMax(), response.averageAndMax(), lastTimeout, lastReject, lateUpdates, lastLate);
         }
     }
 

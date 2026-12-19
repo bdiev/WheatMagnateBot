@@ -27,7 +27,19 @@ public final class CursorGuard {
     private static final int KEPT_CLICKS = 6;
     private static final ModuleLog LOG = new ModuleLog("cursor-guard", "CursorGuard");
 
+    /** The player's age (one per client tick) when code last clicked in the closed inventory, or -1. */
+    private static volatile int lastClickAge = -1;
+
     private final MinecraftClient mc = MinecraftClient.getInstance();
+
+    /**
+     * Whether some code already clicked in the closed inventory this tick. A second module clicking in the same
+     * tick works from the same guess of the slots and can leave a stack on the cursor: it should wait a tick.
+     */
+    public static boolean clickedThisTick() {
+        ClientPlayerEntity player = MinecraftClient.getInstance().player;
+        return player != null && lastClickAge == player.age;
+    }
     private final ArrayDeque<String> clicks = new ArrayDeque<>();
     private int heldTicks;
     private boolean own;
@@ -37,6 +49,7 @@ public final class CursorGuard {
     private void onSend(PacketEvent.Send event) {
         if (own || !(event.packet instanceof ClickSlotC2SPacket click) || click.getSyncId() != 0) return;
         if (mc.currentScreen instanceof HandledScreen) return; // the player's own clicks
+        if (mc.player != null) lastClickAge = mc.player.age;
         if (clicks.size() >= KEPT_CLICKS) clicks.removeFirst();
         clicks.addLast("%s slot %d button %d by %s".formatted(click.getActionType(), click.getSlot(), click.getButton(), caller()));
     }
