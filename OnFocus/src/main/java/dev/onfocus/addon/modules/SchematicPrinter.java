@@ -98,18 +98,23 @@ public class SchematicPrinter extends Module {
     private final Setting<Boolean> autoSwitch = general.add(new BoolSetting.Builder()
         .name("auto-switch").description("Selects building blocks from the hotbar and keeps the selected slot.")
         .defaultValue(true).build());
+    private final Setting<Boolean> airPlace = general.add(new BoolSetting.Builder()
+        .name("air-place").description("Places blocks that have no neighbour to click on by clicking the empty spot itself. "
+            + "Used only when no support is in reach; needs auto-aim. Strict anti-cheats may refuse it.")
+        .defaultValue(true).build());
     private final Setting<Boolean> diagnosticLogging = general.add(new BoolSetting.Builder()
         .name("diagnostic-logging").description("Logs search costs, rotation delays and server confirmations every 10 seconds.")
         .defaultValue(true).build());
 
     private record Target(BlockPos pos, BlockState state, int slot) {}
-    private record Placement(Target target, float yaw, float pitch) {}
+    /** airHit is the click on the empty target spot itself, or null for a click on a neighbouring support. */
+    private record Placement(Target target, float yaw, float pitch, BlockHitResult airHit) {}
     private record Schematic(BlockView blocks, Predicate<BlockPos> inLayer) {}
-    private record Tuning(double reach, double range, int delay, int timeout, int retry, int inFlight, boolean autoAim, boolean autoSwitch) {
+    private record Tuning(double reach, double range, int delay, int timeout, int retry, int inFlight, boolean autoAim, boolean autoSwitch, boolean airPlace) {
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "reach=%.2f/%.2f delay=%dt timeout=%dt retry=%dt inFlight=%d autoAim=%s autoSwitch=%s",
-                reach, range, delay, timeout, retry, inFlight, autoAim, autoSwitch);
+            return String.format(Locale.ROOT, "reach=%.2f/%.2f delay=%dt timeout=%dt retry=%dt inFlight=%d autoAim=%s autoSwitch=%s airPlace=%s",
+                reach, range, delay, timeout, retry, inFlight, autoAim, autoSwitch, airPlace);
         }
     }
 
@@ -245,7 +250,9 @@ public class SchematicPrinter extends Module {
         switchedTarget = null;
         Placement placement = null;
         if (autoAim.get() && preferred != null && isCurrentTarget(preferred, schematic)) {
-            placement = aimAtSupport(preferred, mc.player.getEyePos(), reach);
+            Vec3d eye = mc.player.getEyePos();
+            placement = aimAtSupport(preferred, eye, reach);
+            if (placement == null && airPlace.get()) placement = aimInAir(preferred, eye, reach);
         }
         if (placement == null) placement = findPlacement(schematic, reach);
         if (diagnostics != null) diagnostics.search.record(System.nanoTime() - searchStarted);
@@ -266,7 +273,7 @@ public class SchematicPrinter extends Module {
         }
 
         if (!autoAim.get()) {
-            tryPlace(target, schematic, reach);
+            tryPlace(target, schematic, reach, null);
             return;
         }
 
@@ -312,7 +319,7 @@ public class SchematicPrinter extends Module {
         try {
             player.setYaw(placement.yaw());
             player.setPitch(placement.pitch());
-            tryPlace(placement.target(), schematic, reach());
+            tryPlace(placement.target(), schematic, reach(), placement.airHit());
         } finally {
             player.setYaw(yaw);
             player.setPitch(pitch);
@@ -331,7 +338,7 @@ public class SchematicPrinter extends Module {
             if (hit.getType() != HitResult.Type.BLOCK) return null;
             Target target = targetAt(schematic, hit.getBlockPos().offset(hit.getSide()), slots);
             if (target == null) return null;
-            if (matches(target, hit, stack(target.slot()))) return new Placement(target, mc.player.getYaw(), mc.player.getPitch());
+            if (matches(target, hit, stack(target.slot()))) return new Placement(target, mc.player.getYaw(), mc.player.getPitch(), null);
             if (diagnostics != null) diagnostics.geometryRejected++;
             return null;
         }
@@ -349,6 +356,13 @@ public class SchematicPrinter extends Module {
         for (Target target : targets) {
             Placement placement = aimAtSupport(target, eye, reach);
             if (placement != null) return placement;
+        }
+        // Only when nothing in reach can be placed against a neighbour, so normal builds keep growing from supports.
+        if (airPlace.get()) {
+            for (Target target : targets) {
+                Placement placement = aimInAir(target, eye, reach);
+                if (placement != null) return placement;
+            }
         }
         return null;
     }
@@ -407,7 +421,42 @@ public class SchematicPrinter extends Module {
                         float yaw = (float) Rotations.getYaw(hit.getPos());
                         Vec3d offset = hit.getPos().subtract(eye);
                         float pitch = (float) -Math.toDegrees(Math.atan2(offset.y, offset.horizontalLength()));
-                        if (matchesAtAngle(target, hit, stack, yaw, pitch)) return new Placement(target, yaw, pitch);
+                        if (matchesAtAngle(target, hit, stack, yaw, pitch)) return new Placement(target, yaw, pitch, null);
+                        if (diagnostics != null) diagnostics.geometryRejected++;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Clicks the empty target spot itself: air is replaceable, so the server places the block right there.
+     * Faces turned to the player are tried first; the others only when the block's state needs that side.
+     */
+    private Placement aimInAir(Target target, Vec3d eye, double reach) {
+        ItemStack stack = stack(target.slot());
+        Box box = new Box(target.pos());
+        Vec3d center = Vec3d.ofCenter(target.pos());
+        for (int pass = 0; pass < 2; pass++) {
+            for (Direction side : Direction.values()) {
+                Vec3d normal = Vec3d.of(side.getVector());
+                boolean facing = eye.subtract(center.add(normal.multiply(0.5))).dotProduct(normal) > 0;
+                if (facing != (pass == 0)) continue;
+                for (double u : FACE_SAMPLES) {
+                    for (double v : FACE_SAMPLES) {
+                        Vec3d point = facePoint(box, side, u, v);
+                        if (eye.squaredDistanceTo(point) > reach * reach) continue;
+
+                        // Nothing may stand between the eye and the clicked point.
+                        if (diagnostics != null) diagnostics.raycasts++;
+                        if (traceFromEye(eye, point).getType() != HitResult.Type.MISS) continue;
+
+                        BlockHitResult hit = new BlockHitResult(point, side, target.pos(), false);
+                        float yaw = (float) Rotations.getYaw(point);
+                        Vec3d offset = point.subtract(eye);
+                        float pitch = (float) -Math.toDegrees(Math.atan2(offset.y, offset.horizontalLength()));
+                        if (matchesAtAngle(target, hit, stack, yaw, pitch)) return new Placement(target, yaw, pitch, hit);
                         if (diagnostics != null) diagnostics.geometryRejected++;
                     }
                 }
@@ -440,8 +489,9 @@ public class SchematicPrinter extends Module {
 
     private boolean matches(Target target, BlockHitResult hit, ItemStack stack) {
         if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)
-            || stack.getItem() != target.state().getBlock().asItem() || hit.isInsideBlock()
-            || !hit.getBlockPos().offset(hit.getSide()).equals(target.pos())) return false;
+            || stack.getItem() != target.state().getBlock().asItem() || hit.isInsideBlock()) return false;
+        boolean inAir = hit.getBlockPos().equals(target.pos());
+        if (inAir ? !world.getBlockState(target.pos()).isAir() : !hit.getBlockPos().offset(hit.getSide()).equals(target.pos())) return false;
         if (!canUseSupport(world.getBlockState(hit.getBlockPos()).getBlock())) return false;
 
         ItemPlacementContext context = new ItemPlacementContext(mc.player, Hand.MAIN_HAND, stack, hit);
@@ -469,19 +519,27 @@ public class SchematicPrinter extends Module {
             RaycastContext.FluidHandling.NONE, mc.player));
     }
 
-    private void tryPlace(Target target, Schematic schematic, double reach) {
+    private void tryPlace(Target target, Schematic schematic, double reach, BlockHitResult airHit) {
         if (!isCurrentTarget(target, schematic)) {
             if (diagnostics != null) diagnostics.staleTargets++;
             return;
         }
         Vec3d eye = mc.player.getEyePos();
-        BlockHitResult hit = autoAim.get()
-            ? traceFromEye(eye, eye.add(mc.player.getRotationVec(1).multiply(reach)))
-            : (BlockHitResult) mc.player.raycast(reach, 1, false);
-        if (hit.getType() != HitResult.Type.BLOCK || !matches(target, hit, mc.player.getMainHandStack())) {
+        BlockHitResult hit;
+        if (airHit != null) {
+            // A look ray finds nothing at an empty spot, so send the click that was planned, if it is still free and in reach.
+            hit = eye.squaredDistanceTo(airHit.getPos()) <= reach * reach
+                && traceFromEye(eye, airHit.getPos()).getType() == HitResult.Type.MISS ? airHit : null;
+        } else {
+            hit = autoAim.get()
+                ? traceFromEye(eye, eye.add(mc.player.getRotationVec(1).multiply(reach)))
+                : (BlockHitResult) mc.player.raycast(reach, 1, false);
+        }
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK || !matches(target, hit, mc.player.getMainHandStack())) {
             if (diagnostics != null) diagnostics.missedAim++;
             return;
         }
+        if (airHit != null && diagnostics != null) diagnostics.airSent++;
 
         pending.add(new Attempt(target, tick + confirmationTimeout.get()));
         nextPlace = tick + placeDelay.get();
@@ -543,7 +601,7 @@ public class SchematicPrinter extends Module {
         }
         long now = System.nanoTime();
         Tuning tuning = new Tuning(reach(), range.get(), placeDelay.get(), confirmationTimeout.get(), retryDelay.get(),
-            inFlight.get(), autoAim.get(), autoSwitch.get());
+            inFlight.get(), autoAim.get(), autoSwitch.get(), airPlace.get());
         if (diagnostics != null && mc.currentScreen == null && !diagnostics.tuning.equals(tuning)) {
             finishDiagnostics("settings changed", now);
         }
@@ -569,7 +627,7 @@ public class SchematicPrinter extends Module {
         final Timings response = new Timings();
         int ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks;
         int noSchematic, emptySearches, emptyHotbar, missingMaterial, candidates, raycasts, geometryRejected;
-        int sent, slotSwaps, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout, rejected;
+        int sent, airSent, slotSwaps, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout, rejected;
         String lastReject = "-";
         String lastTimeout = "-";
 
@@ -595,11 +653,11 @@ public class SchematicPrinter extends Module {
             return String.format(Locale.ROOT,
                 "%s %.1fs | %s | ticks=%d paused=%d waitingForServer=%d waitingForRotation=%d placeDelayTicks=%d | "
                     + "searches=%d empty=%d noSchematic=%d emptyHotbar=%d missingMaterial=%d candidates=%d raycasts=%d stateOrContextRejected=%d searchAvgMaxMs=%s | "
-                    + "sent=%d slotSwaps=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
+                    + "sent=%d airSent=%d slotSwaps=%d confirmed=%d rate=%.2f/s confirmedTotal=%d localDeclines=%d staleTargets=%d missedAim=%d "
                     + "timeouts=%d timeoutsWithDifferentState=%d rejected=%d rotationAvgMaxMs=%s responseAvgMaxMs=%s lastTimeout=[%s] lastReject=[%s]",
                 reason, seconds, tuning, ticks, pausedTicks, serverWaitTicks, rotationWaitTicks, placeDelayTicks,
                 search.count, emptySearches, noSchematic, emptyHotbar, missingMaterial, candidates, raycasts,
-                geometryRejected, search.averageAndMax(), sent, slotSwaps, response.count, response.count / Math.max(0.001, seconds),
+                geometryRejected, search.averageAndMax(), sent, airSent, slotSwaps, response.count, response.count / Math.max(0.001, seconds),
                 confirmedTotal, localDeclines, staleTargets, missedAim, timeouts, otherStateOnTimeout,
                 rejected, rotation.averageAndMax(), response.averageAndMax(), lastTimeout, lastReject);
         }
