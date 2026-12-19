@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
@@ -730,6 +731,7 @@ public class PearlLoad extends Module {
         PlayerInventory inventory = mc.player.getInventory();
         if (displacedTo != -1 && inventory.getStack(pearlSlot).isEmpty()
             && ItemStack.areItemsAndComponentsEqual(inventory.getStack(displacedTo), displaced)) {
+            if (!InventoryLock.claim(this, InventoryLock.WORK)) return; // next tick
             InvUtils.quickSwap().fromId(pearlSlot).to(displacedTo); // a swap: the cursor is never used
         }
         finishRestore();

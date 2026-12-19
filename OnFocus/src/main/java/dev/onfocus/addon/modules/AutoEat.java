@@ -1,5 +1,8 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
+import net.minecraft.client.gui.screen.ChatScreen;
+import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.entity.player.ItemUseCrosshairTargetEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
@@ -245,14 +248,16 @@ public class AutoEat extends Module {
 
         if (!shouldEat()) return;
 
-        // Don't start in a GUI, or over a bow / shield / manual bite, or while another module eats.
-        if (mc.currentScreen != null || mc.player.isUsingItem() || otherModuleEating()) return;
+        // Don't start in a container, or over a bow / shield / manual bite, or while another module eats.
+        // The player's own inventory and the chat are fine: a bite carries on with a screen open.
+        if (!screenAllowsEating() || mc.player.isUsingItem() || otherModuleEating()) return;
 
         // Nothing listed, or low health on a full hunger bar (only always-edible food fits then) -
         // wait quietly, natural regeneration heals a fed player anyway.
         int slot = findFood();
         if (slot == -1) return;
 
+        if (!InventoryLock.claim(this, InventoryLock.FOOD)) return; // a totem swap this tick: next tick
         prevSlot = mc.player.getInventory().selectedSlot;
         failedStarts = 0;
         eating = true;
@@ -371,8 +376,13 @@ public class AutoEat extends Module {
         swapSource = -1;
     }
 
+    /** Inventory clicks need the player's own screen handler, and nothing of the player's on the cursor in the open inventory. */
     private boolean canClickInventory() {
-        return mc.player.currentScreenHandler == mc.player.playerScreenHandler;
+        return mc.player.currentScreenHandler == mc.player.playerScreenHandler && mc.player.playerScreenHandler.getCursorStack().isEmpty();
+    }
+
+    private boolean screenAllowsEating() {
+        return mc.currentScreen == null || mc.currentScreen instanceof InventoryScreen || mc.currentScreen instanceof ChatScreen;
     }
 
     // Food selection
@@ -395,7 +405,7 @@ public class AutoEat extends Module {
             }
         }
 
-        if (!pullFromInventory.get() || (best != -1 && preferHotbar.get())) return best;
+        if (!pullFromInventory.get() || !canClickInventory() || (best != -1 && preferHotbar.get())) return best;
 
         for (int i = 9; i < 36; i++) {
             ItemStack stack = mc.player.getInventory().getStack(i);

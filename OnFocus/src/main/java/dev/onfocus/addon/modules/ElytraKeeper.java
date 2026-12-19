@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -270,6 +271,7 @@ public class ElytraKeeper extends Module {
         // Swaps through the hotbar, never through the cursor: a click going wrong with the inventory
         // closed would leave an elytra on an invisible cursor. The chest slot is never empty, so
         // gliding isn't interrupted.
+        if (!InventoryLock.claim(this, InventoryLock.ARMOR)) return; // another module is busy with the inventory: next tick
         int sync = mc.player.playerScreenHandler.syncId;
         if (best < 9) {
             mc.interactionManager.clickSlot(sync, CHEST_SLOT_ID, best, SlotActionType.SWAP, mc.player);

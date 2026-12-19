@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.world.PlaySoundEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -231,6 +232,7 @@ public class AutoMend extends Module {
         if (swapSource != -1) {
             // Mending only repairs what's actually held - if the player scrolled away, just wait.
             if (needsMending(mc.player.getInventory().getStack(swapHotbar))) return;
+            if (!InventoryLock.claim(this, InventoryLock.MEND)) return;
 
             undoSwap();
             cooldown = swapDelay.get();
@@ -256,6 +258,7 @@ public class AutoMend extends Module {
             return;
         }
 
+        if (!InventoryLock.claim(this, InventoryLock.MEND)) return;
         InvUtils.quickSwap().fromId(selected).to(next);
         swapHotbar = selected;
         swapSource = next;

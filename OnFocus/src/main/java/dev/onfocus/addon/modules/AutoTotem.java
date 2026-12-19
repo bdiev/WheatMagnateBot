@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -476,6 +477,7 @@ public class AutoTotem extends Module {
     }
 
     private void click(int slotId) {
+        InventoryLock.claim(this, InventoryLock.TOTEM); // the highest: always goes through, others wait out the tick
         ScreenHandler handler = mc.player.currentScreenHandler;
         mc.interactionManager.clickSlot(handler.syncId, slotId, 40, SlotActionType.SWAP, mc.player);
         cooldown = delay.get();
