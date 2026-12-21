@@ -17,6 +17,7 @@ import dev.onfocus.addon.modules.DeathMessageBlocker;
 import dev.onfocus.addon.modules.ElytraControl;
 import dev.onfocus.addon.modules.ElytraKeeper;
 import dev.onfocus.addon.modules.EzBundles;
+import dev.onfocus.addon.modules.FastBreak;
 import dev.onfocus.addon.modules.HudHider;
 import dev.onfocus.addon.modules.JoinLeaveMessages;
 import dev.onfocus.addon.modules.MapArtBulkCopier;
@@ -77,6 +78,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new SchematicPrinter());
         Modules.get().add(new SpongeDryer());
         Modules.get().add(new ConcreteMixer());
+        Modules.get().add(new FastBreak());
         Modules.get().add(new HudHider());
         Modules.get().add(new AutoTotem());
         // Always on: its toggle only turns it on, so a saved "off" can't turn it off either

@@ -12,6 +12,7 @@
     "GameRendererMixin",
     "HandledScreenMixin",
     "HeldItemRendererMixin",
+    "InteractionManagerInvoker",
     "LayeredDrawerMixin",
     "MeteorModulesMixin",
     "MinecraftClientMixin",
