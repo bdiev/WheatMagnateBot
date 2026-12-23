@@ -107,7 +107,7 @@ function testAdminPagingStopsWhenHidden() {
   const calls = [];
   const scroller = { clientHeight: 0, scrollHeight: 0, scrollTop: 0 };
   const context = vm.createContext({
-    state: { activeTab: 'admin', adminPlayersHasMore: true, adminPlayersNextOffset: 12 },
+    state: { activeTab: 'admin', adminPlayersHasMore: true },
     $: () => scroller, loadAdminPlayers: options => calls.push(options)
   });
   vm.runInContext(extract('function maybeLoadMoreAdminPlayers()', 'async function loadAdminPlayers('), context);

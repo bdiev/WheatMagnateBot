@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=369">
+  <link rel="stylesheet" href="/styles.css?v=370">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -2081,15 +2081,34 @@
               <span id="adminPlayerInfoCollection" class="pill info admin-player-info-progress" role="status" aria-live="polite">Checking information coverage&hellip;</span>
             </div>
             <div class="admin-player-tools">
-              <label class="admin-player-search" for="adminPlayersSearch"><span class="visually-hidden">Search players</span><input id="adminPlayersSearch" type="search" autocomplete="off" placeholder="Search players..."></label>
-              <label class="admin-player-sort" for="adminPlayersSort"><span class="visually-hidden">Sort Minecraft players by</span><select id="adminPlayersSort" aria-label="Sort Minecraft players by"><option value="playtime">Playtime</option><option value="nickname">Nickname</option><option value="uuid">UUID</option><option value="joindate">Join date</option><option value="seen">Seen</option><option value="messages">Messages</option></select></label>
+              <label class="admin-player-search" for="adminPlayersSearch"><span class="visually-hidden">Search players</span><input id="adminPlayersSearch" type="search" autocomplete="off" placeholder="Name, old name or UUID"></label>
+              <label class="admin-player-sort" for="adminPlayersSort"><span class="visually-hidden">Sort Minecraft players by</span><select id="adminPlayersSort" aria-label="Sort Minecraft players by"><option value="playtime">Playtime</option><option value="nickname">Nickname</option><option value="uuid">UUID</option><option value="joindate">First seen</option><option value="seen">Last seen</option><option value="messages">Messages</option></select></label>
               <label class="admin-player-sort" for="adminPlayersDirection"><span class="visually-hidden">Sort direction</span><select id="adminPlayersDirection" aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc" selected>Descending</option></select></label>
               <button id="adminPlayersRefresh" type="button">Refresh</button>
             </div>
           </div>
           <div id="adminPlayersNotice" class="admin-players-notice" role="status" aria-live="polite" hidden></div>
-          <div id="adminPlayersScroller" class="admin-players-scroller" tabindex="0" role="region" aria-label="Minecraft players">
-            <div id="adminPlayersList" class="admin-players-list" aria-live="polite"></div>
+          <div id="adminPlayersFilters" class="admin-players-filters" role="group" aria-label="Filter players"></div>
+          <form id="adminPlayersBulk" class="admin-players-bulk" hidden>
+            <strong id="adminPlayersBulkCount" role="status"></strong>
+            <input id="adminPlayersBulkTag" type="text" maxlength="32" autocomplete="off" list="adminPlayerTagOptions" placeholder="Tag" aria-label="Tag for the selected players">
+            <button type="submit" value="add">Add tag</button>
+            <button type="submit" value="remove">Remove tag</button>
+            <button id="adminPlayersBulkClear" type="button">Clear selection</button>
+          </form>
+          <datalist id="adminPlayerTagOptions"></datalist>
+          <div id="adminPlayersScroller" class="admin-players-scroller" tabindex="0" role="table" aria-label="Minecraft players">
+            <div id="adminPlayersHead" class="admin-players-head" role="row">
+              <label class="admin-player-check" role="columnheader"><input id="adminPlayersSelectAll" type="checkbox" aria-label="Select all listed players"></label>
+              <span role="columnheader" data-sort-column="nickname"><button type="button" data-admin-player-sort="nickname">Player</button></span>
+              <span role="columnheader">Tags</span>
+              <span role="columnheader" data-sort-column="playtime"><button type="button" data-admin-player-sort="playtime">Playtime</button></span>
+              <span role="columnheader" data-sort-column="messages"><button type="button" data-admin-player-sort="messages">Messages</button></span>
+              <span role="columnheader" data-sort-column="seen"><button type="button" data-admin-player-sort="seen">Last seen</button></span>
+              <span role="columnheader" data-sort-column="joindate"><button type="button" data-admin-player-sort="joindate">First seen</button></span>
+              <span role="columnheader"><span class="visually-hidden">Actions</span></span>
+            </div>
+            <div id="adminPlayersList" class="admin-players-list" role="rowgroup"></div>
             <div id="adminPlayersScrollStatus" class="admin-players-scroll-status" role="status" aria-live="polite" hidden></div>
           </div>
         </section>
@@ -2147,6 +2166,6 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=431" defer></script>
+    <script src="/app.js?v=432" defer></script>
   </body>
 </html>

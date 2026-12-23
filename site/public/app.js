@@ -127,13 +127,17 @@ const state = {
   adminPlayersRequestId: 0,
   adminPlayersSort: 'playtime',
   adminPlayersDirection: 'desc',
-  adminPlayersLimit: 12,
+  adminPlayersLimit: 50,
+  adminPlayersFilter: 'all',
+  adminPlayersTag: '',
+  adminPlayersCursor: null,
+  adminPlayersTotal: 0,
+  adminPlayersSummary: null,
+  adminPlayersSelected: new Set(),
   loadedPanels: new Set(),
   serverStatsRefreshedAt: 0,
   overviewProblems: [],
   playerComparisonRequestId: 0,
-  adminPlayersOffset: 0,
-  adminPlayersNextOffset: 0,
   adminPlayersHasMore: false,
   adminPlayerSearchTimer: null,
   adminPlayerInfoCollectionLoading: false,
@@ -13930,66 +13934,99 @@ function adminPlayerByIdentity(identityKey) {
   return state.adminPlayers.find(player => String(player.identityKey) === String(identityKey)) || null;
 }
 
+// What each listed row was drawn from: only a changed row is drawn again
+const adminPlayerSignatures = new Map();
+
 function adminPlayerCardSignature(player) {
   return JSON.stringify([
     player.identityKey,
     player.username,
     player.uuid,
     player.id,
-    Array.isArray(player.tags) ? player.tags : []
+    Array.isArray(player.tags) ? player.tags : [],
+    player.notes || '',
+    Boolean(player.isNew),
+    player.aliases || []
   ]);
 }
+
+function formatShortDay(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+  const cacheKey = `day:${state.accountTimezone}`;
+  if (!dateTimeFormatters.has(cacheKey)) dateTimeFormatters.set(cacheKey, new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: state.accountTimezone
+  }));
+  return dateTimeFormatters.get(cacheKey).format(date);
+}
+
+// Text and hover title of the changing cells
+function adminPlayerStats(player) {
+  const recent = player.lastSeen && Date.now() - new Date(player.lastSeen).getTime() < 30 * 86_400_000;
+  return {
+    playtime: [player.playtime || '0m', ''],
+    messages: [formatNumber(player.totalMessages), ''],
+    'last-seen': player.isOnline ? ['Online now', '']
+      : player.lastSeen ? [recent ? formatAgo(player.lastSeen) : formatShortDay(player.lastSeen), formatFullDateTime(player.lastSeen)]
+        : ['Never', ''],
+    'first-seen': player.firstSeen ? [formatShortDay(player.firstSeen), formatFullDateTime(player.firstSeen)] : ['Unknown', '']
+  };
+}
+
+const ADMIN_PLAYER_NOTE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v12l-6 6H5zM13 21v-6h6M8 8h8M8 12h5"/></svg>';
+const ADMIN_PLAYER_COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v11H9zM5 15H4V4h11v1"/></svg>';
 
 function adminPlayerCardMarkup(player) {
   const identityKey = escapeHtml(player.identityKey);
   const username = escapeHtml(player.username);
   const uuid = player.uuid ? escapeHtml(player.uuid) : '';
   const tags = Array.isArray(player.tags) ? player.tags : [];
+  const oldNames = (player.aliases || []).filter(name => name.toLowerCase() !== String(player.username).toLowerCase());
+  const query = String($('#adminPlayersSearch')?.value || '').trim().toLowerCase();
+  // Found by an old name: say by which one
+  const foundBy = query && !String(player.username).toLowerCase().includes(query)
+    ? oldNames.find(name => name.toLowerCase().includes(query)) : '';
+  const stats = adminPlayerStats(player);
+  const labels = { playtime: 'Playtime', messages: 'Messages', 'last-seen': 'Last seen', 'first-seen': 'First seen' };
+  adminPlayerSignatures.set(String(player.identityKey), adminPlayerCardSignature(player));
   return `
-      <article class="admin-player-card" data-admin-player-key="${identityKey}" data-admin-player-signature="${escapeHtml(adminPlayerCardSignature(player))}">
-        <button class="admin-player-avatar-button" type="button" data-admin-player-action="view" data-player-key="${identityKey}" aria-label="Open ${username} profile">
-          <img class="admin-player-avatar" src="${accountHeadUrl(player.username, player.uuid)}" alt="" loading="lazy" decoding="async">
-        </button>
-        <div class="admin-player-card-main">
-          <div class="admin-player-card-title"><button class="admin-player-name-button" type="button" data-admin-player-action="view" data-player-key="${identityKey}">${username}</button><span class="pill ${player.isOnline ? 'online' : ''}" data-admin-player-status>${player.isOnline ? 'online' : 'offline'}</span></div>
+      <div class="admin-player-card${player.isOnline ? ' is-online' : ''}" role="row" data-admin-player-key="${identityKey}">
+        <label class="admin-player-check" role="cell"><input type="checkbox" data-admin-player-select aria-label="Select ${username}"${state.adminPlayersSelected.has(String(player.identityKey)) ? ' checked' : ''}></label>
+        <div class="admin-player-card-main" role="cell">
+          <button class="admin-player-avatar-button" type="button" data-admin-player-action="view" data-player-key="${identityKey}" aria-label="Open ${username} profile" tabindex="-1">
+            <img class="admin-player-avatar" src="${accountHeadUrl(player.username, player.uuid)}" alt="" loading="lazy" decoding="async">
+          </button>
+          <button class="admin-player-name-button" type="button" data-admin-player-action="view" data-player-key="${identityKey}"${oldNames.length ? ` title="Also known as ${escapeHtml(oldNames.slice(0, 5).join(', '))}"` : ''}>${username}</button>
+          ${foundBy ? `<span class="admin-player-old-name">was ${escapeHtml(foundBy)}</span>` : ''}
+          ${player.isNew ? '<span class="admin-player-tag is-new-player">New</span>' : ''}
+          ${player.notes ? `<button class="admin-player-icon-button has-note" type="button" data-admin-player-action="edit" data-player-key="${identityKey}" title="${escapeHtml(player.notes.length > 300 ? `${player.notes.slice(0, 300)}…` : player.notes)}" aria-label="Open the note about ${username}">${ADMIN_PLAYER_NOTE_ICON}</button>` : ''}
           ${uuid
-            ? `<code class="uuid-copy" role="button" tabindex="0" data-copy-uuid="${uuid}" title="Copy UUID" aria-label="Copy UUID ${uuid}">${uuid}</code>`
-            : `<code title="Legacy profile ID ${escapeHtml(player.id)}">Legacy ID ${escapeHtml(player.id)}</code>`}
-          <div class="admin-player-card-tags">${tags.length ? tags.map(tag => `<span class="admin-player-tag">${escapeHtml(tag)}</span>`).join('') : '<span class="muted">No tags</span>'}</div>
+            ? `<span class="admin-player-icon-button uuid-copy" role="button" tabindex="0" data-copy-uuid="${uuid}" title="Copy UUID ${uuid}" aria-label="Copy UUID of ${username}">${ADMIN_PLAYER_COPY_ICON}</span>`
+            : `<span class="admin-player-no-uuid" title="Legacy profile ID ${escapeHtml(player.id)}">No UUID</span>`}
         </div>
-        <dl class="admin-player-card-stats">
-          <div><dt>First seen</dt><dd data-admin-player-stat="first-seen">${player.firstSeen ? formatDate(player.firstSeen) : 'Unknown'}</dd></div>
-          <div><dt>Last seen</dt><dd data-admin-player-stat="last-seen">${player.lastSeen ? formatRecentDate(player.lastSeen) : 'Never'}</dd></div>
-          <div><dt>Playtime</dt><dd data-admin-player-stat="playtime">${escapeHtml(player.playtime || '0m')}</dd></div>
-          <div><dt>Messages</dt><dd data-admin-player-stat="messages">${formatNumber(player.totalMessages)}</dd></div>
-        </dl>
-        <details class="admin-player-card-menu">
-          <summary aria-label="Actions for ${username}">&hellip;</summary>
-          <div>
-            <button type="button" data-admin-player-action="view" data-player-key="${identityKey}">View details</button>
-            <button type="button" data-admin-player-action="edit" data-player-key="${identityKey}">Edit</button>
-            <hr>
-            <button class="danger-text" type="button" data-admin-player-action="delete" data-player-key="${identityKey}">Delete player</button>
-          </div>
-        </details>
-      </article>`;
+        <div class="admin-player-card-tags" role="cell">${tags.map(tag => `<button class="admin-player-tag" type="button" data-admin-player-action="filter-tag" data-player-key="${identityKey}" data-tag="${escapeHtml(tag)}" title="Show players with this tag">${escapeHtml(tag)}</button>`).join('')}<button class="admin-player-tag-add" type="button" data-admin-player-action="tag" data-player-key="${identityKey}" title="Add a tag" aria-label="Add a tag to ${username}">+</button></div>
+        ${Object.entries(stats).map(([name, [text, title]]) => `<div class="admin-player-stat is-${name}" role="cell"><small>${labels[name]}</small><span data-admin-player-stat="${name}" title="${escapeHtml(title)}">${escapeHtml(text)}</span></div>`).join('')}
+        <div class="admin-player-card-actions" role="cell">
+          <details class="admin-player-card-menu">
+            <summary aria-label="Actions for ${username}">&hellip;</summary>
+            <div>
+              <button type="button" data-admin-player-action="view" data-player-key="${identityKey}">View details</button>
+              <button type="button" data-admin-player-action="edit" data-player-key="${identityKey}">Edit</button>
+              <hr>
+              <button class="danger-text" type="button" data-admin-player-action="delete" data-player-key="${identityKey}">Delete player</button>
+            </div>
+          </details>
+        </div>
+      </div>`;
 }
 
 function updateAdminPlayerCard(card, player) {
-  const status = card.querySelector('[data-admin-player-status]');
-  if (status) {
-    status.classList.toggle('online', Boolean(player.isOnline));
-    status.textContent = player.isOnline ? 'online' : 'offline';
-  }
-  const values = {
-    'first-seen': player.firstSeen ? formatDate(player.firstSeen) : 'Unknown',
-    'last-seen': player.lastSeen ? formatRecentDate(player.lastSeen) : 'Never',
-    playtime: player.playtime || '0m',
-    messages: formatNumber(player.totalMessages)
-  };
-  Object.entries(values).forEach(([name, value]) => {
+  card.classList.toggle('is-online', Boolean(player.isOnline));
+  Object.entries(adminPlayerStats(player)).forEach(([name, [value, title]]) => {
     const field = card.querySelector(`[data-admin-player-stat="${name}"]`);
-    if (field && field.textContent !== String(value)) field.textContent = value;
+    if (!field) return;
+    if (field.textContent !== String(value)) field.textContent = value;
+    if (field.title !== title) field.title = title;
   });
 }
 
@@ -13997,20 +14034,21 @@ function renderAdminPlayers(players = state.adminPlayers, { append = false, reco
   const list = $('#adminPlayersList');
   if (!list) return;
   if (!players.length) {
-    if (!append) list.innerHTML = '<div class="empty">No tracked Minecraft players found.</div>';
+    if (!append) {
+      const narrowed = state.adminPlayersFilter !== 'all' || state.adminPlayersTag || $('#adminPlayersSearch')?.value.trim();
+      list.innerHTML = `<div class="empty">${narrowed ? 'No players match this search and filter.' : 'No tracked Minecraft players found.'}</div>`;
+    }
     return;
   }
-  const markup = players.map(adminPlayerCardMarkup).join('');
-  if (append) list.insertAdjacentHTML('beforeend', markup);
+  if (append) list.insertAdjacentHTML('beforeend', players.map(adminPlayerCardMarkup).join(''));
   else if (reconcile) {
     const existingCards = new Map([...list.querySelectorAll(':scope > .admin-player-card')]
       .map(card => [card.dataset.adminPlayerKey, card]));
     const template = document.createElement('template');
     players.forEach((player, index) => {
       const key = String(player.identityKey);
-      const signature = adminPlayerCardSignature(player);
       let card = existingCards.get(key);
-      if (!card || card.dataset.adminPlayerSignature !== signature) {
+      if (!card || adminPlayerSignatures.get(key) !== adminPlayerCardSignature(player)) {
         template.innerHTML = adminPlayerCardMarkup(player).trim();
         const replacement = template.content.firstElementChild;
         if (card) card.replaceWith(replacement);
@@ -14027,37 +14065,207 @@ function renderAdminPlayers(players = state.adminPlayers, { append = false, reco
       if (!child.matches('.admin-player-card')) child.remove();
     });
   }
-  else list.innerHTML = markup;
+  else {
+    adminPlayerSignatures.clear();
+    list.innerHTML = players.map(adminPlayerCardMarkup).join('');
+  }
+}
 
-  list.querySelectorAll('.admin-player-card-menu:not([data-menu-bound])').forEach(menu => {
-    menu.dataset.menuBound = 'true';
-    menu.querySelector('summary').addEventListener('click', event => {
-      if (!matchMedia('(max-width: 700px)').matches) return;
-      event.preventDefault();
-      menu.removeAttribute('open');
-      openAdminPlayerActions(menu);
+// One listener for every row: the toggle event does not bubble, so it is captured
+function handleAdminPlayerMenuToggle(event) {
+  const menu = event.target;
+  if (!menu.matches?.('.admin-player-card-menu')) return;
+  if (menu.open) {
+    $$('#adminPlayersList .admin-player-card-menu[open]').forEach(otherMenu => {
+      if (otherMenu !== menu) otherMenu.removeAttribute('open');
     });
-    menu.addEventListener('toggle', () => {
-      if (menu.open) {
-        list.querySelectorAll('.admin-player-card-menu[open]').forEach(otherMenu => {
-          if (otherMenu !== menu) otherMenu.removeAttribute('open');
-        });
-      }
+  }
+  menu.closest('.admin-player-card')?.classList.toggle('menu-open', menu.open);
+  if (menu.open) requestAnimationFrame(() => menu.querySelector(':scope > div')?.scrollIntoView({ block: 'nearest' }));
+}
 
-      menu.closest('.admin-player-card')?.classList.toggle('menu-open', menu.open);
-      if (menu.open && !matchMedia('(max-width: 700px)').matches) {
-        requestAnimationFrame(() => menu.querySelector(':scope > div')?.scrollIntoView({ block: 'nearest' }));
-      }
-    });
-  });
+function adminPlayersSkeletonMarkup() {
+  return `<div class="visually-hidden" role="status">Loading Minecraft players</div>${
+    '<div class="admin-player-skeleton" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'.repeat(10)}`;
 }
 
 function updateAdminPlayersScrollStatus() {
   const status = $('#adminPlayersScrollStatus');
   if (!status) return;
   const loadingMore = state.adminPlayersLoading && state.adminPlayersAppending && state.adminPlayers.length > 0;
-  status.hidden = !loadingMore && !state.adminPlayersHasMore;
-  status.textContent = loadingMore ? 'Loading more players…' : 'Scroll to load more';
+  const shown = state.adminPlayers.length;
+  status.hidden = !shown || Boolean($('#adminPlayersList .admin-player-skeleton'));
+  status.textContent = loadingMore ? 'Loading more players…'
+    : state.adminPlayersHasMore ? `${formatNumber(shown)} of ${formatNumber(Math.max(shown, state.adminPlayersTotal))} players · scroll for more`
+      : `${formatNumber(shown)} ${shown === 1 ? 'player' : 'players'}`;
+}
+
+const ADMIN_PLAYER_FILTER_LABELS = Object.freeze({
+  all: 'All', online: 'Online', new: 'New', bots: 'Bots', notes: 'With notes', nouuid: 'No UUID'
+});
+const ADMIN_PLAYER_TAG_CHIPS = 12;
+
+function renderAdminPlayersFilters() {
+  const container = $('#adminPlayersFilters');
+  const summary = state.adminPlayersSummary;
+  if (!container || !summary) return;
+  const chip = (attribute, value, label, count, active) =>
+    `<button type="button" ${attribute}="${escapeHtml(value)}" aria-pressed="${active}">${escapeHtml(label)} <b>${formatNumber(count)}</b></button>`;
+  // Bots have a filter of their own
+  const tags = summary.tags.filter(item => item.tag.toLowerCase() !== 'bot');
+  const chips = tags.slice(0, ADMIN_PLAYER_TAG_CHIPS);
+  const chosen = state.adminPlayersTag;
+  if (chosen && !chips.some(item => item.tag.toLowerCase() === chosen.toLowerCase())) {
+    chips.push(tags.find(item => item.tag.toLowerCase() === chosen.toLowerCase()) || { tag: chosen, players: 0 });
+  }
+  const html = Object.entries(ADMIN_PLAYER_FILTER_LABELS)
+    .map(([name, label]) => chip('data-admin-player-filter', name, label, summary.counts[name] || 0,
+      name === state.adminPlayersFilter && !(name === 'all' && chosen))).join('')
+    + (chips.length ? '<span class="admin-players-filter-gap" aria-hidden="true"></span>' : '')
+    + chips.map(item => chip('data-admin-player-tag', item.tag, item.tag, item.players, item.tag.toLowerCase() === chosen.toLowerCase())).join('');
+  if (container.renderedHtml !== html) {
+    const focused = container.contains(document.activeElement) ? [...container.children].indexOf(document.activeElement) : -1;
+    container.renderedHtml = html;
+    container.innerHTML = html;
+    if (focused >= 0) container.children[focused]?.focus({ preventScroll: true });
+  }
+  const options = [...new Set(['bot', ...summary.tags.map(item => item.tag)])].map(tag => `<option value="${escapeHtml(tag)}"></option>`).join('');
+  const datalist = $('#adminPlayerTagOptions');
+  if (datalist && datalist.innerHTML !== options) datalist.innerHTML = options;
+}
+
+function renderAdminPlayersSort() {
+  $$('#adminPlayersHead [data-sort-column]').forEach(column => {
+    const active = column.dataset.sortColumn === state.adminPlayersSort;
+    if (active) column.setAttribute('aria-sort', state.adminPlayersDirection === 'asc' ? 'ascending' : 'descending');
+    else column.removeAttribute('aria-sort');
+  });
+  if ($('#adminPlayersSort')) $('#adminPlayersSort').value = state.adminPlayersSort;
+  if ($('#adminPlayersDirection')) $('#adminPlayersDirection').value = state.adminPlayersDirection;
+}
+
+function setAdminPlayersSort(sort, direction = null) {
+  const names = ['nickname', 'uuid'].includes(sort);
+  // Names read from A, everything else from the most
+  state.adminPlayersDirection = direction || (names ? 'asc' : 'desc');
+  state.adminPlayersSort = sort;
+  renderAdminPlayersSort();
+  loadAdminPlayers();
+}
+
+function setAdminPlayersFilter({ filter = 'all', tag = '' } = {}) {
+  state.adminPlayersFilter = filter;
+  state.adminPlayersTag = tag;
+  renderAdminPlayersFilters();
+  loadAdminPlayers();
+}
+
+// Only listed players can be selected, so nothing unseen gets a tag
+function renderAdminPlayersSelection() {
+  const listed = new Set(state.adminPlayers.map(player => String(player.identityKey)));
+  for (const key of state.adminPlayersSelected) if (!listed.has(key)) state.adminPlayersSelected.delete(key);
+  const count = state.adminPlayersSelected.size;
+  $('#adminPlayersBulk').hidden = !count;
+  $('#adminPlayersBulkCount').textContent = `${formatNumber(count)} selected`;
+  const all = $('#adminPlayersSelectAll');
+  all.checked = count > 0 && count === listed.size;
+  all.indeterminate = count > 0 && count < listed.size;
+}
+
+function selectAdminPlayers(keys, selected) {
+  keys.forEach(key => state.adminPlayersSelected[selected ? 'add' : 'delete'](key));
+  $$('#adminPlayersList .admin-player-card').forEach(card => {
+    card.querySelector('[data-admin-player-select]').checked = state.adminPlayersSelected.has(card.dataset.adminPlayerKey);
+  });
+  renderAdminPlayersSelection();
+}
+
+const ADMIN_BULK_TAG_PLAYER_LIMIT = 200;
+
+async function tagAdminPlayers(keys, { add = [], remove = [] }) {
+  let changed = 0;
+  // The server takes 200 players at a time
+  for (let start = 0; start < keys.length; start += ADMIN_BULK_TAG_PLAYER_LIMIT) {
+    const payload = await postJson('/api/admin/players/tags', { players: keys.slice(start, start + ADMIN_BULK_TAG_PLAYER_LIMIT), add, remove });
+    changed += payload.changed;
+    const tags = new Map(payload.players.map(player => [String(player.identityKey), player.tags]));
+    state.adminPlayers = state.adminPlayers.map(player =>
+      tags.has(String(player.identityKey)) ? { ...player, tags: tags.get(String(player.identityKey)) } : player);
+    renderAdminPlayers(state.adminPlayers, { reconcile: true });
+  }
+  loadAdminPlayers({ showLoading: false, preserveScroll: true });
+  loadAdminSystemLogs().catch(() => {});
+  return changed;
+}
+
+async function submitAdminPlayersBulk(event) {
+  event.preventDefault();
+  const input = $('#adminPlayersBulkTag');
+  const tag = input.value.trim();
+  const keys = [...state.adminPlayersSelected];
+  if (!keys.length) return;
+  if (!tag) { input.focus(); return; }
+  const remove = event.submitter?.value === 'remove';
+  const buttons = $$('#adminPlayersBulk button');
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    const changed = await tagAdminPlayers(keys, remove ? { remove: [tag] } : { add: [tag] });
+    input.value = '';
+    selectAdminPlayers(keys, false);
+    showCopyToast(`${remove ? 'Removed' : 'Added'} "${tag}" ${remove ? 'from' : 'to'} ${formatNumber(changed)} ${changed === 1 ? 'player' : 'players'}.`);
+  } catch (err) {
+    setAdminPlayersNotice(`Could not change tags: ${err.message}`, 'error');
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+// "+" turns into a small input in the row: Enter adds the tag, Escape closes it
+function openAdminPlayerTagInput(button, player) {
+  const form = document.createElement('form');
+  form.className = 'admin-player-tag-form';
+  form.innerHTML = `<input type="text" maxlength="32" autocomplete="off" list="adminPlayerTagOptions" placeholder="Tag, Enter" aria-label="New tag for ${escapeHtml(player.username)}">`;
+  const input = form.firstElementChild;
+  const close = () => { if (form.isConnected) form.replaceWith(button); };
+  input.addEventListener('blur', () => { if (!input.readOnly) close(); });
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.stopPropagation();
+    close();
+    button.focus({ preventScroll: true });
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const tag = input.value.trim();
+    if (!tag || input.readOnly) return;
+    input.readOnly = true;
+    try {
+      await tagAdminPlayers([String(player.identityKey)], { add: [tag] });
+      close();
+    } catch (err) {
+      setAdminPlayersNotice(`Could not add the tag: ${err.message}`, 'error');
+      input.readOnly = false;
+    }
+  });
+  button.replaceWith(form);
+  input.focus({ preventScroll: true });
+}
+
+// A join or a leave changes one row: the rest of the list stays as it is
+function applyAdminPlayerPresence(username, isOnline) {
+  const key = String(username || '').toLowerCase();
+  const player = state.adminPlayers.find(item => String(item.username).toLowerCase() === key);
+  if (!player) return;
+  player.isOnline = isOnline;
+  player.lastSeen = new Date().toISOString();
+  const card = [...$$('#adminPlayersList .admin-player-card')].find(item => item.dataset.adminPlayerKey === String(player.identityKey));
+  if (card) updateAdminPlayerCard(card, player);
+}
+
+async function loadAdminPlayersSummary() {
+  if (state.currentUser?.role !== 'admin') return;
+  state.adminPlayersSummary = (await fetchJson('/api/admin/players?summary=only')).summary;
+  renderAdminPlayersFilters();
 }
 
 let adminPlayerActionsScrollPosition = null;
@@ -14106,25 +14314,28 @@ function maybeLoadMoreAdminPlayers() {
   if (state.adminPlayersLoading || !state.adminPlayersHasMore) return;
   const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
   if (distanceFromBottom <= 180) {
-    loadAdminPlayers({ showLoading: false, offset: state.adminPlayersNextOffset, append: true });
+    loadAdminPlayers({ showLoading: false, append: true });
   }
 }
 
-async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '', showLoading = true, offset = 0, append = false, preserveScroll = false } = {}) {
+async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '', showLoading = true, append = false, preserveScroll = false } = {}) {
   if (state.currentUser?.role !== 'admin') return;
-  const requestedLoad = { query, showLoading, offset, append, preserveScroll };
+  const requestedLoad = { query, showLoading, append, preserveScroll };
   if (state.adminPlayersLoading || state.adminPlayersRetryTimer) {
     // A burst of player_info_updated events used to create overlapping list
     // queries. Keep only the newest full refresh; appended pages can be loaded
     // normally after the active request finishes.
-    if (!append) state.adminPlayersPendingLoad = requestedLoad;
+    // A waiting new search, sort or filter must not turn into a plain refresh.
+    const pending = state.adminPlayersPendingLoad;
+    if (!append) state.adminPlayersPendingLoad = pending && !pending.preserveScroll
+      ? { ...requestedLoad, showLoading: true, preserveScroll: false } : requestedLoad;
     return;
   }
   const list = $('#adminPlayersList');
   const scroller = $('#adminPlayersScroller');
   const refresh = $('#adminPlayersRefresh');
   if (hasActiveTextSelectionWithin(list)) {
-    queueRealtimeRefresh('admin-player-selection', () => loadAdminPlayers({ query, showLoading, offset, append, preserveScroll }), 750);
+    queueRealtimeRefresh('admin-player-selection', () => loadAdminPlayers({ query, showLoading, append, preserveScroll }), 750);
     return;
   }
   const previousPlayers = preserveScroll && !append ? [...state.adminPlayers] : [];
@@ -14135,28 +14346,31 @@ async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '',
   if (refresh) refresh.disabled = true;
   updateAdminPlayersScrollStatus();
   try {
-    if (showLoading && !append && list) list.innerHTML = '<div class="empty">Loading Minecraft players...</div>';
+    if (showLoading && !append && list) list.innerHTML = adminPlayersSkeletonMarkup();
     const params = new URLSearchParams({
       query: query.trim(),
       sort: state.adminPlayersSort,
       direction: state.adminPlayersDirection,
       limit: String(state.adminPlayersLimit),
-      offset: String(Math.max(0, offset))
+      filter: state.adminPlayersFilter,
+      tag: state.adminPlayersTag
     });
+    if (append && state.adminPlayersCursor) params.set('cursor', state.adminPlayersCursor);
     if (preserveScroll && !append) {
-      params.set('limit', String(Math.min(24, Math.max(state.adminPlayersLimit, previousPlayers.length))));
+      params.set('limit', String(Math.min(200, Math.max(state.adminPlayersLimit, previousPlayers.length))));
     }
     const payload = await fetchJson(`/api/admin/players?${params}`);
     if (requestId !== state.adminPlayersRequestId) return;
     if (hasActiveTextSelectionWithin(list)) {
-      queueRealtimeRefresh('admin-player-selection', () => loadAdminPlayers({ query, showLoading, offset, append, preserveScroll }), 750);
+      queueRealtimeRefresh('admin-player-selection', () => loadAdminPlayers({ query, showLoading, append, preserveScroll }), 750);
       return;
     }
-    state.adminPlayersSort = payload.sort || state.adminPlayersSort;
-    state.adminPlayersDirection = payload.direction || state.adminPlayersDirection;
-    if (!preserveScroll) state.adminPlayersLimit = Number(payload.limit) || state.adminPlayersLimit;
-    state.adminPlayersOffset = Number(payload.offset) || 0;
-    state.adminPlayersHasMore = Boolean(payload.hasMore);
+    if (payload.summary) state.adminPlayersSummary = payload.summary;
+    // A refresh covers up to 200 players: further ones keep their own place in the list
+    if (!preserveScroll || append || (payload.players || []).length >= previousPlayers.length || !payload.hasMore) {
+      state.adminPlayersHasMore = Boolean(payload.hasMore);
+      state.adminPlayersCursor = payload.nextCursor || null;
+    }
     if (append) {
       const knownKeys = new Set(state.adminPlayers.map(player => String(player.identityKey)));
       const additions = (payload.players || []).filter(player => !knownKeys.has(String(player.identityKey)));
@@ -14166,9 +14380,10 @@ async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '',
       const refreshedPlayers = payload.players || [];
       const refreshedByKey = new Map(refreshedPlayers.map(player => [String(player.identityKey), player]));
       const previousKeys = new Set(previousPlayers.map(player => String(player.identityKey)));
-      state.adminPlayers = previousPlayers.map(player =>
-        refreshedByKey.get(String(player.identityKey)) || player
-      );
+      // The whole list came back: a player missing from it no longer belongs to it
+      state.adminPlayers = previousPlayers
+        .filter(player => payload.hasMore || refreshedByKey.has(String(player.identityKey)))
+        .map(player => refreshedByKey.get(String(player.identityKey)) || player);
       refreshedPlayers.forEach(player => {
         if (!previousKeys.has(String(player.identityKey))) state.adminPlayers.push(player);
       });
@@ -14180,9 +14395,10 @@ async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '',
       renderAdminPlayers();
       if (scroller) scroller.scrollTop = 0;
     }
-    state.adminPlayersNextOffset = preserveScroll && !append
-      ? state.adminPlayers.length
-      : state.adminPlayersOffset + (payload.players || []).length;
+    if ((payload.players || []).length) state.adminPlayersTotal = Number(payload.total) || 0;
+    else if (!append) state.adminPlayersTotal = 0;
+    renderAdminPlayersFilters();
+    renderAdminPlayersSelection();
     loaded = true;
     setAdminPlayersNotice('');
     updateAdminPlayersScrollStatus();
@@ -14192,10 +14408,9 @@ async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '',
       const retryAfterSeconds = Math.min(120, Math.max(1, Number(err.retryAfterSeconds) || 10));
       state.adminPlayersPendingLoad = {
         query,
-        showLoading: state.adminPlayers.length === 0,
-        offset: 0,
+        showLoading,
         append: false,
-        preserveScroll: state.adminPlayers.length > 0
+        preserveScroll: preserveScroll || append
       };
       state.adminPlayersRetryTimer = setTimeout(() => {
         state.adminPlayersRetryTimer = null;
@@ -14203,12 +14418,12 @@ async function loadAdminPlayers({ query = $('#adminPlayersSearch')?.value || '',
         state.adminPlayersPendingLoad = null;
         if (retryLoad) loadAdminPlayers(retryLoad);
       }, retryAfterSeconds * 1000);
-      if (!state.adminPlayers.length && list) {
+      if (showLoading && list) {
         list.innerHTML = '<div class="empty">Player list is temporarily busy. Retrying automatically...</div>';
       }
       setAdminPlayersNotice(`Player list is updating too quickly. Retrying in ${retryAfterSeconds} seconds.`, 'info');
     } else {
-      if (!append && !state.adminPlayers.length && list) list.innerHTML = `<div class="empty">Could not load players: ${escapeHtml(err.message)}</div>`;
+      if (!append && (showLoading || !state.adminPlayers.length) && list) list.innerHTML = `<div class="empty">Could not load players: ${escapeHtml(err.message)}</div>`;
       setAdminPlayersNotice(`Could not load players: ${err.message}`, 'error');
     }
   } finally {
@@ -14255,6 +14470,8 @@ async function openAdminPlayerEdit(identityKey) {
   renderAdminPlayerReadonly(listPlayer);
   $('#adminPlayerNotes').value = listPlayer.notes || '';
   $('#adminPlayerTags').value = (listPlayer.tags || []).join(', ');
+  // The list does not carry pearl chambers: they come with the profile below
+  state.adminPlayerEditTarget.pearlHatches = null;
   renderAdminPlayerPearlHatches({ fresh:true });
   error.hidden = true;
   modal.hidden = false;
@@ -14264,12 +14481,15 @@ async function openAdminPlayerEdit(identityKey) {
     if (String(state.adminPlayerEditTarget?.identityKey) !== String(identityKey)) return;
     state.adminPlayerEditTarget = {
       ...listPlayer, notes: profile.adminNotes || '', tags: profile.adminTags || [],
-      pearlHatches:Array.isArray(profile.pearlHatches) ? profile.pearlHatches : listPlayer.pearlHatches || []
+      pearlHatches:Array.isArray(profile.pearlHatches) ? profile.pearlHatches : []
     };
     $('#adminPlayerNotes').value = state.adminPlayerEditTarget.notes;
     $('#adminPlayerTags').value = state.adminPlayerEditTarget.tags.join(', ');
     renderAdminPlayerPearlHatches();
   } catch (err) {
+    if (String(state.adminPlayerEditTarget?.identityKey) !== String(identityKey)) return;
+    const waiting = $('#adminPlayerPearlHatches .pearl-hatch-empty');
+    if (waiting) waiting.textContent = 'Pearl chambers could not be loaded.';
     error.textContent = `Could not refresh player details: ${err.message}`;
     error.hidden = false;
   }
@@ -14337,7 +14557,7 @@ function renderAdminPlayerPearlHatches({ fresh = false } = {}) {
   if (!entries.length) {
     const empty = document.createElement('p');
     empty.className = 'pearl-hatch-empty';
-    empty.textContent = 'No bot has the Pearl Loader role. Give one bot per base that role in its account settings.';
+    empty.textContent = !state.adminPlayerEditTarget?.pearlHatches ? 'Loading pearl chambers…' : 'No bot has the Pearl Loader role. Give one bot per base that role in its account settings.';
     container.append(empty);
     return;
   }
@@ -14754,7 +14974,8 @@ async function saveAdminPlayer(event) {
   try {
     const payload = await patchJson(`/api/admin/players/${encodeURIComponent(player.identityKey)}`, patch);
     state.adminPlayers = state.adminPlayers.map(item => String(item.identityKey) === String(player.identityKey) ? { ...item, ...payload.player } : item);
-    renderAdminPlayers();
+    renderAdminPlayers(state.adminPlayers, { reconcile: true });
+    loadAdminPlayers({ showLoading: false, preserveScroll: true });
     closeAdminPlayerEdit();
     setAdminPlayersNotice('Player updated.');
     loadAdminSystemLogs().catch(() => {});
@@ -14778,13 +14999,13 @@ async function confirmAdminPlayerDelete() {
   try {
     await deleteJson(`/api/admin/players/${encodeURIComponent(player.identityKey)}`);
     state.adminPlayers = state.adminPlayers.filter(item => String(item.identityKey) !== String(player.identityKey));
-    renderAdminPlayers();
-    updateAdminPlayersScrollStatus();
+    renderAdminPlayers(state.adminPlayers, { reconcile: true });
+    renderAdminPlayersSelection();
     if (String(state.playerProfileLastPayload?.uuid || '').toLowerCase() === String(player.uuid || '').toLowerCase() ||
         String(state.playerProfileLastPayload?.username || '').toLowerCase() === String(player.username || '').toLowerCase()) closePlayerProfile();
     closeAdminPlayerDelete();
     setAdminPlayersNotice('Player deleted.');
-    loadAdminPlayers({ showLoading: false, offset: 0 }).catch(() => {});
+    loadAdminPlayers({ showLoading: false, preserveScroll: true }).catch(() => {});
     loadAdminSystemLogs().catch(() => {});
   } catch (err) {
     error.textContent = err.message;
@@ -14806,6 +15027,8 @@ async function handleAdminPlayerAction(event) {
   if (button.dataset.adminPlayerAction === 'view') await openPlayerProfile(player.username);
   else if (button.dataset.adminPlayerAction === 'edit') await openAdminPlayerEdit(player.identityKey);
   else if (button.dataset.adminPlayerAction === 'delete') openAdminPlayerDelete(player.identityKey);
+  else if (button.dataset.adminPlayerAction === 'tag') openAdminPlayerTagInput(button, player);
+  else if (button.dataset.adminPlayerAction === 'filter-tag') setAdminPlayersFilter({ tag: button.dataset.tag });
 }
 
 function renderAdminUsers(users = []) {
@@ -17860,7 +18083,11 @@ function handleRealtimeEvent(event) {
       queueRealtimeRefresh('player-profile-activity', () => loadPlayerProfile(state.playerProfileUsername), 100);
     }
     if (state.currentUser?.role === 'admin' && state.activeTab === 'admin') {
-      queueRealtimeRefresh('admin-players', () => loadAdminPlayers({ showLoading: false, preserveScroll: true }), 350);
+      applyAdminPlayerPresence(eventPayload.username, type === 'player_joined');
+      // Who belongs to the Online list changes; elsewhere only its counter does
+      if (state.adminPlayersFilter === 'online') {
+        queueRealtimeRefresh('admin-players', () => loadAdminPlayers({ showLoading: false, preserveScroll: true }), 350);
+      } else queueRealtimeRefresh('admin-players-summary', loadAdminPlayersSummary, 1_500);
     }
   }
   else if (type === 'player_info_updated') {
@@ -18210,23 +18437,48 @@ $('#adminPlayersRefresh')?.addEventListener('click', () => {
   loadAdminPlayers({ showLoading: false, preserveScroll: true });
   loadAdminPlayerInfoCollection({ force: true });
 });
-$('#adminPlayersSort')?.addEventListener('change', event => {
-  state.adminPlayersSort = event.target.value;
-  // Names read from A, everything else from the most
-  state.adminPlayersDirection = ['nickname', 'uuid'].includes(event.target.value) ? 'asc' : 'desc';
-  if ($('#adminPlayersDirection')) $('#adminPlayersDirection').value = state.adminPlayersDirection;
-  loadAdminPlayers({ offset: 0 });
+$('#adminPlayersSort')?.addEventListener('change', event => setAdminPlayersSort(event.target.value));
+$('#adminPlayersDirection')?.addEventListener('change', event => setAdminPlayersSort(state.adminPlayersSort, event.target.value));
+$('#adminPlayersHead')?.addEventListener('click', event => {
+  const sort = event.target.closest('[data-admin-player-sort]')?.dataset.adminPlayerSort;
+  if (!sort) return;
+  // The same column again turns the order around
+  setAdminPlayersSort(sort, sort === state.adminPlayersSort ? (state.adminPlayersDirection === 'asc' ? 'desc' : 'asc') : null);
 });
-$('#adminPlayersDirection')?.addEventListener('change', event => {
-  state.adminPlayersDirection = event.target.value;
-  loadAdminPlayers({ offset: 0 });
+$('#adminPlayersFilters')?.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const { adminPlayerFilter: filter, adminPlayerTag: tag } = button.dataset;
+  // A second click on a chosen filter goes back to all players
+  if (button.getAttribute('aria-pressed') === 'true') { if (filter !== 'all') setAdminPlayersFilter(); }
+  else setAdminPlayersFilter(filter ? { filter } : { tag });
 });
+$('#adminPlayersSelectAll')?.addEventListener('change', event => {
+  selectAdminPlayers(state.adminPlayers.map(player => String(player.identityKey)), event.target.checked);
+});
+$('#adminPlayersBulk')?.addEventListener('submit', submitAdminPlayersBulk);
+$('#adminPlayersBulkClear')?.addEventListener('click', () => selectAdminPlayers([...state.adminPlayersSelected], false));
+renderAdminPlayersSort();
 $('#adminPlayersSearch')?.addEventListener('input', () => {
   clearTimeout(state.adminPlayerSearchTimer);
-  state.adminPlayerSearchTimer = setTimeout(() => loadAdminPlayers({ offset: 0 }), 250);
+  state.adminPlayerSearchTimer = setTimeout(() => loadAdminPlayers(), 250);
 });
 $('#adminPlayersScroller')?.addEventListener('scroll', maybeLoadMoreAdminPlayers, { passive: true });
 $('#adminPlayersList')?.addEventListener('click', event => handleAdminPlayerAction(event).catch(err => setAdminPlayersNotice(err.message, 'error')));
+$('#adminPlayersList')?.addEventListener('click', event => {
+  // Phones open the actions in a dialog instead of the drop-down
+  const summary = event.target.closest('.admin-player-card-menu > summary');
+  if (!summary || !matchMedia('(max-width: 700px)').matches) return;
+  event.preventDefault();
+  summary.parentElement.removeAttribute('open');
+  openAdminPlayerActions(summary.parentElement);
+});
+$('#adminPlayersList')?.addEventListener('toggle', handleAdminPlayerMenuToggle, true);
+$('#adminPlayersList')?.addEventListener('change', event => {
+  if (event.target.matches('[data-admin-player-select]')) {
+    selectAdminPlayers([event.target.closest('.admin-player-card').dataset.adminPlayerKey], event.target.checked);
+  }
+});
 document.addEventListener('pointerdown', closeAdminPlayerMenus, true);
 document.addEventListener('pointerdown', event => {
   for (const details of document.querySelectorAll('.player-ping-details[open]')) {

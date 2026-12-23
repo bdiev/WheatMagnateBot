@@ -5217,7 +5217,6 @@ async function getPearlLoaderState(currentUser, database = pool) {
   };
 }
 
-const ADMIN_PLAYER_SORT_FIELDS = new Set(['playtime', 'nickname', 'uuid', 'joindate', 'seen', 'messages']);
 const MINECRAFT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function publicAdminPlayer(row) {
@@ -5236,7 +5235,7 @@ function publicAdminPlayer(row) {
     totalSeconds: seconds,
     playtime: formatSeconds(seconds),
     totalMessages: toInt(row.total_messages),
-    lastMessageAt: row.last_message_at || null,
+    isNew: Boolean(row.is_new),
     notes: row.admin_notes || '',
     tags: Array.isArray(row.admin_tags) ? row.admin_tags : []
   };
@@ -5526,132 +5525,202 @@ function invalidatePlayerInfoCollectionCache() {
   if (pool) getCachedPlayerInfoCollectionProgress().catch(() => {});
 }
 
+// Sort values are never NULL, so the last listed row can always be continued from
+const ADMIN_PLAYER_SORTS = Object.freeze({
+  playtime: { value: 'total_seconds', type: 'bigint' },
+  messages: { value: 'total_messages', type: 'bigint' },
+  nickname: { value: 'name_key', type: 'text' },
+  uuid: { value: "COALESCE(player_uuid::text,'')", type: 'text' },
+  joindate: { value: "COALESCE(registration_at,'-infinity'::timestamptz)", type: 'timestamptz' },
+  seen: { value: "CASE WHEN is_online THEN 'infinity'::timestamptz ELSE COALESCE(last_seen,'-infinity'::timestamptz) END", type: 'timestamptz' }
+});
+const ADMIN_PLAYER_IS_NEW_SQL = `COALESCE(pa.registration_at > NOW() - INTERVAL '${NEW_PLAYER_WINDOW_DAYS} days' AND pa.registration_at <= NOW(),FALSE)`;
+const ADMIN_PLAYER_IS_BOT_SQL = "EXISTS (SELECT 1 FROM UNNEST(COALESCE(pa.admin_tags,'{}'::text[])) AS tag(value) WHERE LOWER(TRIM(tag.value))='bot')";
+const ADMIN_PLAYER_FILTERS = Object.freeze({
+  all: 'TRUE',
+  online: 'COALESCE(pa.is_online,FALSE)',
+  new: ADMIN_PLAYER_IS_NEW_SQL,
+  bots: ADMIN_PLAYER_IS_BOT_SQL,
+  notes: "COALESCE(pa.admin_notes,'')<>''",
+  nouuid: 'pa.player_uuid IS NULL'
+});
+const ADMIN_PLAYERS_PAGE_LIMIT = 50;
+const ADMIN_PLAYERS_MAX_LIMIT = 200;
+
+// The place after the last listed player: [sort value, name, id]
+function adminPlayersCursor(value, type) {
+  if (!value) return null;
+  let cursor = null;
+  try { cursor = JSON.parse(value); } catch { /* reported below */ }
+  const valid = Array.isArray(cursor) && cursor.length === 3 && cursor.every(part => typeof part === 'string' && part.length <= 255)
+    && /^\d{1,18}$/.test(cursor[2])
+    && (type !== 'bigint' || /^-?\d{1,18}$/.test(cursor[0]))
+    && (type !== 'timestamptz' || /^(-?infinity|\d{4,6}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{1,6})?[+-]\d\d(:\d\d){0,2})$/.test(cursor[0]));
+  if (!valid) {
+    const err = new Error('Invalid player list position.'); err.statusCode = 400; throw err;
+  }
+  return cursor;
+}
+
+async function getAdminPlayersSummary(database = pool) {
+  const [counts, tags] = await Promise.all([
+    database.query(`
+      SELECT ${Object.entries(ADMIN_PLAYER_FILTERS)
+        .map(([name, condition]) => `(COUNT(*) FILTER (WHERE ${condition}))::int AS "${name}"`).join(',')}
+      FROM player_activity pa
+    `),
+    database.query(`
+      SELECT MIN(TRIM(tag.value)) AS tag,COUNT(DISTINCT pa.id)::int AS players
+      FROM player_activity pa CROSS JOIN UNNEST(pa.admin_tags) AS tag(value)
+      GROUP BY LOWER(TRIM(tag.value))
+      ORDER BY players DESC,tag ASC
+      LIMIT 50
+    `)
+  ]);
+  const row = counts.rows[0] || {};
+  return {
+    counts: Object.fromEntries(Object.keys(ADMIN_PLAYER_FILTERS).map(name => [name, toInt(row[name])])),
+    tags: tags.rows.map(item => ({ tag: item.tag, players: toInt(item.players) }))
+  };
+}
+
 async function getAdminPlayers(currentUser, url, database = pool) {
   assertAdminUser(currentUser);
-  const search = String(url?.searchParams?.get('query') || '').trim().slice(0, 64);
-  const requestedSort = String(url?.searchParams?.get('sort') || '').toLowerCase();
-  const requestedDirection = String(url?.searchParams?.get('direction') || '').toLowerCase();
-  const sort = ADMIN_PLAYER_SORT_FIELDS.has(requestedSort) ? requestedSort : 'playtime';
-  const direction = requestedDirection === 'desc' ? 'desc' : 'asc';
-  const limit = Math.min(24, Math.max(4, Number.parseInt(url?.searchParams?.get('limit'), 10) || 8));
-  const offset = Math.min(100_000, Math.max(0, Number.parseInt(url?.searchParams?.get('offset'), 10) || 0));
-  const includeInfoCollection = url?.searchParams?.get('includeInfoCollection') === 'true';
-  const directionSql = direction.toUpperCase();
-  const sortingByMessages = sort === 'messages';
-  const messageCountCtes = sortingByMessages ? `
-    chat_counts_uuid AS MATERIALIZED (
-      SELECT player_uuid,SUM(message_count)::bigint AS total_messages,MAX(created_at) AS last_message_at
-      FROM game_chat_messages
-      WHERE player_uuid IS NOT NULL
-      GROUP BY player_uuid
-    ),
-    chat_counts_name AS MATERIALIZED (
-      SELECT LOWER(username) AS username_key,SUM(message_count)::bigint AS total_messages,MAX(created_at) AS last_message_at
-      FROM game_chat_messages
-      WHERE player_uuid IS NULL
-      GROUP BY LOWER(username)
-    ),` : '';
-  const candidateMessageColumns = sortingByMessages ? `,
-             COALESCE(chat_counts_uuid.total_messages,chat_counts_name.total_messages,0)::int AS total_messages,
-             COALESCE(chat_counts_uuid.last_message_at,chat_counts_name.last_message_at) AS last_message_at` : '';
-  const candidateMessageJoins = sortingByMessages ? `
-      LEFT JOIN chat_counts_uuid
-        ON pa.player_uuid IS NOT NULL AND chat_counts_uuid.player_uuid=pa.player_uuid
-      LEFT JOIN chat_counts_name
-        ON pa.player_uuid IS NULL AND chat_counts_name.username_key=LOWER(pa.username)` : '';
-  const resultMessageColumns = sortingByMessages
-    ? `candidate.total_messages,candidate.last_message_at`
-    : `COALESCE(chat_uuid.total_messages,chat_name.total_messages,0)::int AS total_messages,
-           COALESCE(chat_uuid.last_message_at,chat_name.last_message_at) AS last_message_at`;
-  const resultMessageJoins = sortingByMessages ? '' : `
-    LEFT JOIN LATERAL (
-      SELECT COALESCE(SUM(message.message_count),0)::bigint AS total_messages,MAX(message.created_at) AS last_message_at
-      FROM game_chat_messages message
-      WHERE message.player_uuid=candidate.player_uuid
-    ) chat_uuid ON candidate.player_uuid IS NOT NULL
-    LEFT JOIN LATERAL (
-      SELECT COALESCE(SUM(message.message_count),0)::bigint AS total_messages,MAX(message.created_at) AS last_message_at
-      FROM game_chat_messages message
-      WHERE message.player_uuid IS NULL AND LOWER(message.username)=LOWER(candidate.username)
-    ) chat_name ON candidate.player_uuid IS NULL`;
-  const candidateOrder = {
-    playtime: `total_seconds ${directionSql},LOWER(pa.username) ASC,pa.id ASC`,
-    nickname: `LOWER(pa.username) ${directionSql},pa.id ${directionSql}`,
-    uuid: `pa.player_uuid ${directionSql} NULLS ${direction === 'asc' ? 'FIRST' : 'LAST'},LOWER(pa.username) ASC,pa.id ASC`,
-    joindate: `pa.registration_at ${directionSql} NULLS ${direction === 'asc' ? 'FIRST' : 'LAST'},LOWER(pa.username) ASC,pa.id ASC`,
-    seen: `pa.last_seen ${direction === 'asc' ? 'DESC NULLS FIRST' : 'ASC NULLS LAST'},LOWER(pa.username) ASC,pa.id ASC`,
-    messages: `total_messages ${directionSql},LOWER(pa.username) ASC,pa.id ASC`
-  }[sort];
-  const resultOrder = {
-    playtime: `candidate.total_seconds ${directionSql},LOWER(candidate.username) ASC,candidate.id ASC`,
-    nickname: `LOWER(candidate.username) ${directionSql},candidate.id ${directionSql}`,
-    uuid: `candidate.player_uuid ${directionSql} NULLS ${direction === 'asc' ? 'FIRST' : 'LAST'},LOWER(candidate.username) ASC,candidate.id ASC`,
-    joindate: `candidate.registration_at ${directionSql} NULLS ${direction === 'asc' ? 'FIRST' : 'LAST'},LOWER(candidate.username) ASC,candidate.id ASC`,
-    seen: `candidate.last_seen ${direction === 'asc' ? 'DESC NULLS FIRST' : 'ASC NULLS LAST'},LOWER(candidate.username) ASC,candidate.id ASC`,
-    messages: `candidate.total_messages ${directionSql},LOWER(candidate.username) ASC,candidate.id ASC`
-  }[sort];
-  const result = await database.query(`
-    WITH ${messageCountCtes}
-    candidate_players AS MATERIALIZED (
-      SELECT pa.id,pa.username,pa.player_uuid,pa.last_seen,pa.last_online,pa.registration_at,pa.is_online,
-             pa.admin_notes,pa.admin_tags,pa.pearl_hatches,pa.pearl_hatch_x,pa.pearl_hatch_y,pa.pearl_hatch_z,
+  const params = url?.searchParams || new URLSearchParams();
+  // Online counters alone, after a join or a leave
+  if (params.get('summary') === 'only') return { summary: await getAdminPlayersSummary(database) };
+  const search = String(params.get('query') || '').trim().slice(0, 64);
+  const requestedSort = String(params.get('sort') || '').toLowerCase();
+  const requestedFilter = String(params.get('filter') || '').toLowerCase();
+  const sort = Object.hasOwn(ADMIN_PLAYER_SORTS, requestedSort) ? requestedSort : 'playtime';
+  const filter = Object.hasOwn(ADMIN_PLAYER_FILTERS, requestedFilter) ? requestedFilter : 'all';
+  const direction = String(params.get('direction') || '').toLowerCase() === 'asc' ? 'asc' : 'desc';
+  const tag = String(params.get('tag') || '').trim().toLowerCase().slice(0, 32);
+  const limit = Math.min(ADMIN_PLAYERS_MAX_LIMIT, Math.max(4, Number.parseInt(params.get('limit'), 10) || ADMIN_PLAYERS_PAGE_LIMIT));
+  const { value: sortValue, type: sortType } = ADMIN_PLAYER_SORTS[sort];
+  const cursor = adminPlayersCursor(params.get('cursor'), sortType);
+  const order = `sort_value ${direction.toUpperCase()},name_key ASC,id ASC`;
+  const list = database.query(`
+    WITH matching AS MATERIALIZED (
+      SELECT pa.id,pa.username,LOWER(pa.username) AS name_key,pa.player_uuid,pa.last_seen,pa.last_online,
+             pa.registration_at,pa.is_online,pa.admin_notes,pa.admin_tags,${ADMIN_PLAYER_IS_NEW_SQL} AS is_new,
              COALESCE(
                pt_uuid.total_seconds + CASE WHEN pt_uuid.tracking_since IS NULL THEN 0
                  ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-pt_uuid.tracking_since)))::bigint) END,
                pt_name.total_seconds + CASE WHEN pt_name.tracking_since IS NULL THEN 0
                  ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-pt_name.tracking_since)))::bigint) END,
                0
-             )::bigint AS total_seconds${candidateMessageColumns}
+             )::bigint AS total_seconds,
+             COALESCE(messages.total_messages,0)::bigint AS total_messages
       FROM player_activity pa
       LEFT JOIN player_playtime pt_uuid
         ON pa.player_uuid IS NOT NULL AND pt_uuid.player_uuid=pa.player_uuid
       LEFT JOIN player_playtime pt_name
         ON pa.player_uuid IS NULL AND pt_name.player_uuid IS NULL AND LOWER(pt_name.username)=LOWER(pa.username)
-      ${candidateMessageJoins}
-      WHERE $1::text=''
-         OR LOWER(pa.username) LIKE LOWER('%'||$1||'%')
-         OR COALESCE(pa.player_uuid::text,'') LIKE LOWER('%'||$1||'%')
-         OR EXISTS (SELECT 1 FROM player_name_history alias WHERE alias.player_uuid=pa.player_uuid AND LOWER(alias.username) LIKE LOWER('%'||$1||'%'))
-      ORDER BY ${candidateOrder}
-      LIMIT $2 OFFSET $3
+      LEFT JOIN player_message_totals messages
+        ON messages.identity_key=COALESCE(pa.player_uuid::text,'name:'||LOWER(pa.username))
+      WHERE ${ADMIN_PLAYER_FILTERS[filter]}
+        AND ($1::text='' OR EXISTS (
+          SELECT 1 FROM UNNEST(COALESCE(pa.admin_tags,'{}'::text[])) AS own_tag(value) WHERE LOWER(TRIM(own_tag.value))=$1::text
+        ))
+        AND ($2::text=''
+          OR STRPOS(LOWER(pa.username),LOWER($2::text))>0
+          OR STRPOS(COALESCE(pa.player_uuid::text,''),LOWER($2::text))>0
+          OR EXISTS (SELECT 1 FROM player_name_history alias WHERE alias.player_uuid=pa.player_uuid AND STRPOS(LOWER(alias.username),LOWER($2::text))>0))
+    ),
+    sorted AS (SELECT matching.*,${sortValue} AS sort_value FROM matching),
+    page AS MATERIALIZED (
+      SELECT * FROM sorted
+      ${cursor ? `WHERE sort_value ${direction === 'desc' ? '<' : '>'} $4::${sortType}
+        OR (sort_value=$4::${sortType} AND (name_key,id)>($5::text,$6::bigint))` : ''}
+      ORDER BY ${order}
+      LIMIT $3
     )
-    SELECT candidate.id,candidate.username,candidate.player_uuid,candidate.last_seen,candidate.last_online,
-           candidate.registration_at,candidate.is_online,candidate.admin_notes,candidate.admin_tags,
-           candidate.pearl_hatches,candidate.pearl_hatch_x,candidate.pearl_hatch_y,candidate.pearl_hatch_z,
-           candidate.total_seconds,
-           ${resultMessageColumns},
+    SELECT page.*,page.sort_value::text AS sort_cursor,(SELECT COUNT(*) FROM matching)::int AS matching_total,
            COALESCE(names.aliases,'{}'::text[]) AS aliases
-    FROM candidate_players candidate
-    ${resultMessageJoins}
+    FROM page
     LEFT JOIN LATERAL (
       SELECT ARRAY_AGG(history.username ORDER BY history.last_seen DESC) AS aliases
-      FROM player_name_history history WHERE history.player_uuid=candidate.player_uuid
-    ) names ON candidate.player_uuid IS NOT NULL
-    ORDER BY ${resultOrder}
-  `, [search, limit + 1, offset]);
-  const infoCollection = includeInfoCollection
-    ? await (database === pool ? getCachedPlayerInfoCollectionProgress() : getPlayerInfoCollectionProgress(database))
-    : null;
+      FROM player_name_history history WHERE history.player_uuid=page.player_uuid
+    ) names ON page.player_uuid IS NOT NULL
+    ORDER BY ${order}
+  `, [tag, search, limit + 1, ...(cursor || [])]);
+  // The counters are for the whole list: pages after the first do not need them
+  const [result, summary] = await Promise.all([list, cursor ? null : getAdminPlayersSummary(database)]);
   const hasMore = result.rows.length > limit;
   const rows = result.rows.slice(0, limit);
-  const bases = await loadPearlLoaderBases(database);
-  const entries = rows.map(row => pearlHatchEntries(row, bases));
-  const chambers = await loadPearlChamberScans(entries.flat().map(entry => entry.hatch), database);
-  let chamberIndex = 0;
-  const players = rows.map((row, index) => ({
-    ...publicAdminPlayer(row),
-    pearlHatches: entries[index].map(entry => ({ ...entry, chamber: chambers[chamberIndex++] }))
-  }));
+  const last = rows.at(-1);
   return {
-    players,
+    players: rows.map(publicAdminPlayer),
     query: search,
     sort,
     direction,
+    filter,
+    tag,
     limit,
-    offset,
+    total: rows.length ? toInt(rows[0].matching_total) : 0,
     hasMore,
-    ...(infoCollection ? { infoCollection } : {})
+    nextCursor: hasMore ? JSON.stringify([last.sort_cursor, last.name_key, String(last.id)]) : null,
+    ...(summary ? { summary } : {})
   };
+}
+
+const ADMIN_BULK_TAG_PLAYER_LIMIT = 200;
+
+// Adds or removes tags for one or many players; their other tags stay as they are
+async function tagAdminPlayers(currentUser, body, database = pool, audit = recordSystemLog) {
+  assertAdminUser(currentUser);
+  const reject = (message, statusCode = 400) => { const err = new Error(message); err.statusCode = statusCode; throw err; };
+  const add = normalizeAdminPlayerPatch({ tags: body?.add ?? [] }).tags;
+  const remove = normalizeAdminPlayerPatch({ tags: body?.remove ?? [] }).tags;
+  if (!add.length && !remove.length) reject('Enter a tag.');
+  if (!Array.isArray(body.players) || !body.players.length || body.players.length > ADMIN_BULK_TAG_PLAYER_LIMIT) {
+    reject(`Choose from 1 to ${ADMIN_BULK_TAG_PLAYER_LIMIT} players.`);
+  }
+  const identities = body.players.map(adminPlayerIdentity);
+  const uuids = identities.filter(item => item.type === 'uuid').map(item => item.value);
+  const ids = identities.filter(item => item.type === 'id').map(item => item.value);
+  const removed = new Set(remove.map(tag => tag.toLowerCase()));
+  const client = await database.connect();
+  const changed = [];
+  const players = [];
+  try {
+    await client.query('BEGIN');
+    const selected = await client.query(`
+      SELECT id,username,player_uuid,admin_tags FROM player_activity
+      WHERE player_uuid=ANY($1::uuid[]) OR id=ANY($2::bigint[])
+      ORDER BY id FOR UPDATE
+    `, [uuids, ids]);
+    if (!selected.rows.length) reject('Player not found.', 404);
+    for (const row of selected.rows) {
+      const current = Array.isArray(row.admin_tags) ? row.admin_tags : [];
+      const has = new Set(current.map(tag => tag.trim().toLowerCase()));
+      const tags = [
+        ...current.filter(tag => !removed.has(tag.trim().toLowerCase())),
+        ...add.filter(tag => !has.has(tag.toLowerCase()))
+      ];
+      if (tags.length > 20) reject(`${row.username} would have more than 20 tags.`, 409);
+      if (JSON.stringify(tags) !== JSON.stringify(current)) {
+        await client.query('UPDATE player_activity SET admin_tags=$1::text[] WHERE id=$2', [tags, row.id]);
+        changed.push(row.username);
+      }
+      players.push({ identityKey: row.player_uuid || String(row.id), tags });
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  if (changed.length) {
+    await audit({
+      level: 'audit', category: 'admin_players', actor: currentUser.username,
+      message: `Admin ${currentUser.username} changed tags of ${changed.length === 1 ? `player ${changed[0]}` : `${changed.length} players`}.`,
+      details: { added: add, removed: remove, players: changed }
+    });
+  }
+  return { players, changed: changed.length };
 }
 
 async function patchAdminPlayer(currentUser, identifier, body, database = pool, audit = recordSystemLog) {
@@ -7233,6 +7302,10 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, await getCachedPlayerInfoCollectionProgress());
       return;
     }
+    if (url.pathname === '/api/admin/players/tags' && req.method === 'POST') {
+      sendJson(res, 200, await tagAdminPlayers(currentUser, await readJsonBody(req)));
+      return;
+    }
     const adminPlayerRoute = url.pathname.match(/^\/api\/admin\/players\/([^/]+)$/);
     if (adminPlayerRoute && ['PATCH', 'DELETE'].includes(req.method)) {
       let identifier;
@@ -8016,4 +8089,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
+module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, tagAdminPlayers, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };

@@ -160,93 +160,28 @@ async function testDeleteGuardsAndMissingPlayer() {
   await assert.rejects(deleteAdminPlayer(admin, 'not-a-uuid', fakeDatabase(), () => {}), error => error.statusCode === 404);
 }
 
-async function testAdminPlayerSortingAndOptimizedQuery() {
+async function testAdminPlayerListRequest() {
+  // Order, paging and filters run against a real Postgres in tests/admin-player-list.test.js
   const calls = [];
   const database = {
     async query(sql, params) {
-      // The Pearl Loader list is not part of the player query being checked
-      if (/FROM bot_accounts/.test(sql)) return { rows: [] };
-      const callIndex = calls.length;
       calls.push({ sql: String(sql).replace(/\s+/g, ' ').trim(), params });
-      return {
-        rows: callIndex === 0
-          ? Array.from({ length: 7 }, (_, index) => ({ id: index + 1, username: `Player${index + 1}`, total_seconds: index }))
-          : []
-      };
+      return { rows: params ? Array.from({ length: 7 }, (_, index) => ({ id: index + 1, username: `Player${index + 1}`, total_seconds: index, matching_total: 40, sort_cursor: '5', name_key: `player${index + 1}` })) : [] };
     }
   };
-  const sorted = await getAdminPlayers(
-    admin,
-    new URL('https://example.test/api/admin/players?query=bad&sort=joindate&direction=desc&limit=6&offset=12'),
-    database
-  );
-  assert.equal(sorted.players.length, 6);
-  assert.equal(sorted.players[1].playtime, '1s', 'sub-minute playtime must remain visible in player cards');
-  assert.deepEqual(
-    { query: sorted.query, sort: sorted.sort, direction: sorted.direction, limit: sorted.limit, offset: sorted.offset, hasMore: sorted.hasMore },
-    { query: 'bad', sort: 'joindate', direction: 'desc', limit: 6, offset: 12, hasMore: true }
-  );
-  assert.deepEqual(calls[0].params, ['bad', 7, 12]);
-  assert.match(calls[0].sql, /WITH candidate_players AS MATERIALIZED/);
-  assert.match(calls[0].sql, /ORDER BY pa\.registration_at DESC NULLS LAST/);
-  assert.match(calls[0].sql, /LEFT JOIN player_playtime pt_uuid[\s\S]*LEFT JOIN player_playtime pt_name/);
-  assert.match(calls[0].sql, /chat_uuid ON candidate\.player_uuid IS NOT NULL[\s\S]*chat_name ON candidate\.player_uuid IS NULL/);
-  assert.doesNotMatch(calls[0].sql, /message\.player_uuid=candidate\.player_uuid\)\s+OR/);
-
-  const normalized = await getAdminPlayers(
-    admin,
-    new URL('https://example.test/api/admin/players?sort=DROP%20TABLE&direction=sideways'),
-    database
-  );
-  assert.equal(normalized.sort, 'playtime');
-  assert.equal(normalized.direction, 'asc');
-  assert.equal(normalized.limit, 8);
-  assert.equal(normalized.offset, 0);
-  assert.equal(normalized.hasMore, false);
-  assert.deepEqual(calls[1].params, ['', 9, 0]);
-  assert.match(calls[1].sql, /ORDER BY total_seconds ASC,LOWER\(pa\.username\) ASC/);
-
-  const seen = await getAdminPlayers(
-    admin,
-    new URL('https://example.test/api/admin/players?sort=seen&direction=asc'),
-    database
-  );
-  assert.equal(seen.sort, 'seen');
-  assert.match(calls[2].sql, /ORDER BY pa\.last_seen DESC NULLS FIRST,LOWER\(pa\.username\) ASC/);
-  assert.match(calls[2].sql, /ORDER BY candidate\.last_seen DESC NULLS FIRST,LOWER\(candidate\.username\) ASC/);
-
-  const uuid = await getAdminPlayers(
-    admin,
-    new URL('https://example.test/api/admin/players?sort=uuid&direction=desc'),
-    database
-  );
-  assert.equal(uuid.sort, 'uuid');
-  assert.equal(uuid.direction, 'desc');
-  assert.match(calls[3].sql, /ORDER BY pa\.player_uuid DESC NULLS LAST,LOWER\(pa\.username\) ASC/);
-  assert.match(calls[3].sql, /ORDER BY candidate\.player_uuid DESC NULLS LAST,LOWER\(candidate\.username\) ASC/);
-
-  const uuidMissingFirst = await getAdminPlayers(
-    admin,
-    new URL('https://example.test/api/admin/players?sort=uuid&direction=asc'),
-    database
-  );
-  assert.equal(uuidMissingFirst.sort, 'uuid');
-  assert.equal(uuidMissingFirst.direction, 'asc');
-  assert.match(calls[4].sql, /ORDER BY pa\.player_uuid ASC NULLS FIRST,LOWER\(pa\.username\) ASC/);
-  assert.match(calls[4].sql, /ORDER BY candidate\.player_uuid ASC NULLS FIRST,LOWER\(candidate\.username\) ASC/);
-
-  const messages = await getAdminPlayers(
-    admin,
-    new URL('https://example.test/api/admin/players?sort=messages&direction=desc'),
-    database
-  );
-  assert.equal(messages.sort, 'messages');
-  assert.equal(messages.direction, 'desc');
-  assert.match(calls[5].sql, /chat_counts_uuid AS MATERIALIZED/);
-  assert.match(calls[5].sql, /chat_counts_name AS MATERIALIZED/);
-  assert.match(calls[5].sql, /ORDER BY total_messages DESC,LOWER\(pa\.username\) ASC/);
-  assert.match(calls[5].sql, /ORDER BY candidate\.total_messages DESC,LOWER\(candidate\.username\) ASC/);
-  assert.doesNotMatch(calls[5].sql, /FROM game_chat_messages message/, 'message sorting must reuse the pre-pagination aggregates');
+  const get = query => getAdminPlayers(admin, new URL(`https://example.test/api/admin/players?${query}`), database);
+  const page = await get('query=bad&sort=messages&direction=desc&limit=6&filter=online&tag=Builder');
+  assert.equal(page.players.length, 6);
+  assert.equal(page.players[1].playtime, '1s', 'sub-minute playtime must remain visible in the list');
+  assert.deepEqual([page.total, page.hasMore, page.nextCursor], [40, true, '["5","player6","6"]']);
+  assert.deepEqual(calls[0].params, ['builder', 'bad', 7]);
+  assert.doesNotMatch(calls.map(call => call.sql).join(' '), /game_chat_messages/, 'the list must not add up the chat archive');
+  calls.length = 0;
+  const next = await get(`sort=messages&limit=6&cursor=${encodeURIComponent(page.nextCursor)}`);
+  assert.deepEqual(calls.map(call => call.params), [['', '', 7, '5', 'player6', '6']], 'later pages ask for no counters');
+  assert.equal('summary' in next, false);
+  const normalized = await get('sort=DROP%20TABLE&direction=sideways&filter=constructor');
+  assert.deepEqual([normalized.sort, normalized.direction, normalized.filter, normalized.limit], ['playtime', 'desc', 'all', 50]);
 }
 
 async function testPlayerInfoCollectionProgress() {
@@ -327,17 +262,17 @@ function testArchitectureAndUiContracts() {
   assert.match(htmlSource, /id="adminPlayersSearch"[\s\S]*id="adminPlayersSort"[\s\S]*id="adminPlayersDirection"[\s\S]*id="adminPlayersScroller"[\s\S]*id="adminPlayersList"[\s\S]*id="adminPlayersScrollStatus"/);
   assert.match(htmlSource, /id="adminPlayerInfoCollection"[^>]*role="status"/,
     'the Minecraft Players panel must expose information collection progress');
-  assert.match(htmlSource, /option value="playtime">Playtime<[\s\S]*option value="nickname">Nickname<[\s\S]*option value="uuid">UUID<[\s\S]*option value="joindate">Join date<[\s\S]*option value="seen">Seen<[\s\S]*option value="messages">Messages</, 'all requested player sort fields must be available');
+  assert.match(htmlSource, /option value="playtime">Playtime<[\s\S]*option value="nickname">Nickname<[\s\S]*option value="uuid">UUID<[\s\S]*option value="joindate">First seen<[\s\S]*option value="seen">Last seen<[\s\S]*option value="messages">Messages</, 'all requested player sort fields must be available');
   assert.match(htmlSource, /id="adminPlayerDeleteModal"[\s\S]*role="alertdialog"/);
   assert.match(appSource, /Object\.keys\(patch\)\.length/, 'the frontend must build a partial patch');
   assert.match(appSource, /state\.adminPlayers = state\.adminPlayers\.filter/, 'delete must remove the card without reloading the page');
   assert.match(appSource, /classList\.toggle\('menu-open', menu\.open\)/, 'an open actions menu must elevate its entire card');
   assert.match(appSource, /document\.addEventListener\('pointerdown', closeAdminPlayerMenus, true\)/, 'clicking or tapping outside a player menu must close it');
   assert.match(appSource, /menu\.contains\(event\.target\)[\s\S]*menu\.removeAttribute\('open'\)/, 'interactions inside the active player menu must not close it');
-  assert.match(appSource, /new URLSearchParams\(\{[\s\S]*sort: state\.adminPlayersSort,[\s\S]*direction: state\.adminPlayersDirection,[\s\S]*limit: String\(state\.adminPlayersLimit\),[\s\S]*offset:/, 'sorting and pagination must happen on the server');
-  assert.match(appSource, /adminPlayersLimit:\s*12/,
+  assert.match(appSource, /new URLSearchParams\(\{[\s\S]*sort: state\.adminPlayersSort,[\s\S]*direction: state\.adminPlayersDirection,[\s\S]*limit: String\(state\.adminPlayersLimit\),[\s\S]*params\.set\('cursor', state\.adminPlayersCursor\)/, 'sorting and pagination must happen on the server');
+  assert.match(appSource, /adminPlayersLimit:\s*50/,
     'the initial player page must fill the scroller without many small requests');
-  assert.match(appSource, /state\.adminPlayersLoading \|\| state\.adminPlayersRetryTimer[\s\S]*state\.adminPlayersPendingLoad = requestedLoad/,
+  assert.match(appSource, /state\.adminPlayersLoading \|\| state\.adminPlayersRetryTimer[\s\S]*state\.adminPlayersPendingLoad = pending && !pending\.preserveScroll[\s\S]{0,120}: requestedLoad/,
     'overlapping player refreshes must be collapsed into the newest pending request');
   assert.match(appSource, /adminPlayersRefresh'\)\?\.addEventListener\('click',[\s\S]*loadAdminPlayers\(\{ showLoading: false, preserveScroll: true \}\)/,
     'manual refresh must retain existing player cards and their scroll position while loading');
@@ -366,10 +301,10 @@ function testArchitectureAndUiContracts() {
   assert.match(appSource, /function renderAdminPlaytimeCommands[\s\S]*\^!\(\?:pt\|jd\|seen\|messages\)[\s\S]*data-copy-playtime-command/,
     'the Player Data card must render every supported lookup command');
   assert.match(appSource, /admin-player-avatar[^\n]*accountHeadUrl\(player\.username, player\.uuid\)[^\n]*loading="lazy" decoding="async"/, 'player cards must use the UUID-aware cached avatar proxy and asynchronous decoding');
-  assert.match(appSource, /admin-player-avatar-button[^>]*data-admin-player-action="view"[^>]*data-player-key/, 'clicking a player avatar must open the profile');
+  assert.match(appSource, /admin-player-avatar-button"[^\n]*data-admin-player-action="view" data-player-key/, 'clicking a player avatar must open the profile');
   assert.match(appSource, /admin-player-name-button[^>]*data-admin-player-action="view"[^>]*data-player-key/, 'clicking a player nickname must open the profile');
   assert.match(appSource, /adminPlayersScroller'[\s\S]*addEventListener\('scroll', maybeLoadMoreAdminPlayers/, 'scrolling must progressively load the next server page');
-  assert.match(appSource, /insertAdjacentHTML\('beforeend', markup\)/, 'new cards must append without rebuilding loaded cards');
+  assert.match(appSource, /insertAdjacentHTML\('beforeend', players\.map\(adminPlayerCardMarkup\)/, 'new cards must append without rebuilding loaded cards');
   assert.match(appSource, /player_joined[\s\S]*player_left[\s\S]*loadAdminPlayers\(\{ showLoading: false, preserveScroll: true \}\)/, 'join and leave refreshes must preserve the admin player scroll position');
   assert.match(appSource, /type === 'player_info_updated'[\s\S]*admin-player-info-collection'[\s\S]*loadAdminPlayerInfoCollection\(\{ force: true \}\)/,
     'imported player values must force completed lookup cards to disappear without a page reload');
@@ -380,17 +315,16 @@ function testArchitectureAndUiContracts() {
   assert.match(appSource, /adminPlayerInfoCollectionPending[\s\S]*refreshDelay = 750[\s\S]*adminPlayerInfoCollectionTimer/,
     'rapid player-information events must be coalesced without delaying lookup-card removal for a full polling interval');
   assert.match(appSource, /else if \(reconcile\)[\s\S]*existingCards[\s\S]*adminPlayerCardSignature[\s\S]*list\.insertBefore/, 'background refreshes must reconcile keyed cards instead of rebuilding the scrolling list');
-  assert.match(appSource, /function updateAdminPlayerCard[\s\S]*data-admin-player-status[\s\S]*data-admin-player-stat[\s\S]*field\.textContent !== String\(value\)/, 'live player values must update inside stable cards without reloading avatars or menus');
-  assert.match(appSource, /refreshedByKey[\s\S]*previousPlayers\.map[\s\S]*refreshedPlayers\.forEach/, 'background player refreshes must retain the visible card order');
+  assert.match(appSource, /function updateAdminPlayerCard[\s\S]*data-admin-player-stat[\s\S]*field\.textContent !== String\(value\)/, 'live player values must update inside stable rows without reloading avatars or menus');
+  assert.match(appSource, /applyAdminPlayerPresence\(eventPayload\.username, type === 'player_joined'\)/, 'a join or a leave must change its own row instead of reloading the list');
+  assert.match(appSource, /refreshedByKey[\s\S]*previousPlayers[\s\S]*refreshedPlayers\.forEach/, 'background player refreshes must retain the visible card order');
   assert.match(appSource, /liveScrollTop = scroller\?\.scrollTop[\s\S]*renderAdminPlayers\(state\.adminPlayers, \{ reconcile: true \}\)[\s\S]*scroller\.scrollTop !== liveScrollTop/, 'background player refreshes must preserve the live scroll position captured after the request');
   const adminPlayerLoaderSource = appSource.match(/async function loadAdminPlayers\([\s\S]*?\n}\n\nfunction adminPlayerIdentityMarkup/)?.[0] || '';
   assert.doesNotMatch(adminPlayerLoaderSource, /previousScrollTop/, 'a completed background request must not restore a stale scroll position captured before the request');
   assert.match(stylesSource, /\.admin-players-scroller\s*\{[^}]*max-height:[^;]+;[^}]*overflow-y:auto;/, 'the player card area must stay compact and scroll internally');
   assert.match(stylesSource, /\.admin-player-info-progress\s*\{[^}]*max-width:100%[^}]*white-space:normal;/,
     'the information progress indicator must wrap safely on narrow screens');
-  assert.match(stylesSource, /\.admin-player-card\.menu-open\s*\{[^}]*z-index:100/, 'the active player card must render above later cards');
-  assert.match(stylesSource, /\.admin-player-avatar-button\s*\{[^}]*grid-column:1;[^}]*min-width:52px!important;/, 'the clickable avatar must stay inside its grid column');
-  assert.match(stylesSource, /\.admin-player-card-main\s*\{[^}]*grid-column:2;[^}]*grid-row:1;/, 'the nickname must occupy a separate grid column from the avatar');
+  assert.match(stylesSource, /\.admin-player-card\.menu-open\s*\{[^}]*z-index:4/, 'the active player row must render above later rows');
   assert.match(stylesSource, /\.admin-player-name-button\s*\{[^}]*line-height:1\.35;/,
     'player nicknames must leave enough vertical space for underscores and glyph descenders');
   assert.match(stylesSource, /\.admin-player-name-button\s*\{[^}]*border-radius:0!important;/,
@@ -409,7 +343,7 @@ function testArchitectureAndUiContracts() {
   await testEditValidationAndAuthorization();
   await testDeleteAndRelations();
   await testDeleteGuardsAndMissingPlayer();
-  await testAdminPlayerSortingAndOptimizedQuery();
+  await testAdminPlayerListRequest();
   await testPlayerInfoCollectionProgress();
   testArchitectureAndUiContracts();
   console.log('Admin Minecraft player management tests passed.');
