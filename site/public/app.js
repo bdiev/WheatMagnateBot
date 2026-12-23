@@ -1195,7 +1195,8 @@ function renderStable(selector, html, signatureParts) {
   const scrollTop = target.scrollTop;
   const scrollLeft = target.scrollLeft;
   const distanceFromBottom = target.scrollHeight - target.clientHeight - target.scrollTop;
-  const keepBottom = distanceFromBottom >= 0 && distanceFromBottom < 12;
+  // A list that has not been scrolled stays at its top, even if all of it was in sight.
+  const keepBottom = scrollTop > 0 && distanceFromBottom >= 0 && distanceFromBottom < 12;
 
   target.innerHTML = html;
   state.renderSignatures[selector] = signature;
@@ -2965,10 +2966,10 @@ function chartAxisLabelFitsViewport(canvas, ctx, label, x) {
     && x + halfWidth <= visibleRight - edgeClearance;
 }
 
-function drawChartAxisLabels(canvas, ctx, chartData, xForIndex, labelForItem, y) {
+function drawChartAxisLabels(canvas, ctx, chartData, xForIndex, labelForItem, y, { shorten = true } = {}) {
   const minimumGap = 8;
   const candidates = chartData.map((item, index) => {
-    const label = shortChartLabel(labelForItem(item), index, chartData.length);
+    const label = shorten ? shortChartLabel(labelForItem(item), index, chartData.length) : labelForItem(item, index);
     if (!label) return null;
     const x = xForIndex(index);
     if (!chartAxisLabelFitsViewport(canvas, ctx, label, x)) return null;
@@ -3144,7 +3145,7 @@ function drawBarChart(canvas, data, options = {}) {
   const accent = getCssColor('--accent');
   const panelSoft = getCssColor('--panel-soft');
   const growth = Math.min(1, Math.max(0, options.progress ?? state.chartProgress[canvas.id] ?? 1));
-  const padding = { top: 24, right: 52, bottom: 44, left: 58 };
+  const padding = options.padding || { top: 24, right: 52, bottom: 44, left: 58 };
   const chartWidth = width - padding.left - padding.right;
   const chartHeight = height - padding.top - padding.bottom;
   const scaleData = Array.isArray(options.scaleData) ? options.scaleData : chartData;
@@ -3247,8 +3248,9 @@ function drawBarChart(canvas, data, options = {}) {
     ctx,
     chartData,
     index => padding.left + index * slotWidth + slotWidth / 2,
-    item => item.label,
-    height - 16
+    options.axisLabel || (item => item.label),
+    height - 16,
+    { shorten: !options.axisLabel }
   );
 }
 
@@ -3750,18 +3752,68 @@ function setChartLoading(chartId, loading) {
   else shell.removeAttribute('aria-busy');
 }
 
+const CHAT_CHART_PADDING = Object.freeze({ top: 16, right: 12, bottom: 34, left: 52 });
+
+/** A day fits on the screen in hours: that is what one looks at first; the rest of the week is to the left. */
+function drawChatActivityChart(range) {
+  const canvas = $('#chatHourlyChart');
+  const data = range === 'hours'
+    ? state.charts.chatHourly.map(localizedChartItem)
+    : aggregateSeries(range === 'months' ? state.charts.chatMonthly : state.charts.chatDaily, range);
+  const visibleWidth = (canvas.closest('.chart-scroll')?.clientWidth || 320) - CHAT_CHART_PADDING.left - CHAT_CHART_PADDING.right;
+  const pointWidth = range === 'hours' ? Math.max(9, visibleWidth / 24) : range === 'days' ? 22 : 44;
+  // Bars of another width: the old scroll position would show another time.
+  if (canvas.dataset.pointWidth !== String(pointWidth)) {
+    canvas.dataset.pointWidth = String(pointWidth);
+    delete state.chartScrollInitialized.chatHourlyChart;
+  }
+  const labelStep = range === 'days' ? 3 : 2;
+  drawBarChart(canvas, data, {
+    padding: CHAT_CHART_PADDING,
+    pointWidth,
+    axisLabel: range === 'hours'
+      ? chatHourAxisLabel
+      : (item, index) => ((data.length - 2 - index) % labelStep === 0 ? item.label : ''),
+    tooltip: item => `${item.label}: ${formatNumber(item.value)} messages`
+  });
+  renderChatActivityFacts(data, range);
+}
+
+/** Every sixth hour, with the date at midnight. The label is "12-24 18:00". */
+function chatHourAxisLabel(item) {
+  const [date, time] = String(item.label || '').split(' ');
+  if (!/^(00|06|12|18):/.test(time || '')) return '';
+  return time.startsWith('00') ? date : time;
+}
+
+/** The busiest period and the usual one. The period that still goes on is no part of the average. */
+function chatActivityFacts(data, range) {
+  const items = (range === 'hours' ? data.slice(-24) : data).filter(item => Number.isFinite(Number(item.value)));
+  if (!items.length) return null;
+  const peak = items.reduce((best, item) => (Number(item.value) > Number(best.value) ? item : best));
+  const finished = items.length > 1 ? items.slice(0, -1) : items;
+  return {
+    peak: Number(peak.value),
+    peakLabel: peak.label,
+    average: Math.round(finished.reduce((sum, item) => sum + Number(item.value), 0) / finished.length)
+  };
+}
+
+function renderChatActivityFacts(data, range) {
+  const facts = chatActivityFacts(data, range);
+  const unit = { hours: 'hour', days: 'day', months: 'month' }[range];
+  renderStable('#chatActivityFacts', facts
+    ? `<div><dt>Busiest ${unit}</dt><dd>${formatNumber(facts.peak)}</dd><small>${escapeHtml(facts.peakLabel)}</small></div>
+       <div><dt>Average</dt><dd>${formatNumber(facts.average)}</dd><small>per ${unit}${range === 'hours' ? ', last 24 h' : ''}</small></div>`
+    : '', [facts, range]);
+}
+
 function drawChartById(chartId) {
   if (!chartIsActive(chartId)) return;
   const range = getChartRange(chartId);
   switch (chartId) {
     case 'chatHourlyChart':
-      drawBarChart($('#chatHourlyChart'), range === 'hours'
-        ? state.charts.chatHourly.map(localizedChartItem)
-        : range === 'months'
-          ? aggregateSeries(state.charts.chatMonthly, 'months')
-          : aggregateSeries(state.charts.chatDaily, 'days'), {
-        tooltip: item => `${item.label}: ${formatNumber(item.value)} messages`
-      });
+      drawChatActivityChart(range);
       break;
     case 'obsidianDailyChart': {
       const obsidianData = range === 'hours'
@@ -6814,16 +6866,20 @@ function renderChatSummary(payload) {
 
   if (Array.isArray(payload.topChatters)) {
     const topChatters = payload.topChatters;
+    const leader = Math.max(1, ...topChatters.map(player => Number(player.count) || 0));
+    const total = Number(payload.totals?.last24h) || 0;
+    const share = count => (!total ? '' : count / total < 0.01 ? '<1%' : `${Math.round(count / total * 100)}%`);
     renderStable('#topChatters', topChatters.length
       ? topChatters.map((player, index) => `
-        <div class="rank-item top-chatter-item">
+        <div class="rank-item top-chatter-item" data-player="${escapeHtml(player.username)}">
           <span class="rank-index">${index + 1}</span>
           ${playerIdentity(player.username, 28)}
-          <strong>${formatNumber(player.count)}</strong>
+          <span class="top-chatter-count"><strong>${formatNumber(player.count)}</strong><small title="Share of all messages in 24 hours">${escapeHtml(share(player.count))}</small></span>
+          <span class="top-chatter-bar" aria-hidden="true"><i style="width:${(player.count / leader * 100).toFixed(1)}%"></i></span>
         </div>
       `).join('')
       : '<div class="empty">No chat activity in the last 24 hours.</div>',
-      topChatters.map(player => [player.username, player.count])
+      topChatters.map(player => [player.username, player.count, share(player.count)])
     );
   }
 
@@ -6834,6 +6890,7 @@ function renderChatSummary(payload) {
     setChartLoading('chatHourlyChart', false);
     redrawCharts();
   }
+  fitChatHeight();
 }
 
 function renderLiveChat(payload) {
@@ -7000,19 +7057,48 @@ async function resumeChatView() {
   });
 }
 
-/** On a wide screen the feed takes the height that is left, so the input is always in sight. */
+const CHAT_SIDE_MIN_ROWS = 3;
+
+/** How tall the column beside the chat may be: from three top chatters to all of them. */
+function chatSideHeights(side) {
+  const rows = $('#topChatters');
+  const last = rows?.lastElementChild;
+  if (!last || !rows.querySelector('.top-chatter-item')) return null;
+  const edge = Number.parseFloat(getComputedStyle(rows).paddingTop) || 0;
+  const heightOf = row => row.offsetTop + row.offsetHeight - rows.firstElementChild.offsetTop + edge * 2 + 2;
+  const chart = side.firstElementChild;
+  const top = rows.closest('.panel');
+  const fixed = top.offsetTop - chart.offsetTop + (top.offsetHeight - rows.offsetHeight);
+  return {
+    min: Math.ceil(fixed + heightOf(rows.children[Math.min(CHAT_SIDE_MIN_ROWS, rows.children.length) - 1])),
+    max: Math.ceil(fixed + heightOf(last))
+  };
+}
+
+/** On a wide screen the chat ends level with the column beside it, and both fit the window if they can. */
 function fitChatHeight() {
   const list = $('#chatList');
   const panel = list?.closest('.chat-panel');
   if (!panel || !list.clientHeight) return;
   if (!window.matchMedia('(min-width: 701px)').matches) {
     panel.style.removeProperty('--chat-list-height');
+    panel.parentElement.querySelector('.side-stack').style.removeProperty('height');
     return;
   }
   // Offsets, unlike rectangles, do not move while the tab slides in.
   let panelTop = 0;
   for (let element = panel; element; element = element.offsetParent) panelTop += element.offsetTop;
-  const height = window.innerHeight - panelTop - (panel.offsetHeight - list.offsetHeight) - 20;
+  const chrome = panel.offsetHeight - list.offsetHeight;
+  let panelHeight = window.innerHeight - panelTop - 20;
+  const side = panel.parentElement.querySelector('.side-stack');
+  const sideHeights = window.matchMedia('(min-width: 1181px)').matches ? chatSideHeights(side) : null;
+  if (sideHeights) {
+    panelHeight = Math.max(sideHeights.min, Math.min(sideHeights.max, panelHeight));
+    side.style.height = `${panelHeight}px`;
+  } else {
+    side.style.removeProperty('height');
+  }
+  const height = panelHeight - chrome;
   panel.style.setProperty('--chat-list-height', `${Math.max(300, Math.min(1_200, height))}px`);
 }
 

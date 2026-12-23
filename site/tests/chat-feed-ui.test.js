@@ -98,6 +98,19 @@ function testKeptHistory() {
   assert.equal(context.chatHistoryStart(messages), 1000);
 }
 
+function testActivity() {
+  const context = vm.createContext({});
+  vm.runInContext(extract('function chatHourAxisLabel(', 'function renderChatActivityFacts('), context);
+  assert.deepEqual(['12-24 00:00', '12-24 05:00', '12-24 18:00'].map(label => context.chatHourAxisLabel({ label })), ['12-24', '', '18:00']);
+  const hours = Array.from({ length: 48 }, (_, index) => ({ label: `h${index}`, value: index < 24 ? 900 : 10 }));
+  hours[30].value = 33;
+  hours[47].value = 0;
+  assert.deepEqual(plain(context.chatActivityFacts(hours, 'hours')), { peak: 33, peakLabel: 'h30', average: 11 },
+    'the last day only, and the hour that still goes on is not in the average');
+  assert.equal(context.chatActivityFacts([], 'days'), null);
+  assert.match(app, /side\.style\.height = `\$\{panelHeight\}px`/, 'the column beside the chat is as tall as the chat');
+}
+
 function testUnread() {
   const context = chatContext();
   const { state } = context;
@@ -232,6 +245,7 @@ function testWiring() {
   testRows();
   testKeptHistory();
   testUnread();
+  testActivity();
   await testSending();
   testInput();
   testPreferences();

@@ -1793,7 +1793,7 @@ function getChatAnalytics() {
         )
       GROUP BY messages.username
       ORDER BY count DESC, LOWER(username)
-      LIMIT 5
+      LIMIT 10
     `),
     pool.query(`
       SELECT
