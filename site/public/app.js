@@ -126,8 +126,12 @@ const state = {
   adminPlayersRetryTimer: null,
   adminPlayersRequestId: 0,
   adminPlayersSort: 'playtime',
-  adminPlayersDirection: 'asc',
+  adminPlayersDirection: 'desc',
   adminPlayersLimit: 12,
+  loadedPanels: new Set(),
+  serverStatsRefreshedAt: 0,
+  overviewProblems: [],
+  playerComparisonRequestId: 0,
   adminPlayersOffset: 0,
   adminPlayersNextOffset: 0,
   adminPlayersHasMore: false,
@@ -254,6 +258,7 @@ const ACCOUNT_COLOR_PALETTE = Object.freeze([
   '#8c78e8', '#7cc242', '#e56aa6', '#41b6d7', '#b78b59', '#8dbb61'
 ]);
 const NAV_SECTION_INFO = Object.freeze({
+  overview: ['Overview', 'Every bot at a glance: status, task and problems'],
   chat: ['Chat', 'Minecraft chat archive and messaging'],
   bot: ['Bot Stats', 'Connection, health, gear and inventory'],
   'kill-aura': ['Kill Aura', 'Mob targets and combat statistics'],
@@ -269,7 +274,27 @@ const NAV_SECTION_INFO = Object.freeze({
   'child-ai': ['Child AI', 'Learning and memory administration'],
   admin: ['Admin', 'Administrative controls']
 });
-const NAV_DEFAULT_ORDER = Object.freeze(['chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
+// Sections closed to members. Everything else is open to every approved account.
+const RESTRICTED_TAB_ROLES = Object.freeze({
+  admin: 'admin', notifications: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator'
+});
+
+// Operators run the bots day to day; people, player data and settings stay with administrators
+function canOperateBots() {
+  return ['admin', 'operator'].includes(state.currentUser?.role);
+}
+
+function tabAllowedForRole(tab) {
+  const required = RESTRICTED_TAB_ROLES[tab];
+  return !required || state.currentUser?.role === 'admin' || (required === 'operator' && canOperateBots());
+}
+
+function roleAllowsElement(element) {
+  if (!element.classList.contains('admin-only') || state.currentUser?.role === 'admin') return true;
+  return element.dataset.operatorOk != null && canOperateBots();
+}
+
+const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
 let dashboardBrandLastScrollY = Math.max(0, window.scrollY);
 let dashboardBrandScrollFrame = null;
 
@@ -1538,7 +1563,7 @@ function randomUniqueAccountColor() {
 
 function applyAccountTabScope(account) {
   const restricted = Boolean(account && !account.isDefault);
-  const allowed = new Set(['chat','bot','kill-aura','obsidian','stone-miner','trader','pearl-loader','area-explorer','admin']);
+  const allowed = new Set(['overview','chat','bot','kill-aura','obsidian','stone-miner','trader','pearl-loader','area-explorer','admin']);
   $$('.tab-button[data-tab]').forEach(button => button.classList.toggle('account-tab-restricted',restricted && !allowed.has(button.dataset.tab)));
   // Role and the user's Navigation choices decide which tabs are shown.
   applyNavigationVisibility();
@@ -1562,7 +1587,7 @@ function applyAccountTabScope(account) {
 function renderAccountSwitcher() {
   const list = $('#accountSwitcherList');
   if (!list) return;
-  const canSwitch = state.currentUser?.role === 'admin';
+  const canSwitch = canOperateBots();
   const switcher = $('#accountSwitcher');
   if (switcher) switcher.hidden = !canSwitch;
   document.body.classList.toggle('account-switching-disabled',!canSwitch);
@@ -1575,8 +1600,10 @@ function renderAccountSwitcher() {
     const tooltip = `${account.username} · ${roleLabel} · ${account.status} · ${account.host}:${account.port} · ${account.task || 'idle'} · ${uptime}`;
     const avatarUsername = account.statusPayload?.username || account.username;
     const pinned = Boolean(account.isDefault);
-    const orderHint = pinned ? 'Primary account is pinned first' : 'Drag to reorder; open menu for Move left/right';
-    return `<button class="account-avatar${active ? ' active' : ''}${pinned ? ' account-avatar-pinned' : ' account-avatar-reorderable'}" type="button" role="listitem" data-account-id="${escapeHtml(account.id)}" data-account-primary="${pinned}" draggable="${!pinned}" data-initial="${escapeHtml(String(account.displayName || avatarUsername || '?').charAt(0))}" style="--account-color:${escapeHtml(account.color || '#f1c232')};--i:${index}" aria-label="Switch to ${escapeHtml(account.displayName)}" aria-pressed="${active}" title="${escapeHtml(`${tooltip} · ${orderHint}`)}"><img src="${accountHeadUrl(avatarUsername)}" draggable="false" data-account-avatar-username="${escapeHtml(avatarUsername)}" alt=""><span class="account-status-dot ${accountStatusClass(account)}" aria-hidden="true"></span></button>`;
+    const reorderable = !pinned && state.currentUser?.role === 'admin';
+    const orderHint = pinned ? 'Primary account is pinned first'
+      : reorderable ? 'Drag to reorder; open menu for Move left/right' : 'Open menu for Start/Stop';
+    return `<button class="account-avatar${active ? ' active' : ''}${pinned ? ' account-avatar-pinned' : ' account-avatar-reorderable'}" type="button" role="listitem" data-account-id="${escapeHtml(account.id)}" data-account-primary="${pinned}" draggable="${reorderable}" data-initial="${escapeHtml(String(account.displayName || avatarUsername || '?').charAt(0))}" style="--account-color:${escapeHtml(account.color || '#f1c232')};--i:${index}" aria-label="Switch to ${escapeHtml(account.displayName)}" aria-pressed="${active}" title="${escapeHtml(`${tooltip} · ${orderHint}`)}"><img src="${accountHeadUrl(avatarUsername)}" draggable="false" data-account-avatar-username="${escapeHtml(avatarUsername)}" alt=""><span class="account-status-dot ${accountStatusClass(account)}" aria-hidden="true"></span></button>`;
   }).join('');
   const addButton = state.currentUser?.role === 'admin'
     ? '<button id="accountAddButton" class="account-avatar account-add admin-only" type="button" aria-label="Add Minecraft account">+</button>'
@@ -1613,13 +1640,14 @@ function renderCurrentAccountButton(account) {
 async function loadAccounts() {
   const payload = await fetchJson('/api/accounts', { signal: null });
   state.accounts = Array.isArray(payload.accounts) ? payload.accounts : [];
-  const canSwitch = state.currentUser?.role === 'admin';
+  const canSwitch = canOperateBots();
   const saved = canSwitch ? localStorage.getItem('wm-active-account') : null;
   const defaultAccount = state.accounts.find(account => account.isDefault) || state.accounts[0];
   state.activeAccountId = canSwitch && state.accounts.some(account => account.id === saved) ? saved : defaultAccount?.id || null;
   if (state.activeAccountId) localStorage.setItem('wm-active-account', state.activeAccountId);
   renderAccountSwitcher();
   state.accountsRefreshedAt = Date.now();
+  renderOverview();
   const active = state.accounts.find(account => account.id === state.activeAccountId);
   if (active?.statusPayload?.authState === 'waiting' && active.statusPayload.deviceCode) {
     setBanner(`Authorize ${active.displayName}: open ${active.statusPayload.verificationUri || 'https://microsoft.com/link'} and enter code ${active.statusPayload.deviceCode}.`);
@@ -1644,6 +1672,8 @@ async function selectAccount(accountId) {
   hideWhisperToast({ immediate: true });
   localStorage.setItem('wm-active-account', accountId);
   state.renderSignatures = {};
+  state.loadedPanels.clear();
+  state.serverStatsRefreshedAt = 0;
   state.adminControlState = null;
   state.adminControlRefreshedAt = 0;
   state.adminControlToken = null;
@@ -1671,6 +1701,103 @@ async function selectAccount(accountId) {
   } catch (error) {
     if (error.name !== 'AbortError' && switchGeneration === state.accountSwitchGeneration) setBanner(error.message);
   }
+}
+
+const OVERVIEW_TASK_LABELS = Object.freeze({
+  idle: 'Idle', paused: 'Paused', obsidian: 'Obsidian Farm', kill_aura: 'Kill Aura', follow: 'Following a player',
+  stone_miner: 'Stone Miner', trader: 'Trader', pearl_loader: 'Loading a pearl'
+});
+const OVERVIEW_STATUS_LABELS = Object.freeze({
+  connected: 'In game', connecting: 'Connecting', authorizing: 'Signing in', stopped: 'Stopped',
+  paused: 'Paused', disabled: 'Disabled', error: 'Error', offline: 'Offline'
+});
+
+function overviewLabel(labels, value) {
+  const text = String(value || '').replaceAll('_', ' ');
+  return labels[value] || (text ? text[0].toUpperCase() + text.slice(1) : 'Unknown');
+}
+
+/** What needs a look on one bot: its own error, its modules' errors and the active alerts. */
+function overviewAccountProblems(account) {
+  const modules = account.statusPayload?.modules || {};
+  const problems = [];
+  if (account.lastError && account.status !== 'connected') problems.push(String(account.lastError));
+  for (const [key, label] of [['obsidianFarm', 'Obsidian Farm'], ['stoneMiner', 'Stone Miner'], ['trader', 'Trader']]) {
+    const module = modules[key];
+    if (module?.enabled && module.lastErrorMessage) problems.push(`${label}: ${module.lastErrorMessage}`);
+  }
+  for (const item of state.overviewProblems) {
+    const accountId = item.metadata?.accountId;
+    if (accountId ? accountId === account.id : account.isDefault) problems.push(item.title);
+  }
+  return [...new Set(problems)];
+}
+
+function overviewCard(account) {
+  const status = account.statusPayload || {};
+  const online = account.status === 'connected' && status.connected === true;
+  const username = status.username || account.username;
+  const problems = overviewAccountProblems(account);
+  const vital = (label, value) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`;
+  const outOf20 = value => online && value != null ? `${Math.round(Number(value) * 10) / 10} / 20` : '-';
+  const task = account.role === 'pearl_loader' && !online ? 'Waits for a request' : overviewLabel(OVERVIEW_TASK_LABELS, account.task || 'idle');
+  return `<article class="panel overview-card${problems.length ? ' has-problem' : ''}" style="--account-color:${escapeHtml(account.color || '#f1c232')}">
+    <header class="overview-card-head">
+      <img src="${accountHeadUrl(username)}" alt="" width="44" height="44">
+      <div class="overview-card-name"><h2>${escapeHtml(account.displayName || username)}</h2><small>${escapeHtml(username)}${account.isDefault ? ' · primary' : account.role === 'pearl_loader' ? ' · Pearl Loader' : ''}</small></div>
+      <span class="overview-status is-${accountStatusClass(account)}">${escapeHtml(overviewLabel(OVERVIEW_STATUS_LABELS, account.status))}</span>
+    </header>
+    <p class="overview-task"><span>Task</span><strong>${escapeHtml(task)}</strong></p>
+    <dl class="overview-vitals">
+      ${vital('Health', outOf20(status.health))}
+      ${vital('Food', outOf20(status.food))}
+      ${vital('Ping', online ? formatPing(status.ping) : '-')}
+      ${vital('Uptime', online && account.startedAt ? formatDurationMs(Math.max(0, Date.now() - new Date(account.startedAt).getTime())) : '-')}
+    </dl>
+    ${problems.length
+      ? `<ul class="overview-problems">${problems.slice(0, 3).map(problem => `<li>${escapeHtml(problem)}</li>`).join('')}${problems.length > 3 ? `<li>and ${formatNumber(problems.length - 3)} more</li>` : ''}</ul>`
+      : '<p class="overview-calm">No problems</p>'}
+    <button class="ghost-button" type="button" data-overview-open="${escapeHtml(account.id)}">Open bot</button>
+  </article>`;
+}
+
+function renderOverview() {
+  if (state.activeTab !== 'overview' || !$('#overviewBots')) return;
+  const accounts = state.accounts;
+  const online = accounts.filter(account => account.status === 'connected' && account.statusPayload?.connected === true);
+  const working = online.filter(account => !['idle', 'paused'].includes(account.task || 'idle'));
+  const withProblems = accounts.filter(account => overviewAccountProblems(account).length);
+  const primary = accounts.find(account => account.isDefault);
+  const players = online.includes(primary) ? primary.statusPayload?.playerCount : null;
+  $('#overviewOnline').textContent = `${online.length} / ${accounts.length}`;
+  $('#overviewWorking').textContent = formatNumber(working.length);
+  $('#overviewProblems').textContent = formatNumber(withProblems.length);
+  $('#overviewPlayers').textContent = players == null ? '-' : formatNumber(players);
+  markPanelLoaded('overview');
+  const html = accounts.length ? accounts.map(overviewCard).join('') : '<div class="empty">No Minecraft accounts yet.</div>';
+  renderStable('#overviewBots', html, [html]);
+}
+
+async function loadOverviewProblems() {
+  if (state.currentUser?.role !== 'admin') return;
+  const payload = await fetchJson('/api/notifications?status=active');
+  state.overviewProblems = payload.notifications || [];
+  renderOverview();
+}
+
+async function loadOverview() {
+  renderOverview();
+  await Promise.all([loadAccounts(), loadOverviewProblems()]).catch(error => {
+    if (error?.name !== 'AbortError') setBanner(`Could not load the overview: ${error.message}`);
+  });
+}
+
+async function openOverviewBot(event) {
+  const button = event.target.closest('[data-overview-open]');
+  if (!button) return;
+  const switching = selectAccount(button.dataset.overviewOpen);
+  setActiveTab('bot', { history: 'push' });
+  await switching;
 }
 
 // The base word belongs to a Pearl Loader only
@@ -1784,7 +1911,9 @@ function openAccountMenu(accountId, anchor) {
     ...(secondaryIndex > 0 ? ['move-left'] : []),
     ...(secondaryIndex >= 0 && secondaryIndex < secondaryAccounts.length - 1 ? ['move-right'] : [])
   ];
-  const actions=[...orderActions,'edit',...(paused?['resume','stop']:running?['stop','restart']:['start']),...(account.enabled?['reauthorize']:[]),...(account.isDefault?[]:['delete'])];
+  const everyAction=[...orderActions,'edit',...(paused?['resume','stop']:running?['stop','restart']:['start']),...(account.enabled?['reauthorize']:[]),...(account.isDefault?[]:['delete'])];
+  const actions=state.currentUser?.role === 'admin' ? everyAction : everyAction.filter(action => ['start','stop','restart','resume'].includes(action));
+  if (!actions.length) return;
   const labels={ 'move-left':'Move left', 'move-right':'Move right' };
   for (const action of actions) { const button=document.createElement('button'); button.type='button'; button.dataset.action=action; button.textContent=labels[action] || action[0].toUpperCase()+action.slice(1); menu.append(button); }
   const rect=anchor.getBoundingClientRect(); menu.style.left=`${Math.min(innerWidth-180,rect.left)}px`; menu.style.top=`${rect.bottom+6}px`; document.body.append(menu);
@@ -2017,9 +2146,12 @@ function applyCurrentUser(user) {
   if (String(previousUserId || '') !== String(state.currentUser?.id || '')) state.whisperClaimedPlayers = new Set();
   if (!state.currentUser) state.chatInitialScrollDone = false;
   loadWhisperLastSeenId();
-  const isAdmin = state.currentUser?.role === 'admin';
+  if (!state.currentUser) {
+    state.loadedPanels.clear();
+    state.overviewProblems = [];
+  }
   $$('.admin-only').forEach(element => {
-    element.hidden = !isAdmin;
+    element.hidden = !roleAllowsElement(element);
   });
   updateObsidianStatsScopeVisibility();
   updateObsidianFarmControlsVisibility();
@@ -2027,7 +2159,7 @@ function applyCurrentUser(user) {
   applyNavigationVisibility();
   const logoutButton = $('#logoutButton');
   if (logoutButton) logoutButton.hidden = !state.currentUser;
-  if (!isAdmin && ['admin', 'notifications', 'child-ai', 'trader', 'pearl-loader'].includes(state.activeTab)) setActiveTab('chat');
+  if (!tabAllowedForRole(state.activeTab)) setActiveTab('chat');
   if (state.currentUser) startRealtimeUpdates();
   else stopRealtimeUpdates();
 }
@@ -2093,6 +2225,7 @@ function completeNavigationOrder(order) {
     if (complete.includes(tab)) continue;
     const after = NAV_INSERT_AFTER[tab];
     if (after && complete.includes(after)) complete.splice(complete.indexOf(after) + 1, 0, tab);
+    else if (tab === 'overview') complete.unshift(tab);
     else complete.push(tab);
   }
   return complete;
@@ -2177,20 +2310,18 @@ function applyNavigationOrder() {
 }
 
 function navigationTabAllowed(button) {
-  return Boolean(button) && (!button.classList.contains('admin-only') || state.currentUser?.role === 'admin');
+  return Boolean(button) && roleAllowsElement(button);
 }
 
 function applyNavigationVisibility() {
   const preferences = loadNavigationVisibility();
-  const isAdmin = state.currentUser?.role === 'admin';
   $$('.tab-button[data-tab]').forEach(button => {
     const tab = button.dataset.tab;
     if (tab === 'settings') {
       button.hidden = false;
       return;
     }
-    const roleAllowsTab = !button.classList.contains('admin-only') || isAdmin;
-    button.hidden = !roleAllowsTab || preferences[tab] === false;
+    button.hidden = !roleAllowsElement(button) || preferences[tab] === false;
   });
   ensureActiveTabAvailable();
 }
@@ -2288,8 +2419,42 @@ function setSettingsView(view) {
   else loadPushSettings();
 }
 
+// Every section has an address of its own (/#trader), so it can be linked to and
+// the browser's Back button returns to the section before it.
+function tabFromHash() {
+  const tab = decodeURIComponentSafely(window.location.hash.slice(1));
+  return NAV_DEFAULT_ORDER.includes(tab) ? tab : null;
+}
+
+function decodeURIComponentSafely(value) {
+  try { return decodeURIComponent(value); } catch { return ''; }
+}
+
+function syncTabAddress(tab, mode) {
+  if (publicPlayerUsername || !state.currentUser || mode === 'none') return;
+  const hash = `#${tab}`;
+  if (window.location.hash === hash) return;
+  // Relative to the path and query as they are: push links keep their parameters
+  const url = `${window.location.pathname}${window.location.search}${hash}`;
+  if (mode === 'push') history.pushState({}, '', url);
+  else history.replaceState({}, '', url);
+}
+
+// The section asked for by the address the page was opened with. Used once:
+// signing in and the navigation settings may switch sections before it opens.
+let requestedTab = publicPlayerUsername ? null : tabFromHash();
+
+function handleTabAddressChange() {
+  if (publicPlayerUsername || !state.currentUser) return;
+  const tab = tabFromHash();
+  if (tab && tab !== state.activeTab) setActiveTab(tab, { history: 'none' });
+  // The address may name a section this account cannot open
+  syncTabAddress(state.activeTab, 'replace');
+}
+
 function getStoredTab() {
-  const storedTab = localStorage.getItem('wm-active-tab');
+  const storedTab = requestedTab || localStorage.getItem('wm-active-tab');
+  requestedTab = null;
   const storedButton = $$('.tab-button[data-tab]').find(button => button.dataset.tab === storedTab);
   if (storedButton && !storedButton.hidden) return storedTab;
   return $('.tab-button[data-tab]:not([hidden])')?.dataset.tab || 'settings';
@@ -2297,7 +2462,7 @@ function getStoredTab() {
 
 function restoreActiveTab() {
   const tab = getStoredTab();
-  setActiveTab(['admin', 'notifications', 'child-ai', 'trader', 'pearl-loader'].includes(tab) && state.currentUser?.role !== 'admin' ? 'chat' : tab);
+  setActiveTab(tabAllowedForRole(tab) ? tab : 'chat');
 }
 
 async function handleLogout() {
@@ -2397,11 +2562,11 @@ function toggleTheme() {
   applyTheme(current === 'dark' ? 'light' : 'dark');
 }
 
-function setActiveTab(tab) {
+function setActiveTab(tab, { history: addressMode = 'replace' } = {}) {
   if (tab !== 'kill-aura' && $('#killAuraTargetModal')?.classList.contains('is-open')) {
     setKillAuraTargetModalOpen(false, { restoreSelection: true, restoreFocus: false });
   }
-  if (['admin', 'notifications', 'child-ai', 'trader', 'pearl-loader'].includes(tab) && state.currentUser?.role !== 'admin') return;
+  if (!tabAllowedForRole(tab)) return;
   const requestedButton = $(`.tab-button[data-tab="${tab}"]`);
   if (!requestedButton || requestedButton.hidden || requestedButton.classList.contains('account-tab-restricted')) {
     const fallback = $$('.tab-button[data-tab]').find(button =>
@@ -2413,6 +2578,7 @@ function setActiveTab(tab) {
   state.activeTab = tab;
   updateObsidianStatsScopeVisibility();
   localStorage.setItem('wm-active-tab', tab);
+  if (!requestedTab) syncTabAddress(tab, addressMode);
   $$('.tab-button').forEach(button => {
     const active = button.dataset.tab === tab;
     button.classList.toggle('active', active);
@@ -2432,6 +2598,8 @@ function setActiveTab(tab) {
     loadAdminSystemLogs();
   }
   if (tab === 'notifications') loadNotifications();
+  if (tab === 'overview') loadOverview();
+  if (tab === 'server' || tab === 'players') refreshServerStats().catch(() => {});
   if (tab === 'settings') {
     renderNavigationSettings();
     if ($('.settings-tab.active')?.dataset.settingsView !== 'navigation') loadPushSettings();
@@ -2463,10 +2631,20 @@ let panelSkeletonObserver = null;
 // Stat/detail values render "-" until their data request resolves. Rather
 // than instrumenting every tab's separate load function, watch the active
 // panel for its placeholder text disappearing and shimmer it meanwhile.
+// Once the panel's data has arrived, "-" means there is no value: it stays
+// readable instead of looking like a load that never ends.
 function scanPanelSkeletons(panel) {
+  const loaded = state.loadedPanels.has(panel.dataset.panel);
   panel.querySelectorAll('.stat strong, .detail-list strong').forEach(el => {
-    el.classList.toggle('is-loading-value', el.textContent.trim() === '-');
+    el.classList.toggle('is-loading-value', !loaded && el.textContent.trim() === '-');
   });
+}
+
+function markPanelLoaded(tab) {
+  if (state.loadedPanels.has(tab)) return;
+  state.loadedPanels.add(tab);
+  const panel = $(`.tab-panel[data-panel="${tab}"]`);
+  if (panel?.classList.contains('active')) scanPanelSkeletons(panel);
 }
 
 function watchPanelSkeletons(panel) {
@@ -2647,7 +2825,8 @@ function prepareChartCanvas(canvas, data, options = {}) {
     ? (minWidth || 320)
     : (Array.isArray(data) ? data.length : 0) * pointWidth + 92;
   const cssWidth = Math.max(minWidth || 320, Math.min(canvasWidthLimit, requestedWidth));
-  const cssHeight = Math.max(1, Math.floor(canvas.getBoundingClientRect().height || canvas.height || 260));
+  // The laid-out height: the bounding box shrinks while the panel pops in
+  const cssHeight = Math.max(1, Math.floor(canvas.offsetHeight || canvas.getBoundingClientRect().height || canvas.height || 260));
   const pixelWidth = Math.floor(cssWidth * ratio);
   const pixelHeight = Math.floor(cssHeight * ratio);
   if (canvas.style.width !== `${cssWidth}px`) canvas.style.width = `${cssWidth}px`;
@@ -2777,6 +2956,25 @@ function drawNoData(ctx, width, height, muted) {
   ctx.font = `13px ${CHART_TICK_FONT}`;
   ctx.textAlign = 'center';
   ctx.fillText('No chart data', width / 2, height / 2);
+}
+
+// Counts are whole numbers: five labels between 0 and 1 would read "1, 1, 1, 0, 0"
+function barChartScale(peak) {
+  if (!(peak > 0)) return { max: 1, ticks: [0] };
+  if (peak >= 4) return { max: peak, ticks: Array.from({ length: 5 }, (_, index) => Math.round((peak * index) / 4)) };
+  const max = Math.ceil(peak);
+  return { max, ticks: Array.from({ length: max + 1 }, (_, index) => index) };
+}
+
+// In the middle of what is on screen, not of a canvas many screens wide
+function drawEmptyPeriodNote(canvas, ctx, width, height, muted) {
+  const viewport = canvas.closest('.chart-scroll');
+  const visibleWidth = Math.min(width, viewport?.clientWidth || width);
+  const left = Math.max(0, (viewport?.scrollLeft || 0) - (canvas.offsetLeft || 0));
+  ctx.fillStyle = muted;
+  ctx.font = `13px ${CHART_TICK_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('Nothing recorded in this period', left + visibleWidth / 2, height / 2);
 }
 
 // Minecraft-style canvas chart primitives: blocky beveled bars, square pixel
@@ -2914,10 +3112,11 @@ function drawBarChart(canvas, data, options = {}) {
   const values = options.scaleToVisible === false
     ? scaleData.map(item => Number(item.value)).filter(Number.isFinite)
     : visibleChartValues(canvas, chartData, padding, chartWidth, 'bar');
-  const maxValue = Math.max(options.max || 0, ...values, 1);
+  const { max: maxValue, ticks } = barChartScale(Math.max(options.max || 0, ...values, 0));
+  const emptyPeriod = ticks.length === 1;
   renderStickyChartAxis(
     canvas,
-    Array.from({ length: 5 }, (_, index) => formatNumber(Math.round((maxValue * index) / 4))),
+    ticks.map(formatNumber),
     padding,
     height
   );
@@ -2930,14 +3129,15 @@ function drawBarChart(canvas, data, options = {}) {
     return;
   }
 
-  for (let i = 0; i <= 4; i++) {
-    const y = padding.top + chartHeight - (chartHeight * i) / 4;
+  ticks.forEach((tick, index) => {
+    const y = padding.top + chartHeight - (chartHeight * index) / Math.max(1, ticks.length - 1);
     drawPixelGridLine(ctx, padding.left, y, padding.left + chartWidth, y, line);
     ctx.fillStyle = muted;
     ctx.font = `11px ${CHART_TICK_FONT}`;
     ctx.textAlign = 'right';
-    ctx.fillText(formatNumber(Math.round((maxValue * i) / 4)), padding.left - 10, y + 4);
-  }
+    ctx.fillText(formatNumber(tick), padding.left - 10, y + 4);
+  });
+  if (emptyPeriod) drawEmptyPeriodNote(canvas, ctx, width, height, muted);
 
   ctx.strokeStyle = text;
   ctx.lineWidth = 2;
@@ -3078,10 +3278,6 @@ function drawLineChart(canvas, data, options = {}) {
   ctx.lineTo(padding.left + chartWidth, Math.round(averageY) + 0.5);
   ctx.stroke();
   ctx.restore();
-  ctx.fillStyle = muted;
-  ctx.font = `10px ${CHART_TICK_FONT}`;
-  ctx.textAlign = 'right';
-  ctx.fillText(`Avg ${formatTps(average)}`, padding.left + chartWidth - 4, Math.max(padding.top + 11, averageY - 6));
 
   const points = chartData
     .map((item, index) => {
@@ -3147,6 +3343,19 @@ function drawLineChart(canvas, data, options = {}) {
     });
   }
   ctx.restore();
+
+  // Drawn last and on a plate of its own, or the line runs through the text
+  const averageLabel = `Avg ${formatTps(average)}`;
+  ctx.font = `10px ${CHART_TICK_FONT}`;
+  const averageLabelWidth = ctx.measureText(averageLabel).width;
+  const averageLabelRight = padding.left + chartWidth - 4;
+  const averageLabelY = Math.min(padding.top + chartHeight - 6, averageY + 18);
+  ctx.fillStyle = panelSoft;
+  ctx.fillRect(averageLabelRight - averageLabelWidth - 5, averageLabelY - 11, averageLabelWidth + 10, 15);
+  ctx.fillStyle = muted;
+  ctx.textAlign = 'right';
+  ctx.fillText(averageLabel, averageLabelRight, averageLabelY);
+
   const pointSlotWidth = chartWidth / Math.max(1, points.length - 1);
   state.chartMeta[canvas.id] = {
     hitboxes: points.map((point, index) => ({
@@ -3297,6 +3506,34 @@ function aggregateSeries(data, range, reducer = 'sum') {
   }));
 }
 
+const WEEKDAY_ONLINE_WEEKS = 8;
+
+// Average online for each day of the week over the last eight weeks, in the
+// account's timezone. Today is left out until it is over, and so are hours with
+// nobody recorded: the bot was away then, not the players.
+function weekdayOnlineAverages(hourly, now = Date.now()) {
+  const names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const cacheKey = `weekday:${state.accountTimezone}`;
+  if (!dateTimeFormatters.has(cacheKey)) dateTimeFormatters.set(cacheKey, new Intl.DateTimeFormat('en-US', {
+    weekday: 'long', year: 'numeric', month: '2-digit', day: '2-digit', timeZone: state.accountTimezone
+  }));
+  const formatter = dateTimeFormatters.get(cacheKey);
+  const today = formatter.format(now);
+  const totals = names.map(name => ({ name, sum: 0, hours: 0 }));
+  for (const item of Array.isArray(hourly) ? hourly : []) {
+    const time = new Date(item?.bucket || NaN).getTime();
+    const value = Number(item?.value);
+    if (!Number.isFinite(time) || !(value > 0) || time < now - WEEKDAY_ONLINE_WEEKS * 7 * 86_400_000) continue;
+    const day = formatter.format(time);
+    if (day === today) continue;
+    const total = totals.find(entry => day.startsWith(entry.name));
+    total.sum += value;
+    total.hours += 1;
+  }
+  if (!totals.some(total => total.hours)) return [];
+  return totals.map(({ name, sum, hours }) => ({ label: name.slice(0, 3), name, hours, value: hours ? sum / hours : 0 }));
+}
+
 function compactLineSeries(data, maxPoints) {
   const items = Array.isArray(data) ? data : [];
   const limit = Math.max(1, Math.floor(maxPoints) || 1);
@@ -3359,12 +3596,15 @@ function tpsAxisLabel(item, range, spanMilliseconds) {
   let options;
   if (range === 'months' || spanMilliseconds >= 366 * 86_400_000) {
     options = { month: 'short', year: '2-digit' };
-  } else if (range === 'days' || spanMilliseconds >= 3 * 86_400_000) {
+  } else if (range === 'days') {
     options = { month: 'short', day: 'numeric' };
+  } else if (spanMilliseconds >= 86_400_000) {
+    // Hourly points: the date alone would repeat under several of them
+    options = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
   } else {
     options = { hour: '2-digit', minute: '2-digit' };
   }
-  const cacheKey = `tps-axis:${range}:${spanMilliseconds >= 366 * 86_400_000 ? 'year' : spanMilliseconds >= 3 * 86_400_000 ? 'day' : 'time'}:${state.accountTimezone}`;
+  const cacheKey = `tps-axis:${range}:${spanMilliseconds >= 366 * 86_400_000 ? 'year' : spanMilliseconds >= 86_400_000 ? 'day' : 'time'}:${state.accountTimezone}`;
   if (!dateTimeFormatters.has(cacheKey)) {
     dateTimeFormatters.set(cacheKey, new Intl.DateTimeFormat('en-US', { ...options, timeZone: state.accountTimezone }));
   }
@@ -3400,7 +3640,9 @@ function updateTpsChartCoverage(data, range) {
   const dates = span.milliseconds > 0
     ? `${formatter.format(span.start)} – ${formatter.format(span.end)}`
     : formatter.format(span.start);
-  coverage.textContent = `${formatNumber(items.length)} ${unit} averages · ${dates}`;
+  const viewport = $('#tpsHourlyChart')?.closest?.('.chart-scroll');
+  const scrolls = viewport && viewport.scrollWidth > viewport.clientWidth + 1;
+  coverage.textContent = `${formatNumber(items.length)} ${unit} averages · ${dates}${scrolls ? ' · scroll left for older' : ''}`;
 }
 
 function obsidianChartTooltip(item) {
@@ -3430,7 +3672,8 @@ const CHART_TAB_BY_ID = Object.freeze({
   stoneMinerChart: 'stone-miner',
   obsidianDailyChart: 'obsidian',
   tpsHourlyChart: 'server',
-  averageOnlineChart: 'players'
+  averageOnlineChart: 'players',
+  weekdayOnlineChart: 'players'
 });
 
 function chartIsActive(chartId) {
@@ -3520,7 +3763,6 @@ function drawChartById(chartId) {
     case 'tpsHourlyChart': {
       const tpsHistory = getTpsHistory(range);
       const span = tpsSeriesSpan(tpsHistory);
-      updateTpsChartCoverage(tpsHistory, range);
       drawLineChart($('#tpsHourlyChart'), tpsHistory, {
         max: 20,
         fitWidth: range !== 'hours',
@@ -3528,6 +3770,7 @@ function drawChartById(chartId) {
         axisLabel: item => tpsAxisLabel(item, range, span.milliseconds),
         tooltip: item => tpsTooltip(item, range)
       });
+      updateTpsChartCoverage(tpsHistory, range);
       break;
     }
     case 'averageOnlineChart': {
@@ -3552,6 +3795,12 @@ function drawChartById(chartId) {
       });
       break;
     }
+    case 'weekdayOnlineChart':
+      drawBarChart($('#weekdayOnlineChart'), weekdayOnlineAverages(state.charts.hourlyAverageOnline), {
+        fitWidth: true,
+        tooltip: item => `${item.name}\n${formatNumber(Math.round(item.value))} players on average\n${formatNumber(item.hours)} hours recorded`
+      });
+      break;
     default:
       break;
   }
@@ -5181,7 +5430,7 @@ function showPlayerSignOnMap(find) {
   }
   ae.pendingFocus = { scope, x: find.x, z: find.z, id: find.id };
   if (state.activeTab === 'area-explorer') loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
-  else setActiveTab('area-explorer');
+  else setActiveTab('area-explorer', { history: 'push' });
   // The tab may be closed to this account: nothing to focus later then
   if (state.activeTab !== 'area-explorer') ae.pendingFocus = null;
 }
@@ -6454,12 +6703,12 @@ function renderBotInventory(selector, bot, connected) {
   const heldItem = normalizeInventoryItem(bot?.heldItem);
   const offhandItem = inventory.find(item => Number(item.slot) === 45);
   const slots = inventoryGridSlots(inventory);
-  const inventoryControl = connected && state.currentUser?.role === 'admin';
+  const inventoryControl = connected && canOperateBots();
   if (!connected && state.inventoryMoveSelection) clearInventoryMoveSelection();
   const hint = $('#botInventoryHint');
   if (hint && !state.inventoryMovePending && !state.inventoryMoveSelection) {
     hint.textContent = inventoryControl
-      ? 'Click an item for stats, Move and Drop. You can also drag it directly to another slot.'
+      ? `Click an item for stats${state.currentUser?.role === 'admin' ? ', Move and Drop' : ' and Move'}. You can also drag it directly to another slot.`
       : 'Latest item snapshot reported by the Minecraft bot.';
     hint.classList.remove('inventory-hint-error');
   }
@@ -6610,7 +6859,7 @@ function handleKillAuraRangeInput(event) {
 }
 
 async function saveKillAuraAttackRange() {
-  if (state.currentUser?.role !== 'admin') return;
+  if (!canOperateBots()) return;
   if (state.killAuraRangeSaving) {
     state.killAuraRangeSaveQueued = true;
     return;
@@ -6817,7 +7066,7 @@ const AREA_EXPLORER_MAX_SCALE = 16;
 function areaExplorerState() {
   if (!state.areaExplorer) {
     state.areaExplorer = {
-      scope: '', kind: '', markerName: '', q: '', offset: 0, total: 0, summary: null, mapScopes: [],
+      scope: '', kind: 'NOT_SIGN', markerName: '', q: '', offset: 0, total: 0, summary: null, mapScopes: [],
       points: [], pointsScope: null, view: null, selectedId: null, searchTimer: null, mapBound: false, loadedAt: 0,
       tiles: new Map(), drawQueued: false, regionMaps: new Map(), dusk: null, duskLayer: null, regionMapEpoch: 0, colors: null, colorsTheme: null,
       findsDirty: false, tokensDirty: true, newFindsAbove: 0, versions: null,
@@ -7298,7 +7547,7 @@ function renderAreaExplorerScopes() {
 
   const scope = scopes.find(item => `${item.server}|${item.dimension}` === ae.scope);
   const counts = {
-    all: scope ? areaExplorerFindCount(scope) : 0, BASE: scope?.bases || 0, END_PORTAL: areaExplorerEndPortalCount(scope),
+    all: scope ? areaExplorerFindCount(scope) : 0, NOT_SIGN: scope ? areaExplorerFindCount(scope) - scope.signs : 0, BASE: scope?.bases || 0, END_PORTAL: areaExplorerEndPortalCount(scope),
     MARKER: (scope?.markers || 0) - areaExplorerEndPortalCount(scope), ITEM: scope?.items || 0, SIGN: scope?.signs || 0,
     FAVORITE: scope?.favorites || 0
   };
@@ -8520,7 +8769,8 @@ async function loadAreaExplorerFinds() {
   // "Nearest" is nearest the middle of the map in view, rounded so a nudge doesn't reload the list
   const near = ae.sort === 'nearest' && ae.view ? { nearX: Math.round(ae.view.cx / 64) * 64, nearZ: Math.round(ae.view.cz / 64) * 64 } : {};
   const query = areaExplorerScopeParams({
-    kind: ae.kind, name: areaExplorerMarkerFilter(), q: ae.q, sort: ae.sort === 'newest' ? '' : ae.sort, ...near,
+    // A search looks through the signs too, though the list leaves them out
+    kind: ae.kind === 'NOT_SIGN' && ae.q ? '' : ae.kind, name: areaExplorerMarkerFilter(), q: ae.q, sort: ae.sort === 'newest' ? '' : ae.sort, ...near,
     limit: AREA_EXPLORER_PAGE_SIZE, offset: ae.offset
   });
   // Another list on its way (another kind, page, search...): its skeleton, unless it's in at once.
@@ -11108,7 +11358,7 @@ async function moveSelectedInventoryItem(targetSlotElement) {
 
 function handleBotInventoryClick(event) {
   const slot = event.target.closest('[data-inventory-slot]');
-  if (!slot || state.currentUser?.role !== 'admin' || Date.now() < state.inventoryDragConsumedUntil) return;
+  if (!slot || !canOperateBots() || Date.now() < state.inventoryDragConsumedUntil) return;
   if (!state.inventoryMoveSelection) return;
   event.preventDefault();
   event.stopPropagation();
@@ -11129,7 +11379,7 @@ function handleBotInventoryKeydown(event) {
 
 function handleBotInventoryDragStart(event) {
   const slot = event.target.closest('[data-inventory-item-name]');
-  if (!slot || state.currentUser?.role !== 'admin' || state.inventoryMovePending) {
+  if (!slot || !canOperateBots() || state.inventoryMovePending) {
     event.preventDefault();
     return;
   }
@@ -11488,6 +11738,7 @@ function renderPlayerStats(payload = {}, nearbyPlayers = null) {
   const chartShell = $('#averageOnlineChartShell');
   chartShell?.classList.remove('player-chart-loading');
   chartShell?.removeAttribute('aria-busy');
+  setChartLoading('weekdayOnlineChart', false);
 
   const leaderboardSources = payload.playtimeLeaderboards || {};
   state.playtimeLeaderboards = {
@@ -11498,6 +11749,7 @@ function renderPlayerStats(payload = {}, nearbyPlayers = null) {
   };
   resetPlaytimeLeaderboardBatch();
   renderPlaytimeLeaderboard();
+  if (!$('#comparisonPlayers')?.childElementCount) updateComparisonSuggestions();
 
   if (Array.isArray(nearbyPlayers)) renderNearbySightings(nearbyPlayers);
 
@@ -11536,6 +11788,72 @@ function renderPlayerStats(payload = {}, nearbyPlayers = null) {
     element?.removeAttribute('aria-busy');
   }
   if (state.activeTab === 'players') requestAnimationFrame(redrawCharts);
+}
+
+const COMPARISON_ROWS = Object.freeze([
+  { label: 'Status', text: player => player.isOnline ? 'Online' : 'Offline' },
+  { label: 'Playtime', text: player => player.playtime || '-', score: player => Number(player.totalSeconds) },
+  { label: 'Game sessions', text: player => formatNumber(player.gameSessionCount), score: player => Number(player.gameSessionCount) },
+  { label: 'Messages', text: player => formatNumber(player.chat?.totalMessages), score: player => Number(player.chat?.totalMessages) },
+  { label: 'Messages, last 24h', text: player => formatNumber(player.chat?.last24h), score: player => Number(player.chat?.last24h) },
+  // Joined earlier and lower ping lead, so their scores are turned around
+  { label: 'Joined', text: player => player.registrationAt ? formatDate(player.registrationAt) : '-', score: player => player.registrationAt ? -new Date(player.registrationAt).getTime() : NaN },
+  { label: 'Average ping, 7d', text: player => formatPing(player.ping?.avg7d), score: player => player.ping?.avg7d == null ? NaN : -Number(player.ping.avg7d) },
+  { label: 'Last seen', text: player => player.isOnline ? 'Now' : player.lastSeen ? formatRecentDate(player.lastSeen) : 'Never' }
+]);
+
+function playerComparisonMarkup(players) {
+  const head = players.map(player => `<th scope="col"><button class="comparison-player" type="button" data-comparison-player="${escapeHtml(player.username)}"><img src="${playerHeadUrl(player.username, 32, { uuid: player.uuid })}" alt="" width="28" height="28"><span>${escapeHtml(player.username)}</span></button></th>`).join('');
+  const body = COMPARISON_ROWS.map(row => {
+    const scores = players.map(player => row.score ? row.score(player) : NaN);
+    const cells = players.map((player, index) => {
+      const leads = scores.every(Number.isFinite) && scores[index] > scores[1 - index];
+      return `<td${leads ? ' class="is-leading"' : ''}>${escapeHtml(row.text(player))}${leads ? ' <span aria-hidden="true">▲</span><span class="visually-hidden">, leads</span>' : ''}</td>`;
+    }).join('');
+    return `<tr><th scope="row">${escapeHtml(row.label)}</th>${cells}</tr>`;
+  }).join('');
+  return `<table class="comparison-table"><thead><tr><td></td>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+async function comparePlayers(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const result = $('#playerComparison');
+  const names = ['first', 'second'].map(name => form.elements[name].value.trim());
+  const requestId = ++state.playerComparisonRequestId;
+  const showNote = text => { result.innerHTML = `<div class="empty">${escapeHtml(text)}</div>`; };
+  if (names.some(name => !/^[A-Za-z0-9_]{1,16}$/.test(name))) { showNote('Enter two Minecraft names.'); return; }
+  if (names[0].toLowerCase() === names[1].toLowerCase()) { showNote('Choose two different players.'); return; }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const players = await Promise.all(names.map(name => fetchJson(`/api/player?username=${encodeURIComponent(name)}&messageLimit=1`).catch(error => {
+      if (error.status === 404) throw new Error(`${name} was never seen by the bot.`);
+      throw error;
+    })));
+    if (requestId === state.playerComparisonRequestId) result.innerHTML = playerComparisonMarkup(players);
+  } catch (error) {
+    if (requestId === state.playerComparisonRequestId && error?.name !== 'AbortError') showNote(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Names to choose from: the search's matches while typing, else the leaderboard's. */
+async function updateComparisonSuggestions(query = '') {
+  const list = $('#comparisonPlayers');
+  if (!list) return;
+  const players = query
+    ? (await fetchJson(`/api/seen-search?query=${encodeURIComponent(query)}`).catch(() => ({}))).players || []
+    : state.playtimeLeaderboards?.global || [];
+  list.innerHTML = players.slice(0, 20).map(player => `<option value="${escapeHtml(player.username)}"></option>`).join('');
+}
+
+let comparisonSuggestTimer = null;
+function handleComparisonInput(event) {
+  clearTimeout(comparisonSuggestTimer);
+  const query = event.target.value.trim();
+  comparisonSuggestTimer = setTimeout(() => updateComparisonSuggestions(query), 200);
 }
 
 // Players the bot can see right now come first, nearest first; everyone who has
@@ -11620,7 +11938,7 @@ function activeAccountHasWhispers() {
 
 function updateObsidianStatsScopeVisibility() {
   const control = $('#obsidianStatsScope');
-  const visible = state.currentUser?.role === 'admin'
+  const visible = canOperateBots()
     && activeAccountIsPrimary()
     && state.activeTab === 'obsidian';
   if (control) control.hidden = !visible;
@@ -11631,20 +11949,20 @@ function updateObsidianFarmControlsVisibility(scope = state.obsidianStatsScope) 
   const aggregate = activeAccountIsPrimary() && scope === 'all';
   if (aggregate) state.obsidianCoordinateEditorOpen = false;
   const adminCarousel = $('#obsidianAdminCarousel');
-  if (adminCarousel) adminCarousel.hidden = state.currentUser?.role !== 'admin' || aggregate;
+  if (adminCarousel) adminCarousel.hidden = !canOperateBots() || aggregate;
   const supplyPanels = $('#obsidianSupplyPanels');
   if (supplyPanels) supplyPanels.hidden = aggregate;
   if (!aggregate) $('#obsidianChartLegend').hidden = true;
   const coordinateEditor = $('#obsidianCoordinateEditor');
   if (coordinateEditor) {
-    coordinateEditor.hidden = state.currentUser?.role !== 'admin'
+    coordinateEditor.hidden = !canOperateBots()
       || aggregate
       || !state.obsidianCoordinateEditorOpen;
   }
 }
 
 function obsidianStatsPath() {
-  const scope = activeAccountIsPrimary() && state.currentUser?.role === 'admin' ? state.obsidianStatsScope : 'personal';
+  const scope = activeAccountIsPrimary() && canOperateBots() ? state.obsidianStatsScope : 'personal';
   return `/api/obsidian?scope=${encodeURIComponent(scope)}`;
 }
 
@@ -11870,7 +12188,7 @@ function estimateSupplyRefill(payload = {}) {
 
 function renderObsidian(payload) {
   const renderedScope = payload.scope === 'all' ? 'all' : 'personal';
-  const activeScope = activeAccountIsPrimary() && state.currentUser?.role === 'admin'
+  const activeScope = activeAccountIsPrimary() && canOperateBots()
     ? state.obsidianStatsScope
     : 'personal';
   // A background refresh may have started before the user changed scope.
@@ -11980,7 +12298,7 @@ function renderObsidian(payload) {
 
 function renderLiveObsidian(payload) {
   const renderedScope = payload?.scope === 'all' ? 'all' : 'personal';
-  const activeScope = activeAccountIsPrimary() && state.currentUser?.role === 'admin'
+  const activeScope = activeAccountIsPrimary() && canOperateBots()
     ? state.obsidianStatsScope
     : 'personal';
   if (renderedScope !== activeScope) return;
@@ -12043,7 +12361,7 @@ async function openChatContext(messageId) {
   state.chatInitialScrollDone = true;
   setChatArchiveStatus('');
   closePlayerProfile({ restoreSeenSearch: false });
-  setActiveTab('chat');
+  setActiveTab('chat', { history: 'push' });
   renderChat(payload);
   const returnButton = $('#chatReturnLive');
   if (returnButton) returnButton.hidden = false;
@@ -12513,7 +12831,7 @@ function showSupplyTooltip(key, anchor) {
     key.startsWith('bot-equipment:') ||
     key.startsWith('bot-held:')
   );
-  const canMove = state.currentUser?.role === 'admin' && item.slot != null && Number.isInteger(Number(item.slot)) && (
+  const canMove = canOperateBots() && item.slot != null && Number.isInteger(Number(item.slot)) && (
     key.startsWith('bot-inventory:') || key.startsWith('bot-equipment:')
   );
   const dropPayload = canDrop
@@ -12841,7 +13159,7 @@ function adminPlayerCardMarkup(player) {
   return `
       <article class="admin-player-card" data-admin-player-key="${identityKey}" data-admin-player-signature="${escapeHtml(adminPlayerCardSignature(player))}">
         <button class="admin-player-avatar-button" type="button" data-admin-player-action="view" data-player-key="${identityKey}" aria-label="Open ${username} profile">
-          <img class="admin-player-avatar" src="${accountHeadUrl(player.username, player.uuid)}" alt="" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">
+          <img class="admin-player-avatar" src="${accountHeadUrl(player.username, player.uuid)}" alt="" loading="lazy" decoding="async">
         </button>
         <div class="admin-player-card-main">
           <div class="admin-player-card-title"><button class="admin-player-name-button" type="button" data-admin-player-action="view" data-player-key="${identityKey}">${username}</button><span class="pill ${player.isOnline ? 'online' : ''}" data-admin-player-status>${player.isOnline ? 'online' : 'offline'}</span></div>
@@ -12993,7 +13311,10 @@ function closeAdminPlayerMenus(event) {
 
 function maybeLoadMoreAdminPlayers() {
   const scroller = $('#adminPlayersScroller');
-  if (!scroller || state.adminPlayersLoading || !state.adminPlayersHasMore) return;
+  // A hidden list measures zero everywhere, which looks like "scrolled to the
+  // end": it kept loading page after page until the server's limit.
+  if (!scroller?.clientHeight || state.activeTab !== 'admin') return;
+  if (state.adminPlayersLoading || !state.adminPlayersHasMore) return;
   const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
   if (distanceFromBottom <= 180) {
     loadAdminPlayers({ showLoading: false, offset: state.adminPlayersNextOffset, append: true });
@@ -13723,7 +14044,7 @@ function renderAdminUsers(users = []) {
     const username = escapeHtml(user.username);
     const status = escapeHtml(user.status);
     const role = escapeHtml(user.role);
-    const roleLabel = user.role === 'admin' ? 'Administrator' : 'Member';
+    const roleLabel = user.role === 'admin' ? 'Administrator' : user.role === 'operator' ? 'Operator' : 'Member';
     const statusLabel = user.status === 'pending' ? 'Pending review'
       : user.status === 'approved' ? 'Approved' : String(user.status || 'Unknown');
     const lower = String(user.username || '').toLowerCase();
@@ -13743,6 +14064,9 @@ function renderAdminUsers(users = []) {
       actions.push(`<button class="admin-user-action danger-button reject" type="button" data-admin-action="reject" data-username="${username}">Reject</button>`);
     }
     if (user.role !== 'admin' && user.status === 'approved') {
+      actions.push(user.role === 'operator'
+        ? `<button class="admin-user-action ghost-button role" type="button" data-admin-action="remove_operator" data-username="${username}">Remove operator</button>`
+        : `<button class="admin-user-action ghost-button role" type="button" data-admin-action="make_operator" data-username="${username}" title="Can run every bot: start, stop, farms, Trader. No access to users, player data or settings.">Make operator</button>`);
       actions.push(`<button class="admin-user-action ghost-button role" type="button" data-admin-action="make_admin" data-username="${username}">Make admin</button>`);
     }
     if (user.role === 'admin' && !isSelf) {
@@ -15047,9 +15371,10 @@ function renderTraderControl(trader) {
 }
 
 async function loadTrader() {
-  if (state.currentUser?.role !== 'admin') return;
+  if (!canOperateBots()) return;
   await ensureItemIcons().catch(() => null);
   renderTrader(await fetchJson('/api/trader'));
+  markPanelLoaded('trader');
 }
 
 // Changes wait for Save: the bot's own status updates must not undo them
@@ -15202,7 +15527,7 @@ function renderAdminControlState(payload = {}) {
   if (obsidianResetButton) {
     const hasCoordinates = Boolean(bot?.obsidian?.config);
     obsidianResetButton.textContent = hasCoordinates ? 'Reset Coordinates' : 'Set Coordinates';
-    obsidianResetButton.disabled = state.currentUser?.role !== 'admin';
+    obsidianResetButton.disabled = !canOperateBots();
   }
   const obsidianConfig = bot?.obsidian?.config || null;
   const coordX = $('#obsidianCoordX');
@@ -15217,7 +15542,7 @@ function renderAdminControlState(payload = {}) {
   }
   const coordinateEditor = $('#obsidianCoordinateEditor');
   if (coordinateEditor) {
-    coordinateEditor.hidden = state.currentUser?.role !== 'admin'
+    coordinateEditor.hidden = !canOperateBots()
       || (activeAccountIsPrimary() && state.obsidianStatsScope === 'all')
       || !state.obsidianCoordinateEditorOpen;
   }
@@ -15314,7 +15639,7 @@ function setButtonBusyState(commandType) {
 
 function scheduleAdminControlRefresh(delayMs = 1800) {
   setTimeout(() => {
-    if (state.currentUser?.role === 'admin') {
+    if (canOperateBots()) {
       Promise.all([loadAll(), loadAdminControlState({ force: true })]).catch(() => {});
     }
   }, delayMs);
@@ -15333,7 +15658,7 @@ function handleTooltipMove(button) {
 }
 
 async function loadAdminControlState({ force = false } = {}) {
-  if (state.currentUser?.role !== 'admin') return;
+  if (!canOperateBots()) return;
   if (state.adminControlLoading) return;
   if (!force && state.adminControlState && Date.now() - state.adminControlRefreshedAt < 3_000) return;
   const accountId = state.activeAccountId;
@@ -15376,7 +15701,7 @@ async function handleAdminUserAction(event) {
 async function handleAdminBotCommand(event) {
   const button = event.target.closest('[data-bot-command]');
   if (!button) return;
-  if (state.currentUser?.role !== 'admin') return;
+  if (!canOperateBots()) return;
 
   const commandType = button.dataset.botCommand;
   const body = { commandType };
@@ -15491,7 +15816,7 @@ async function queueAdminCommand(commandType, payload = {}) {
 async function handleAdminControlAction(event) {
   const button = event.target.closest('[data-admin-control-action]');
   if (!button) return;
-  if (state.currentUser?.role !== 'admin') return;
+  if (!canOperateBots()) return;
 
   const action = button.dataset.adminControlAction;
   const payload = {};
@@ -15909,7 +16234,7 @@ async function openPushDestination(destination = null, player = null, accountId 
   pageUrl.searchParams.delete('push');
   pageUrl.searchParams.delete('player');
   pageUrl.searchParams.delete('accountId');
-  history.replaceState({}, '', `${pageUrl.pathname}${pageUrl.search}${pageUrl.hash}`);
+  history.replaceState({}, '', `${pageUrl.pathname}${pageUrl.search}${window.location.hash}`);
 }
 
 function notificationCard(item) {
@@ -15919,6 +16244,7 @@ function notificationCard(item) {
     <p>${escapeHtml(item.message)}</p>
     <small>${escapeHtml(item.eventType)} · ${formatDate(item.createdAt)}${item.occurrenceCount > 1 ? ` · repeated ${item.occurrenceCount}x` : ''}</small>
     ${unread ? `<button class="ghost-button" type="button" data-notification-read="${item.id}">Mark read</button>` : ''}
+    ${item.status === 'active' ? `<button class="ghost-button" type="button" data-notification-resolve="${item.id}">Resolve</button>` : ''}
   </article>`;
 }
 
@@ -15990,6 +16316,19 @@ async function markNotificationRead(event) {
   if (!button) return;
   await postJson('/api/notifications/read', { ids: [button.dataset.notificationRead] });
   await loadNotifications();
+}
+
+async function resolveNotification(event) {
+  const button = event.target.closest('[data-notification-resolve]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await postJson('/api/notifications/resolve', { ids: [button.dataset.notificationResolve] });
+    await loadNotifications();
+  } catch (err) {
+    button.disabled = false;
+    setBanner(`Could not resolve the problem: ${err.message}`);
+  }
 }
 
 async function saveNotificationRule(event) {
@@ -16558,6 +16897,7 @@ async function loadPlayerStats({ force = false } = {}) {
   }).then(payload => {
     if (accountId !== state.activeAccountId) return false;
     renderPlayerStats(payload);
+    markPanelLoaded('players');
     state.playerStatsLoadedAt = Date.now();
     state.playerStatsAccountId = accountId;
     return true;
@@ -16578,7 +16918,7 @@ async function refreshLiveDashboard() {
   try {
     if (Date.now() - state.accountsRefreshedAt >= 5_000) loadAccounts().catch(() => {});
     const obsidianLivePath = `/api/obsidian/live?scope=${encodeURIComponent(
-      activeAccountIsPrimary() && state.currentUser?.role === 'admin' ? state.obsidianStatsScope : 'personal'
+      activeAccountIsPrimary() && canOperateBots() ? state.obsidianStatsScope : 'personal'
     )}`;
     const [payload, liveObsidian] = await Promise.all([
       fetchJson('/api/live-dashboard'),
@@ -16619,8 +16959,25 @@ function hasActiveTextSelectionWithin(container) {
   return [selection.anchorNode, selection.focusNode].some(node => node && container.contains(node));
 }
 
+// TPS and nearby sightings, shown on two sections only. Events arrive far more
+// often than the numbers change, so the 30 KB answer is asked for sparingly.
+const SERVER_STATS_REFRESH_MS = 14_000;
+
+async function refreshServerStats() {
+  if (!state.currentUser || !['server', 'players'].includes(state.activeTab)) return;
+  if (Date.now() - state.serverStatsRefreshedAt < SERVER_STATS_REFRESH_MS) return;
+  state.serverStatsRefreshedAt = Date.now();
+  try {
+    renderServerStats(await fetchJson('/api/server-stats'));
+    markPanelLoaded('server');
+  } catch (error) {
+    state.serverStatsRefreshedAt = 0;
+    throw error;
+  }
+}
+
 async function refreshPlayersFromEvent({ forcePlayerStats = false } = {}) {
-  const serverRequest = fetchJson('/api/server-stats').then(renderServerStats);
+  const serverRequest = refreshServerStats();
   const playerRequest = state.activeTab === 'players'
     ? loadPlayerStats({ force: forcePlayerStats })
     : Promise.resolve();
@@ -16706,10 +17063,11 @@ function handleRealtimeEvent(event) {
     queueRealtimeRefresh('notifications', async () => {
       await loadNotificationCount();
       if (state.activeTab === 'notifications') await loadNotifications();
+      if (state.activeTab === 'overview') await loadOverviewProblems();
     });
   } else if (type === 'resource_request_updated' && state.currentUser?.role === 'admin') {
     queueRealtimeRefresh('resource-requests', loadRequestCount, 100);
-  } else if (type === 'admin_control_updated' && state.currentUser?.role === 'admin') {
+  } else if (type === 'admin_control_updated' && canOperateBots()) {
     queueRealtimeRefresh('admin-control', async () => {
       await loadAdminControlState();
       if (state.activeTab === 'admin' && eventPayload.source !== 'bot_status') await loadAdminSystemLogs();
@@ -16808,11 +17166,23 @@ async function loadAll({ force = false, switchGeneration = state.accountSwitchGe
         fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}`, { signal }).then(payload => {
           if (isCurrentSync() && !state.chatContextMessageId && !state.chatSearchQuery) renderLiveChat(payload);
         }),
-        fetchJson('/api/bot-stats', { signal }).then(renderIfCurrent(renderBotStats)),
-        fetchJson('/api/kill-aura', { signal }).then(renderIfCurrent(renderKillAura)),
-        fetchJson('/api/stone-miner', { signal }).then(renderIfCurrent(renderStoneMiner)),
-        ...(state.currentUser?.role === 'admin'
-          ? [fetchJson('/api/trader', { signal }).then(renderIfCurrent(renderTrader))]
+        fetchJson('/api/bot-stats', { signal }).then(renderIfCurrent(payload => {
+          renderBotStats(payload);
+          markPanelLoaded('bot');
+        })),
+        fetchJson('/api/kill-aura', { signal }).then(renderIfCurrent(payload => {
+          renderKillAura(payload);
+          markPanelLoaded('kill-aura');
+        })),
+        fetchJson('/api/stone-miner', { signal }).then(renderIfCurrent(payload => {
+          renderStoneMiner(payload);
+          markPanelLoaded('stone-miner');
+        })),
+        ...(canOperateBots()
+          ? [fetchJson('/api/trader', { signal }).then(renderIfCurrent(payload => {
+            renderTrader(payload);
+            markPanelLoaded('trader');
+          }))]
           : []),
         Promise.all([ensureItemIcons(), fetchJson(obsidianStatsPath(), { signal })]).then(([, payload]) => {
           if (!isCurrentSync()) return;
@@ -16821,8 +17191,13 @@ async function loadAll({ force = false, switchGeneration = state.accountSwitchGe
             return;
           }
           renderObsidian(payload);
+          markPanelLoaded('obsidian');
         }),
-        fetchJson('/api/server-stats', { signal }).then(renderIfCurrent(renderServerStats))
+        fetchJson('/api/server-stats', { signal }).then(renderIfCurrent(payload => {
+          state.serverStatsRefreshedAt = Date.now();
+          renderServerStats(payload);
+          markPanelLoaded('server');
+        }))
       ];
       if (state.activeTab === 'players') {
         sectionLoads.push(loadPlayerStats());
@@ -16837,7 +17212,7 @@ async function loadAll({ force = false, switchGeneration = state.accountSwitchGe
       if (failed) throw failed.reason;
       if (state.currentUser?.role === 'admin') await Promise.all([loadNotificationCount(), loadRequestCount()]);
       if (!isCurrentSync()) return false;
-      if (state.currentUser?.role === 'admin') {
+      if (canOperateBots()) {
         await loadAdminControlState();
         if (state.activeTab === 'admin') {
           await Promise.all([loadAdminSystemLogs(), loadAdminUsers({ showLoading: false })]);
@@ -16910,8 +17285,9 @@ applyTheme(localStorage.getItem('wm-theme') || 'light');
 initializeCollapsibleSections();
 setAuthMode('login');
 $$('.tab-button[data-tab]').forEach(button => {
-  button.addEventListener('click', () => setActiveTab(button.dataset.tab));
+  button.addEventListener('click', () => setActiveTab(button.dataset.tab, { history: 'push' }));
 });
+window.addEventListener('popstate', handleTabAddressChange);
 $('#authForm').addEventListener('submit', handleAuthSubmit);
 $('#authPassword').addEventListener('input', event => updatePasswordStrength('#authPasswordStrength', event.currentTarget.value));
 $('#authModeToggle').addEventListener('click', () => transitionAuthMode(state.authMode === 'login' ? 'register' : 'login'));
@@ -16938,7 +17314,7 @@ $('#accountSwitcher')?.addEventListener('click', event => {
 });
 $('#accountSwitcherList')?.addEventListener('dragstart', event => {
   const avatar=event.target.closest('[data-account-id]');
-  if (!avatar || avatar.dataset.accountPrimary === 'true' || state.accountReorderPending) {
+  if (!avatar || avatar.dataset.accountPrimary === 'true' || state.accountReorderPending || state.currentUser?.role !== 'admin') {
     event.preventDefault();
     return;
   }
@@ -17001,12 +17377,22 @@ document.addEventListener('pointerdown', event => {
   if (!event.target.closest('#accountSwitcher') && !insideMenu) setMobileAccountSwitcherOpen(false);
 });
 $('#adminUsersRefresh')?.addEventListener('click', loadAdminUsers);
+$('#overviewBots')?.addEventListener('click', event => openOverviewBot(event).catch(error => setBanner(error.message)));
+$('#playerComparisonForm')?.addEventListener('submit', comparePlayers);
+$('#playerComparisonForm')?.addEventListener('input', handleComparisonInput);
+$('#playerComparison')?.addEventListener('click', event => {
+  const player = event.target.closest('[data-comparison-player]');
+  if (player) openPlayerProfile(player.dataset.comparisonPlayer);
+});
 $('#adminPlayersRefresh')?.addEventListener('click', () => {
   loadAdminPlayers({ showLoading: false, preserveScroll: true });
   loadAdminPlayerInfoCollection({ force: true });
 });
 $('#adminPlayersSort')?.addEventListener('change', event => {
   state.adminPlayersSort = event.target.value;
+  // Names read from A, everything else from the most
+  state.adminPlayersDirection = ['nickname', 'uuid'].includes(event.target.value) ? 'asc' : 'desc';
+  if ($('#adminPlayersDirection')) $('#adminPlayersDirection').value = state.adminPlayersDirection;
   loadAdminPlayers({ offset: 0 });
 });
 $('#adminPlayersDirection')?.addEventListener('change', event => {
@@ -17080,6 +17466,7 @@ $('#notificationSeverityFilter')?.addEventListener('change', loadNotifications);
 $('#notificationEventFilter')?.addEventListener('change', loadNotifications);
 $('#notificationUnreadFilter')?.addEventListener('change', loadNotifications);
 $('#activeNotifications')?.addEventListener('click', markNotificationRead);
+$('#activeNotifications')?.addEventListener('click', resolveNotification);
 $('#notificationHistory')?.addEventListener('click', markNotificationRead);
 $('#notificationRules')?.addEventListener('submit', saveNotificationRule);
 $('#obsidianGoalForm')?.addEventListener('submit', saveObsidianGoal);
@@ -17459,6 +17846,10 @@ document.addEventListener('error', event => {
   if (accountImage) {
     accountImage.closest('.account-avatar')?.classList.add('avatar-image-failed');
     accountImage.remove();
+    return;
+  }
+  if (event.target.classList?.contains('admin-player-avatar')) {
+    event.target.style.visibility = 'hidden';
     return;
   }
   const minecraftMobImage = event.target.closest?.('[data-minecraft-mob-icon]');

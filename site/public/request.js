@@ -201,7 +201,7 @@ function renderAccount() {
   const session = state.session;
   if (session?.requester) {
     const avatar = session.requester.avatarUrl
-      ? `<img src="${escapeHtml(session.requester.avatarUrl)}" alt="">`
+      ? `<img src="${escapeHtml(session.requester.avatarUrl)}" data-fallback="" alt="">`
       : '<span class="account-avatar"></span>';
     $('#accountArea').innerHTML = `<div class="account-chip">${avatar}<span>${escapeHtml(session.requester.displayName)}</span></div><button id="requestLogout" class="ghost-button" type="button">Log out</button>`;
     $('#requestLogout').addEventListener('click', logout);
@@ -281,7 +281,9 @@ function deliveryCoordinatesFromCard(card, required) {
 
 function adminRequestCard(request) {
   const requester = request.requester || {};
-  const avatar = requester.avatarUrl ? `<img src="${escapeHtml(requester.avatarUrl)}" alt="">` : '';
+  // Discord addresses die once the person changes their picture: the Minecraft head stands in
+  const head = `/api/minecraft-avatar?username=${encodeURIComponent(request.minecraftUsername || 'Steve')}`;
+  const avatar = `<img src="${escapeHtml(requester.avatarUrl || head)}" data-fallback="${escapeHtml(head)}" alt="">`;
   const locked = ['ready', 'notified', 'completed', 'cancelled'].includes(request.status);
   const coordinates = parseDeliveryCoordinates(request.deliveryCoordinates);
   const coordinateLock = locked ? ' disabled' : '';
@@ -486,6 +488,15 @@ updateTopbarStuck();
 $('#refreshRequests').addEventListener('click', () => loadRequests().catch(error => showMessage(error.message, true)));
 $('#refreshAdmin').addEventListener('click', () => loadAdminRequests().catch(error => showMessage(error.message, true)));
 $('#adminStatusFilter').addEventListener('change', () => loadAdminRequests().catch(error => showMessage(error.message, true)));
+// Image errors do not bubble: caught on the way down, for the list and the dialog alike
+document.addEventListener('error', event => {
+  const image = event.target;
+  if (image.tagName !== 'IMG' || image.dataset.fallback == null) return;
+  const { fallback } = image.dataset;
+  delete image.dataset.fallback;
+  if (!fallback || image.getAttribute('src') === fallback) image.remove();
+  else image.src = fallback;
+}, true);
 $('#adminRequestList').addEventListener('click', event => {
   const opener = event.target.closest('[data-admin-open]');
   if (!opener) return;

@@ -1160,6 +1160,8 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
       where.push(`kind = 'MARKER' AND name = $${params.length} AND marker_color IS NULL`);
       return;
     }
+    // Signs outnumber everything else twenty to one: the whole list can leave them out
+    if (kind === 'NOT_SIGN') { where.push("kind <> 'SIGN'"); return; }
     if (KINDS.includes(kind)) { params.push(kind); where.push(`kind = $${params.length}`); }
     // One kind of marker: "Shulker Box", or the ones made on the site's map
     if (kind === 'MARKER' && name === SITE_MARKERS) where.push('marker_color IS NOT NULL');

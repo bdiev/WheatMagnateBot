@@ -8,7 +8,7 @@ const appSource = fs.readFileSync(path.resolve(__dirname, '..', 'public', 'app.j
 const styleSource = fs.readFileSync(path.resolve(__dirname, '..', 'public', 'styles.css'), 'utf8');
 const serverSource = fs.readFileSync(path.resolve(__dirname, '..', 'server.js'), 'utf8');
 
-assert.match(appSource, /account\.isDefault[\s\S]*?account-avatar-pinned[\s\S]*?draggable="\$\{!pinned\}"/,
+assert.match(appSource, /account\.isDefault[\s\S]*?account-avatar-pinned[\s\S]*?draggable="\$\{reorderable\}"/,
   'the primary account is pinned while secondary avatars are draggable');
 assert.match(appSource, /persistAccountOrder[\s\S]*?\/api\/accounts\/reorder[\s\S]*?orderedSecondaryIds/,
   'drag and menu ordering is persisted through the account reorder endpoint');

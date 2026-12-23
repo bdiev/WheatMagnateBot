@@ -41,12 +41,11 @@ function testNavigationPreferencesAreNormalized() {
     order: ['settings', 'chat', 'settings', 'unknown']
   });
   assert.deepEqual(value.visibility, { chat: false }, 'only valid boolean visibility settings may be stored');
-  assert.equal(value.order[0], 'settings');
-  assert.equal(value.order[1], 'chat');
+  assert.deepEqual(value.order.slice(0, 3), ['overview', 'settings', 'chat'], 'Overview, added later, opens a saved order');
   assert.equal(new Set(value.order).size, value.order.length, 'navigation order must not contain duplicates');
   assert.equal(value.order.includes('unknown'), false);
   const saved = normalizeNavigationPreferences({ order: ['obsidian', 'chat', 'bot', 'kill-aura', 'server'] });
-  assert.deepEqual(saved.order.slice(0, 5), ['obsidian', 'stone-miner', 'trader', 'pearl-loader', 'chat'], 'Stone Miner joins a saved order after Obsidian Farm, Trader after it, and Pearl Loader after Trader');
+  assert.deepEqual(saved.order.slice(0, 6), ['overview', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'chat'], 'Stone Miner joins a saved order after Obsidian Farm, Trader after it, and Pearl Loader after Trader');
 }
 
 function testRateLimit() {

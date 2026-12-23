@@ -20,7 +20,7 @@ assert.match(appSource, /function obsidianStatsPath\(\)[\s\S]*?scope=/,
   'every Obsidian statistics refresh uses the selected scope');
 assert.match(appSource, /function updateObsidianStatsScopeVisibility\(\)[\s\S]*?role === 'admin'[\s\S]*?activeAccountIsPrimary\(\)[\s\S]*?state\.activeTab === 'obsidian'/,
   'the switch is visible only to an admin on the primary Obsidian page');
-assert.match(appSource, /function updateObsidianFarmControlsVisibility\(scope = state\.obsidianStatsScope\)[\s\S]*?scope === 'all'[\s\S]*?adminCarousel\.hidden = state\.currentUser\?\.role !== 'admin' \|\| aggregate/,
+assert.match(appSource, /function updateObsidianFarmControlsVisibility\(scope = state\.obsidianStatsScope\)[\s\S]*?scope === 'all'[\s\S]*?adminCarousel\.hidden = !canOperateBots\(\) \|\| aggregate/,
   'Farm Power, Search Radius and Coordinates controls are hidden in All Bots scope');
 assert.match(htmlSource, /id="obsidianSupplyPanels"[\s\S]*?Bot Inventory Supplies[\s\S]*?Supply Barrel/,
   'the two personal supply panels share a stable visibility container');

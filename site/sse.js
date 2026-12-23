@@ -2,7 +2,8 @@
 
 const { EventEmitter } = require('node:events');
 
-const ADMIN_EVENTS = new Set(['notification_created', 'admin_control_updated']);
+const ADMIN_EVENTS = new Set(['notification_created']);
+const OPERATOR_EVENTS = new Set(['admin_control_updated']);
 
 class SseHub extends EventEmitter {
   constructor({ maxConnectionsPerUser = 3, heartbeatMs = 25_000 } = {}) {
@@ -104,6 +105,7 @@ class SseHub extends EventEmitter {
 
   canReceive(client, eventType, { roles = null, usernames = null } = {}) {
     if (ADMIN_EVENTS.has(eventType) && client.role !== 'admin') return false;
+    if (OPERATOR_EVENTS.has(eventType) && !['admin', 'operator'].includes(client.role)) return false;
     if (roles && !roles.includes(client.role)) return false;
     if (usernames && !usernames.some(name => String(name).toLowerCase() === client.username.toLowerCase())) return false;
     return true;

@@ -30,7 +30,7 @@ assert.match(server, /NAVIGATION_SECTION_ORDER = Object\.freeze\(\[[^\]]*'stone-
 
 // Its state holds coordinates: administrators only, and the settings are checked
 assert.match(server, /url\.pathname === '\/api\/trader' && req\.method === 'GET'/);
-assert.match(server, /async function getTraderState\(currentUser, url\) \{\s*assertDatabase\(\);\s*assertAdminUser\(currentUser\);/);
+assert.match(server, /async function getTraderState\(currentUser, url\) \{\s*assertDatabase\(\);\s*assertBotOperator\(currentUser\);/);
 assert.match(server, /commandType === 'trader_configure' \? normalizeTraderSettings\(payload\) : payload/);
 
 // Whatever a site user or a chest holds is only ever put on the page escaped

@@ -95,6 +95,12 @@ const DATABASE_EVENT_IDLE_POLL_MS = 5_000;
 const PLAYER_INFO_ACTIVITY_POLL_MS = 10_000;
 let lastDatabaseEventPollAt = 0;
 let playerInfoActivityMarker = { value: null, at: 0 };
+// Playtime checkpoints touch player_playtime on every join, leave and TAB change.
+// On a busy server that is every second, and each event made every open page
+// reload its statistics; a playtime-only change is announced this often at most.
+const PLAYTIME_EVENT_INTERVAL_MS = 15_000;
+let playtimeEventPending = false;
+let lastPlayerInfoEventAt = 0;
 let logRetentionTimer = null;
 let playerPresenceTimer = null;
 let liveDashboardCache = null;
@@ -1791,7 +1797,7 @@ async function commandAccountId(body, currentUser) {
   if (accountId && !account) {
     throw Object.assign(new Error('Minecraft account not found.'), { statusCode:404 });
   }
-  if (account && !account.isDefault && currentUser?.role !== 'admin') throw Object.assign(new Error('Administrator access is required to switch Minecraft accounts.'),{statusCode:403});
+  if (account && !account.isDefault && !canOperateBots(currentUser)) throw Object.assign(new Error('Operator access is required to switch Minecraft accounts.'),{statusCode:403});
   return accountId;
 }
 
@@ -1871,7 +1877,7 @@ async function getLiveObsidianStats(currentUser, url) {
     throw Object.assign(new Error('Invalid Obsidian statistics scope.'), { statusCode:400 });
   }
   if (requestedScope === 'all') {
-    assertAdminUser(currentUser);
+    assertBotOperator(currentUser);
     if (scoped) {
       throw Object.assign(new Error('All-bot statistics are available from the primary account only.'), { statusCode:400 });
     }
@@ -3516,6 +3522,48 @@ async function accountPayloads() {
   });
 }
 
+// The primary bot reports health, food and ping in its own snapshot, not in the
+// runtime state the other bots share; the Overview shows them side by side.
+async function withPrimaryVitals(accounts, database = pool) {
+  const primary = accounts.find(account => account.isDefault);
+  if (!primary || primary.statusPayload?.connected !== true) return accounts;
+  const result = await database.query('SELECT status FROM bot_status_snapshots WHERE id=1').catch(() => ({ rows:[] }));
+  const status = result.rows[0]?.status;
+  if (!status) return accounts;
+  const vitals = Object.fromEntries(['health', 'food', 'ping', 'dimension', 'playerCount']
+    .filter(key => primary.statusPayload[key] == null && status[key] != null)
+    .map(key => [key, status[key]]));
+  return accounts.map(account => account === primary
+    ? { ...account, statusPayload:{ ...account.statusPayload, ...vitals } }
+    : account);
+}
+
+// A Microsoft sign-in code would let its reader link the bot's account: admins only
+function accountForUser(account, user) {
+  if (user?.role === 'admin' || !account.statusPayload) return account;
+  const { deviceCode, verificationUri, ...statusPayload } = account.statusPayload;
+  return { ...account, statusPayload };
+}
+
+// The bots' own accounts hold no presence lease in player_activity, so the
+// leaderboard would show a connected bot as offline.
+function withBotPresence(stats, accounts) {
+  const online = new Set(accounts
+    .filter(account => account.status === 'connected' && account.statusPayload?.connected === true)
+    .map(account => String(account.statusPayload.username || account.username || '').toLowerCase())
+    .filter(Boolean));
+  if (!online.size || !stats?.playtimeLeaderboards) return stats;
+  const mark = rows => (rows || []).map(row => (
+    !row.isOnline && online.has(String(row.username || '').toLowerCase()) ? { ...row, isOnline:true } : row
+  ));
+  const whitelisted = mark(stats.playtimeLeaderboards.whitelisted);
+  return {
+    ...stats,
+    playtimeLeaderboards:{ global:mark(stats.playtimeLeaderboards.global), whitelisted },
+    playtimeLeaderboard:whitelisted
+  };
+}
+
 const MANAGED_RUNTIME_HEARTBEAT_TIMEOUT_MS = 15_000;
 
 // updated_at is stamped by the database clock, so its age is measured against that
@@ -3563,7 +3611,7 @@ async function scopedAccountRuntime(url, currentUser) {
   const account = registry.get(accountId);
   if (!account) throw Object.assign(new Error('Minecraft account not found.'), { statusCode:404 });
   if (account.isDefault) return null;
-  assertAdminUser(currentUser);
+  assertBotOperator(currentUser);
   const stateResult = await pool.query('SELECT status_payload,updated_at,NOW() AS db_now FROM bot_account_runtime_state WHERE account_id=$1::uuid',[accountId]);
   const storedState = stateResult.rows[0];
   const botStatus = freshStoredRuntimePayload(storedState?.status_payload, storedState?.updated_at, runtimeClockNow(storedState))
@@ -3731,10 +3779,10 @@ function stoneMinerDirection(anchor, blocks) {
   return { side, height };
 }
 
-// The setup holds coordinates, so the Trader tab is for administrators
+// The setup holds coordinates, so the Trader tab is for administrators and operators
 async function getTraderState(currentUser, url) {
   assertDatabase();
-  assertAdminUser(currentUser);
+  assertBotOperator(currentUser);
   const scoped = await scopedAccountRuntime(url, currentUser);
   const defaultBotResult = scoped
     ? { rows: [] }
@@ -3954,8 +4002,8 @@ async function handleAccountsApi(req, currentUser, url) {
   if (!collection && !reorder && !match) return null;
   const registry = await getAccountRegistry();
   if (collection && req.method === 'GET') {
-    const accounts = await accountPayloads();
-    return { statusCode:200,payload:{accounts:currentUser?.role === 'admin' ? accounts : accounts.filter(account => account.isDefault)} };
+    const accounts = (await withPrimaryVitals(await accountPayloads())).map(account => accountForUser(account, currentUser));
+    return { statusCode:200,payload:{accounts:canOperateBots(currentUser) ? accounts : accounts.filter(account => account.isDefault)} };
   }
   if (collection && req.method === 'POST') {
     assertAdminUser(currentUser);
@@ -3996,9 +4044,9 @@ async function handleAccountsApi(req, currentUser, url) {
   const accountId = match[1].toLowerCase();
   const account = registry.get(accountId);
   if (!account) throw Object.assign(new Error('Minecraft account not found.'), { statusCode: 404 });
-  if (!account.isDefault && currentUser?.role !== 'admin') throw Object.assign(new Error('Administrator access is required to switch Minecraft accounts.'),{statusCode:403});
+  if (!account.isDefault && !canOperateBots(currentUser)) throw Object.assign(new Error('Operator access is required to switch Minecraft accounts.'),{statusCode:403});
   const action = match[2];
-  if (!action && req.method === 'GET') return { statusCode: 200, payload: { account:(await accountPayloads()).find(item => item.id === accountId) } };
+  if (!action && req.method === 'GET') return { statusCode: 200, payload: { account:accountForUser((await accountPayloads()).find(item => item.id === accountId) || {}, currentUser) } };
   if (!action && req.method === 'PATCH') {
     assertAdminUser(currentUser);
     const changes = cleanAccountInput(await readJsonBody(req, 32 * 1024), { partial:true });
@@ -4035,11 +4083,12 @@ async function handleAccountsApi(req, currentUser, url) {
   }
   if (['status','inventory','obsidian','server-stats'].includes(action) && req.method === 'GET') {
     const states = await accountPayloads();
-    const selected = states.find(item => item.id === accountId);
+    const selected = accountForUser(states.find(item => item.id === accountId) || {}, currentUser);
     return {statusCode:200,payload:{account:selected,data:selected?.statusPayload || null}};
   }
   if (['start','stop','restart','pause','resume','reauthorize'].includes(action) && req.method === 'POST') {
-    assertAdminUser(currentUser);
+    if (action === 'reauthorize') assertAdminUser(currentUser);
+    else assertBotOperator(currentUser);
     if (account.role === 'pearl_loader' && ['start','restart','resume','reauthorize'].includes(action)) {
       throw Object.assign(new Error('Pearl Loader can connect only in response to a player Load request.'), { statusCode:409 });
     }
@@ -6028,6 +6077,26 @@ async function getAdminUsers(currentUser, database = pool) {
   return { users: result.rows.map(publicUser) };
 }
 
+// Operators run the bots day to day: every bot's state, the farm modules, start
+// and stop. People, whitelist, player data, logs and settings stay with admins.
+function canOperateBots(user) {
+  return user?.role === 'admin' || user?.role === 'operator';
+}
+
+function assertBotOperator(currentUser) {
+  if (!canOperateBots(currentUser)) {
+    throw Object.assign(new Error('Operator access required.'), { statusCode: 403 });
+  }
+}
+
+const OPERATOR_BOT_COMMANDS = new Set([
+  'pause', 'resume', 'inventory_move',
+  'obsidian_toggle', 'obsidian_radius_toggle', 'obsidian_reset_coordinates', 'obsidian_set_coordinates',
+  'kill_aura_toggle', 'kill_aura_targets', 'kill_aura_range', 'kill_aura_criticals_toggle',
+  'stone_miner_learn', 'stone_miner_toggle', 'stone_miner_clear',
+  'trader_scan', 'trader_toggle', 'trader_configure'
+]);
+
 function assertAdminUser(currentUser) {
   if (currentUser.role !== 'admin') {
     const err = new Error('Admin access required.');
@@ -6045,12 +6114,12 @@ async function updateAdminUser(currentUser, body) {
     err.statusCode = 400;
     throw err;
   }
-  if (username.toLowerCase() === currentUser.username.toLowerCase() && ['reject', 'remove_admin'].includes(action)) {
+  if (username.toLowerCase() === currentUser.username.toLowerCase() && ['reject', 'remove_admin', 'make_operator'].includes(action)) {
     const err = new Error('You cannot reject or demote your own account.');
     err.statusCode = 400;
     throw err;
   }
-  if (['reject', 'remove_admin'].includes(action)) {
+  if (['reject', 'remove_admin', 'make_operator'].includes(action)) {
     const target = await pool.query(`SELECT role,status FROM site_users WHERE LOWER(username)=LOWER($1)`, [username]);
     if (target.rows[0]?.role === 'admin' && target.rows[0]?.status === 'approved') {
       const admins = await pool.query(`SELECT COUNT(*)::int AS count FROM site_users WHERE role='admin' AND status='approved'`);
@@ -6082,6 +6151,14 @@ async function updateAdminUser(currentUser, body) {
       SET role = 'admin', status = 'approved', approved_by = $1, approved_at = COALESCE(approved_at, NOW())
       WHERE LOWER(username) = LOWER($2)
     `, [currentUser.id, username]);
+  } else if (action === 'make_operator') {
+    await pool.query(`
+      UPDATE site_users
+      SET role = 'operator', status = 'approved', approved_by = $1, approved_at = COALESCE(approved_at, NOW())
+      WHERE LOWER(username) = LOWER($2)
+    `, [currentUser.id, username]);
+  } else if (action === 'remove_operator') {
+    await pool.query(`UPDATE site_users SET role = 'user' WHERE LOWER(username) = LOWER($1) AND role = 'operator'`, [username]);
   } else if (action === 'remove_admin') {
     await pool.query(`UPDATE site_users SET role = 'user' WHERE LOWER(username) = LOWER($1)`, [username]);
   } else {
@@ -6102,9 +6179,10 @@ async function updateAdminUser(currentUser, body) {
 }
 
 async function queueAdminBotCommand(currentUser, body) {
-  assertAdminUser(currentUser);
+  assertBotOperator(currentUser);
 
   const commandType = String(body.commandType || body.command_type || '').trim().toLowerCase();
+  if (!OPERATOR_BOT_COMMANDS.has(commandType)) assertAdminUser(currentUser);
   const allowed = new Set([
     'pause',
     'resume',
@@ -6436,7 +6514,8 @@ async function getAdminSystemLogs(currentUser, url) {
 }
 
 async function getAdminControlState(currentUser, url) {
-  assertAdminUser(currentUser);
+  assertBotOperator(currentUser);
+  const isAdmin = currentUser.role === 'admin';
   const scoped = url ? await scopedAccountRuntime(url, currentUser) : null;
 
   const [
@@ -6501,9 +6580,10 @@ async function getAdminControlState(currentUser, url) {
       }
     };
   }
-  const whitelist = whitelistResult.rows.map(row => row.username);
-  const ignoredChatUsers = ignoredResult.rows.map(row => row.username);
-  const onlinePlayers = onlineResult.rows.map(row => row.username);
+  // Operators get the bot's state only: the player lists belong to admin forms
+  const whitelist = isAdmin ? whitelistResult.rows.map(row => row.username) : [];
+  const ignoredChatUsers = isAdmin ? ignoredResult.rows.map(row => row.username) : [];
+  const onlinePlayers = !isAdmin ? [] : onlineResult.rows.map(row => row.username);
 
   return {
     settings: {
@@ -6545,9 +6625,12 @@ async function getGrowingChildAdmin(currentUser) {
 }
 
 async function getAdminBotCommandResult(currentUser, id) {
-  assertAdminUser(currentUser);
-  const result = await pool.query(`SELECT id,status,result,error,created_at,finished_at FROM bot_commands WHERE id=$1`, [id]);
-  if (!result.rowCount) throw Object.assign(new Error('Bot command not found.'), { statusCode: 404 });
+  assertBotOperator(currentUser);
+  const result = await pool.query(`SELECT id,status,result,error,created_at,finished_at,requested_by FROM bot_commands WHERE id=$1`, [id]);
+  // An operator reads the outcome of their own commands only
+  const readable = result.rowCount && (currentUser.role === 'admin'
+    || String(result.rows[0].requested_by || '').toLowerCase() === currentUser.username.toLowerCase());
+  if (!readable) throw Object.assign(new Error('Bot command not found.'), { statusCode: 404 });
   const row = result.rows[0];
   return { id: String(row.id), status: row.status, result: row.result, error: row.error, createdAt: row.created_at, finishedAt: row.finished_at };
 }
@@ -6598,6 +6681,39 @@ async function markNotificationsRead(currentUser, body) {
   return { ok: true, unreadCount: count.rows[0]?.count || 0 };
 }
 
+async function resolveNotifications(currentUser, body) {
+  assertAdminUser(currentUser);
+  const ids = Array.isArray(body.ids) ? body.ids.map(value => Number(value)).filter(Number.isSafeInteger) : [];
+  if (!ids.length) throw Object.assign(new Error('Choose a problem to resolve.'), { statusCode: 400 });
+  const result = await pool.query(`
+    UPDATE notifications
+    SET status='resolved', resolved_at=NOW(), read_at=COALESCE(read_at,NOW()), read_by=COALESCE(read_by,$1)
+    WHERE id=ANY($2::bigint[]) AND status='active'
+    RETURNING id::text, title
+  `, [currentUser.id, ids]);
+  if (result.rowCount) {
+    await recordSystemLog({
+      level: 'audit', category: 'notifications', actor: currentUser.username,
+      message: `Resolved by hand: ${result.rows.map(row => row.title).join(', ')}`.slice(0, 500),
+      details: { notificationIds: result.rows.map(row => row.id) }
+    });
+  }
+  return { ok: true, resolved: result.rowCount };
+}
+
+// A problem nobody has reported again for a week is over, or its bot no longer
+// runs that module: nothing will ever send its "resolved". If it does come back,
+// it opens as a new problem.
+const STALE_NOTIFICATION_DAYS = 7;
+async function resolveStaleNotifications(database = pool) {
+  const result = await database.query(`
+    UPDATE notifications SET status='resolved', resolved_at=NOW()
+    WHERE status='active' AND last_triggered_at < NOW() - ($1::int * INTERVAL '1 day')
+    RETURNING id
+  `, [STALE_NOTIFICATION_DAYS]);
+  return result.rowCount || 0;
+}
+
 async function getPushSettings(currentUser) {
   return {
     configured: webPushService.configured,
@@ -6609,7 +6725,7 @@ async function getPushSettings(currentUser) {
   };
 }
 
-const NAVIGATION_SECTION_ORDER = Object.freeze(['chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
+const NAVIGATION_SECTION_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
 
 const NAVIGATION_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader' });
 
@@ -6626,6 +6742,7 @@ function normalizeNavigationPreferences(input = {}) {
     // A section added later goes next to its neighbour in a saved order
     const after = NAVIGATION_INSERT_AFTER[section];
     if (after && order.includes(after)) order.splice(order.indexOf(after) + 1, 0, section);
+    else if (section === 'overview') order.unshift(section);
     else order.push(section);
   }
   return { visibility, order };
@@ -6902,7 +7019,7 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, await getPlayerSkins(url));
       return;
     }
-    const isAdminMutation = MUTATING_METHODS.has(req.method) && (url.pathname.startsWith('/api/admin/') || url.pathname === '/api/obsidian' || url.pathname === '/api/notifications/read');
+    const isAdminMutation = MUTATING_METHODS.has(req.method) && (url.pathname.startsWith('/api/admin/') || url.pathname === '/api/obsidian' || url.pathname.startsWith('/api/notifications/'));
     if (isAdminMutation && !enforceRateLimit(req, res, 'admin', currentUser.username, { limit: 60, windowMs: 60_000 })) return;
     if (url.pathname.startsWith('/api/admin/') && !MUTATING_METHODS.has(req.method)
         && !enforceRateLimit(req, res, 'admin_read', adminReadRateLimitSubject(currentUser.username, url.pathname), { limit: 180, windowMs: 60_000 })) return;
@@ -7023,6 +7140,9 @@ async function handleApi(req, res, url) {
     }
     if (url.pathname === '/api/notifications/read' && req.method === 'POST') {
       sendJson(res, 200, await markNotificationsRead(currentUser, await readJsonBody(req))); return;
+    }
+    if (url.pathname === '/api/notifications/resolve' && req.method === 'POST') {
+      sendJson(res, 200, await resolveNotifications(currentUser, await readJsonBody(req))); return;
     }
     if (url.pathname === '/api/push/settings' && req.method === 'GET') {
       sendJson(res, 200, await getPushSettings(currentUser)); return;
@@ -7164,7 +7284,7 @@ async function handleApi(req, res, url) {
         const requestedScope = String(url.searchParams.get('scope') || 'personal').toLowerCase();
         if (!['personal','all'].includes(requestedScope)) throw Object.assign(new Error('Invalid Obsidian statistics scope.'), { statusCode:400 });
         if (requestedScope === 'all') {
-          assertAdminUser(currentUser);
+          assertBotOperator(currentUser);
           if (scoped) throw Object.assign(new Error('All-bot statistics are available from the primary account only.'), { statusCode:400 });
         }
         const localFarm = scoped?.bot?.modules?.obsidianFarm || scoped?.bot?.obsidian || null;
@@ -7194,7 +7314,11 @@ async function handleApi(req, res, url) {
         sendJson(res, 200, { players:{online:0,total:0,seenToday:0,seenWeek:0,seenMonth:0,seenPreviousDay:0,seenPreviousWeek:0,seenPreviousMonth:0},playtimeLeaderboards:{global:[],whitelisted:[]},playtimeLeaderboard:[],milestones:[],newPlayers:[],newPlayersPage:{limit:NEW_PLAYERS_PAGE_LIMIT,offset:0,nextOffset:0,hasMore:false} });
         return;
       }
-      sendJson(res, 200, await getCachedPlayerStats({ force: url.searchParams.get('fresh') === '1' }));
+      const [playerStats, botAccounts] = await Promise.all([
+        getCachedPlayerStats({ force: url.searchParams.get('fresh') === '1' }),
+        accountPayloads().catch(() => [])
+      ]);
+      sendJson(res, 200, withBotPresence(playerStats, botAccounts));
       return;
     }
     if (url.pathname === '/api/new-players' && req.method === 'GET') {
@@ -7308,6 +7432,55 @@ function serveStatic(req, res) {
     res.end(req.method === 'HEAD' ? undefined : body);
     });
   });
+}
+
+function escapeHtmlAttribute(value) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// What Discord and other chats show for a /player/ link. Only facts already on
+// the public page, and none that go stale at once (they keep a preview for hours).
+async function playerPreviewTags(username, database = pool) {
+  let player = null;
+  if (database) {
+    try {
+      const result = await database.query(`
+        SELECT activity.username, activity.registration_at,
+               (SELECT SUM(playtime.total_seconds)::bigint FROM player_playtime playtime
+                WHERE (activity.player_uuid IS NOT NULL AND playtime.player_uuid = activity.player_uuid)
+                   OR (playtime.player_uuid IS NULL AND LOWER(playtime.username) = LOWER(activity.username))) AS total_seconds
+        FROM player_activity activity
+        WHERE LOWER(activity.username) = LOWER($1)
+        ORDER BY COALESCE(activity.last_seen, activity.last_online) DESC NULLS LAST, activity.id DESC
+        LIMIT 1
+      `, [username]);
+      player = result.rows[0] || null;
+    } catch { /* The page still opens with the plain preview. */ }
+  }
+  const name = player?.username || username;
+  const joined = player?.registration_at ? new Date(player.registration_at) : null;
+  const facts = [
+    toInt(player?.total_seconds) > 0 ? `Playtime: ${formatSeconds(toInt(player.total_seconds))}` : '',
+    joined && !Number.isNaN(joined.getTime())
+      ? `Joined: ${new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(joined)}`
+      : ''
+  ].filter(Boolean);
+  const description = facts.join(' · ') || 'Minecraft player profile: sessions, activity, skins and chat.';
+  let origin = 'https://bdiev.org';
+  try {
+    const configured = new URL(process.env.SITE_PUBLIC_URL || origin);
+    if (['http:', 'https:'].includes(configured.protocol)) origin = configured.origin;
+  } catch { /* The default origin is fine. */ }
+  const tags = {
+    'og:type': 'profile', 'og:site_name': 'WheatMagnateBot', 'og:title': name, 'og:description': description,
+    'og:url': `${origin}/player/${encodeURIComponent(username)}`,
+    'og:image': `${origin}/api/minecraft-avatar?username=${encodeURIComponent(name)}&size=128`
+  };
+  return [
+    `<meta name="description" content="${escapeHtmlAttribute(description)}">`,
+    '<meta name="twitter:card" content="summary">',
+    ...Object.entries(tags).map(([property, content]) => `<meta property="${property}" content="${escapeHtmlAttribute(content)}">`)
+  ].join('');
 }
 
 async function requestHandler(req, res) {
@@ -7440,8 +7613,9 @@ async function requestHandler(req, res) {
     if (!match) { sendError(res, 404, 'Player not found.'); return; }
     if (!['GET', 'HEAD'].includes(req.method)) { sendError(res, 405, 'Method not allowed.'); return; }
     const username = match[1];
+    const previewTags = await playerPreviewTags(username);
     const html = (await fs.promises.readFile(path.join(PUBLIC_DIR, 'index.html'), 'utf8'))
-      .replace('<title>WheatMagnateBot</title>', `<title>${username} - WheatMagnateBot</title>`)
+      .replace('<title>WheatMagnateBot</title>', () => `<title>${username} - WheatMagnateBot</title>${previewTags}`)
       .replace('<body>', `<body data-public-player="${username}">`)
       .replace('</head>', '<link rel="stylesheet" href="/public-player.css?v=13"></head>');
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -7533,7 +7707,7 @@ async function pollDatabaseEvents() {
       liveDashboardCache = null;
       liveDashboardCacheAt = 0;
       sseHub.publish('bot_status_updated', { observedAt: next.botStatusAt });
-      sseHub.publish('admin_control_updated', { source: 'bot_status', updatedAt: next.botStatusAt }, { roles: ['admin'] });
+      sseHub.publish('admin_control_updated', { source: 'bot_status', updatedAt: next.botStatusAt }, { roles: ['admin', 'operator'] });
     }
     const joinedPlayers = [...next.players]
       .filter(([key]) => !previous.players.has(key))
@@ -7547,12 +7721,18 @@ async function pollDatabaseEvents() {
     }
     for (const username of joinedPlayers) sseHub.publish('player_joined', { username });
     for (const username of leftPlayers) sseHub.publish('player_left', { username });
-    if (next.playerInfoAt !== previous.playerInfoAt
-      || next.playerInfoObservationAt !== previous.playerInfoObservationAt
+    const playtimeChanged = next.playerInfoAt !== previous.playerInfoAt;
+    const playerInfoChanged = next.playerInfoObservationAt !== previous.playerInfoObservationAt
       || next.playerInfoActivity !== previous.playerInfoActivity
-      || next.playerInfoExclusionAt !== previous.playerInfoExclusionAt) {
+      || next.playerInfoExclusionAt !== previous.playerInfoExclusionAt;
+    if (playtimeChanged || playerInfoChanged) {
       invalidatePlayerStatsCache();
       invalidatePlayerInfoCollectionCache();
+      playtimeEventPending = true;
+    }
+    if (playerInfoChanged || (playtimeEventPending && Date.now() - lastPlayerInfoEventAt >= PLAYTIME_EVENT_INTERVAL_MS)) {
+      playtimeEventPending = false;
+      lastPlayerInfoEventAt = Date.now();
       sseHub.publish('player_info_updated', {
         updatedAt: [next.playerInfoAt, next.playerInfoObservationAt, next.playerInfoExclusionAt]
           .filter(Boolean)
@@ -7580,7 +7760,7 @@ async function pollDatabaseEvents() {
       sseHub.publish('notification_created', { id: next.notificationId }, { roles: ['admin'] });
     }
     if (next.adminControlAt !== previous.adminControlAt) {
-      sseHub.publish('admin_control_updated', { source: 'admin', updatedAt: next.adminControlAt }, { roles: ['admin'] });
+      sseHub.publish('admin_control_updated', { source: 'admin', updatedAt: next.adminControlAt }, { roles: ['admin', 'operator'] });
     }
   } catch (err) {
     if (!lastDatabaseEventErrorAt || Date.now() - lastDatabaseEventErrorAt >= 30_000) {
@@ -7609,6 +7789,7 @@ function startLogRetention() {
   let pending = { total: 0, systemLogs: 0, batches: 0, runs: 0, since: new Date().toISOString() };
   let lastSummaryAt = 0;
   const run = async () => {
+    await resolveStaleNotifications().catch(err => console.error('[Notifications] Stale cleanup failed:', err.message));
     const pruned = await pruneExpiredLogs(pool, retentionConfig);
     pending.total += pruned.total;
     pending.systemLogs += pruned.systemLogs;
@@ -7778,4 +7959,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, assertAdminUser, buildPlayerGameSessions, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, publicUser, registrationDefaults, requestHandler, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword };
+module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };

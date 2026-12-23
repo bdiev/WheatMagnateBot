@@ -27,6 +27,7 @@ function harness() {
   };
   const context = vm.createContext({
     state, $: () => control,
+    canOperateBots: () => ['admin', 'operator'].includes(state.currentUser?.role),
     activeAccountIsPrimary: () => state.activeAccountId === 'primary',
     localStorage: { setItem: (key, value) => saved.push(value) },
     fetchJson: url => { const request = deferred(); requests.push({ url, ...request }); return request.promise; },

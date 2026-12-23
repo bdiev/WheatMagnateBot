@@ -9,7 +9,7 @@ const appSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js')
 const openChatContext = appSource.match(/async function openChatContext\(messageId\) \{[\s\S]*?\n\}/)?.[0] || '';
 assert.ok(openChatContext, 'openChatContext must exist');
 
-assert.match(openChatContext, /state\.chatInitialScrollDone = true;[\s\S]*?setActiveTab\('chat'\)/,
+assert.match(openChatContext, /state\.chatInitialScrollDone = true;[\s\S]*?setActiveTab\('chat'/,
   'a context jump must count as the chat tab initial scroll before the tab opens, so no delayed scroll-to-bottom overrides it');
 assert.match(openChatContext, /const request = \+\+state\.chatContextRequest;[\s\S]*?await fetchJson[\s\S]*?if \(request !== state\.chatContextRequest\) return;/,
   'a slower context response must not replace a newer jump');
