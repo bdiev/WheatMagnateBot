@@ -1,0 +1,226 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const read = file => fs.readFileSync(path.resolve(__dirname, '..', 'public', file), 'utf8').replace(/\r\n/g, '\n');
+const app = read('app.js');
+const html = read('index.html');
+const extract = (start, end) => {
+  const from = app.indexOf(start);
+  const to = app.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, `${start} must exist`);
+  return app.slice(from, to);
+};
+const plain = value => JSON.parse(JSON.stringify(value));
+
+function chatContext() {
+  const store = new Map();
+  const elements = new Map();
+  const context = vm.createContext({
+    console, Intl, Date, TypeError, setTimeout, clearTimeout, dateTimeFormatters: new Map(),
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+    document: { visibilityState: 'visible' },
+    window: {},
+    $: selector => elements.get(selector) || null,
+    $$: () => [],
+    escapeHtml: String,
+    appendReplyTarget: (message, username) => `${message} ${username}`,
+    posts: [],
+    state: {
+      accountTimezone: 'UTC', activeTab: 'chat', currentUser: { id: 7, username: 'boss' },
+      accounts: [{ id: 'a', username: 'WheatBot', statusPayload: { username: 'WheatBot' } }],
+      whisperPlayers: [{ username: 'Zed' }, { username: 'alice' }], activeAccountId: 'a',
+      chatMessages: [], chatPending: [], chatOwnMessageIds: new Set(), chatMuted: [], chatFilter: 'all', chatSentHistory: [],
+      chatHistoryPosition: null, chatCompletion: null, chatInitialized: false, chatInitialScrollDone: true, chatFollowing: true,
+      chatUnreadCount: 0, chatUnreadSeen: true, chatFirstUnreadId: null, chatSearchQuery: '', chatContextMessageId: null
+    }
+  });
+  context.elements = elements;
+  vm.runInContext([
+    extract('function playerProfileMentionPattern()', '// Front view of the skin'),
+    extract('function playerProfileDayKey(value)', '\n}\n') + '\n}\n',
+    extract('const CHAT_FILTERS', 'function highlightChatText('),
+    extract('function chatIsVisible()', 'function clearGameChatReply()')
+  ].join('\n'), context);
+  context.rerenderChat = () => {};
+  return context;
+}
+
+const at = minutes => new Date(Date.UTC(2026, 11, 20, 10, minutes)).toISOString();
+const chat = (id, username, message, minutes, extra = {}) => ({ id: String(id), type: 'chat', username, message, createdAt: at(minutes), ...extra });
+const event = (id, username, kind, minutes) => ({ id: `activity:${id}`, type: 'activity', event: kind, username, createdAt: at(minutes) });
+
+function testRows() {
+  const context = chatContext();
+  const messages = [
+    event(1, 'A', 'join', 0), event(2, 'B', 'leave', 1), event(3, 'C', 'join', 2),
+    chat(10, 'Steve', 'hi WheatBot!', 3), event(4, 'D', 'join', 4),
+    chat(11, 'Greeter', 'welcome', 5, { isBot: true }), chat(12, 'Steve', '!pt', 6),
+    chat(13, 'WheatBot', '[boss] hello', 7), chat(14, 'WheatBot', 'Playtime: 3d', 8),
+    { id: '15', type: 'server', username: 'SERVER', message: 'Restart', createdAt: at(9) }, chat(16, 'Loud', 'WheatBots', 10)
+  ];
+  const rows = () => plain(context.buildChatItems(messages, context.chatViewOptions())).map(item => item.id);
+  assert.deepEqual(rows(), ['activity-group:activity:1:3', '10', 'activity:4', '11', '12', '13', '14', '15', '16'],
+    'joins and leaves in a row are one row, a single one stays as it is');
+  context.state.chatFilter = 'people';
+  assert.deepEqual(rows(), ['10', '13', '16'], 'people only: no bots, commands, events or notices, but what site users wrote');
+  context.state.chatFilter = 'mentions';
+  assert.deepEqual(rows(), ['10'], 'only the whole name of a bot is a mention');
+  context.state.chatFilter = 'all';
+  context.state.chatMuted = ['steve', 'D'];
+  assert.deepEqual(rows(), ['activity-group:activity:1:3', '11', '13', '14', '15', '16']);
+  context.state.chatSearchQuery = 'hi';
+  assert.equal(rows().length, 9, 'a search shows muted players too');
+  context.state.chatSearchQuery = '';
+
+  context.state.chatMuted = [];
+  context.state.chatFirstUnreadId = '13';
+  context.state.chatPending = [{ key: 1, status: 'sending', username: 'WheatBot', message: 'x', createdAt: at(11) }];
+  assert.deepEqual(rows().slice(-6), ['unread:13', '13', '14', '15', '16', 'pending:1:sending']);
+
+  assert.equal(context.chatContinuationKey([chat(1, 'Steve', 'a', 0), chat(2, 'steve', 'b', 4)], 1), 'steve');
+  assert.equal(context.chatContinuationKey([chat(1, 'Steve', 'a', 0), chat(2, 'Steve', 'b', 6)], 1), null, 'later messages show the name and time again');
+  assert.equal(context.chatNameColor('Steve'), context.chatNameColor('steve'));
+  assert.match(context.chatNameColor('Steve'), /^hsl\(\d+ 65% 72%\)$/);
+}
+
+function testUnread() {
+  const context = chatContext();
+  const { state } = context;
+  const fresh = [chat(20, 'Steve', 'one', 1), event(9, 'A', 'join', 1), chat(21, 'Alex', 'two', 2)];
+  const list = { clientHeight: 100, scrollHeight: 100, scrollTop: 0 };
+  context.elements.set('#chatList', list);
+  context.noteUnreadChatMessages(fresh, '19');
+  assert.equal(state.chatUnreadCount, 0, 'read while the reader looks at the bottom');
+  state.chatAway = true;
+  context.noteUnreadChatMessages(fresh, '19');
+  assert.deepEqual([state.chatUnreadCount, state.chatFirstUnreadId], [2, '20']);
+  context.noteUnreadChatMessages([chat(22, 'Steve', 'three', 3)], '21');
+  assert.deepEqual([state.chatUnreadCount, state.chatFirstUnreadId], [3, '20'], 'the line stays before the first unread message');
+  state.chatUnreadSeen = true;
+  state.chatMuted = ['Steve'];
+  context.noteUnreadChatMessages([chat(23, 'Steve', 'x', 4), chat(24, 'Alex', 'y', 4)], '22');
+  assert.deepEqual([state.chatUnreadCount, state.chatFirstUnreadId], [1, '24'], 'muted players are not counted');
+}
+
+async function testSending() {
+  const context = chatContext();
+  const { state } = context;
+  const pending = { key: 1, text: 'hello  there', message: '[boss] hello  there', accountId: 'a', afterId: '50' };
+  state.chatPending.push(pending);
+  context.postJson = async (url, body) => { context.posts.push([url, body]); };
+  await context.sendPendingChatMessage(pending);
+  assert.equal(pending.status, 'sent');
+  assert.deepEqual(plain(context.posts), [['/api/chat/send', { message: 'hello  there', accountId: 'a' }]]);
+  context.confirmPendingChatMessages([chat(49, 'WheatBot', '[boss] hello there', 1)]);
+  assert.equal(state.chatPending.length, 1, 'an older copy of the same words is not this message');
+  context.confirmPendingChatMessages([chat(51, 'WheatBot', '[boss] hello there', 1)]);
+  assert.equal(state.chatPending.length, 0);
+  assert.equal(state.chatOwnMessageIds.has('51'), true);
+
+  const failing = { key: 2, text: 'x', message: '[boss] x', accountId: 'a', afterId: '51' };
+  state.chatPending.push(failing);
+  context.postJson = async () => { throw new Error('Too many requests.'); };
+  await context.sendPendingChatMessage(failing);
+  assert.deepEqual([failing.status, failing.error], ['failed', 'Too many requests.'], 'a failure is shown in the chat');
+  context.postJson = async () => { throw new TypeError('Failed to fetch'); };
+  await context.sendPendingChatMessage(failing);
+  assert.equal(failing.error, 'no connection to the site');
+  context.discardPendingChatMessage('2');
+  assert.equal(state.chatPending.length, 0);
+}
+
+function testInput() {
+  const context = chatContext();
+  const { state } = context;
+  const input = {
+    value: '', selectionStart: 0, selectionEnd: 0,
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  };
+  const counter = { hidden: true, textContent: '', classList: { toggle() {} } };
+  context.elements.set('#gameChatInput', input);
+  context.elements.set('#gameChatCounter', counter);
+  const press = (key, extra = {}) => {
+    let prevented = false;
+    context.handleGameChatKeydown({ key, currentTarget: input, preventDefault() { prevented = true; }, ...extra });
+    return prevented;
+  };
+  const type = value => { input.value = value; input.setSelectionRange(value.length, value.length); context.endChatCompletion(); };
+
+  state.chatMessages = [chat(1, 'Alex', 'a', 0), chat(2, 'Alfred', 'b', 1)];
+  assert.equal(press('Tab'), false, 'an empty input leaves Tab to the page');
+  type('hey al');
+  assert.equal(press('Tab'), true);
+  assert.equal(input.value, 'hey Alfred', 'who wrote last comes first');
+  press('Tab');
+  press('Tab');
+  assert.equal(input.value, 'hey alice');
+  press('Tab', { shiftKey: true });
+  assert.equal(input.value, 'hey Alex');
+  type('ze');
+  assert.equal(press('Tab'), true);
+  assert.equal(input.value, 'Zed');
+  assert.equal(press('Tab'), false, 'a complete name leaves Tab to the page');
+  type('nobody');
+  assert.equal(press('Tab'), false);
+
+  state.chatSentHistory = ['one', 'two'];
+  type('draft');
+  assert.equal(press('ArrowUp'), false, 'a half-written message is kept');
+  type('');
+  press('ArrowUp');
+  press('ArrowUp');
+  press('ArrowUp');
+  assert.equal(input.value, 'one');
+  press('ArrowDown');
+  assert.equal(input.value, 'two');
+  press('ArrowDown');
+  assert.equal(input.value, '');
+
+  type('x'.repeat(179));
+  context.updateChatCounter();
+  assert.equal(counter.hidden, true);
+  state.chatReply = { username: 'Steve' };
+  context.updateChatCounter();
+  assert.deepEqual([counter.hidden, counter.textContent], [false, '185/240'], 'the name added by a reply counts');
+}
+
+function testPreferences() {
+  const context = chatContext();
+  context.renderChatToolbar = () => {};
+  context.showChatNotice = () => {};
+  context.setChatPlayerMuted('JNICALL', true);
+  context.setChatPlayerMuted('jnicall', true);
+  assert.deepEqual(plain(context.state.chatMuted), ['jnicall']);
+  context.state.chatMuted = [];
+  context.loadChatPreferences();
+  assert.deepEqual(plain(context.state.chatMuted), ['jnicall'], 'kept for this user');
+  context.state.currentUser = { id: 8 };
+  context.loadChatPreferences();
+  assert.deepEqual(plain(context.state.chatMuted), [], 'and for nobody else');
+}
+
+function testWiring() {
+  for (const id of ['chatToolbar', 'chatLoadOlder', 'chatMutedToggle', 'chatMutedList', 'chatUnreadCount', 'chatNotice', 'chatSuggestions', 'gameChatCounter']) {
+    assert.equal(html.split(`id="${id}"`).length, 2, `#${id} must exist once`);
+  }
+  const loadAll = extract('async function loadAll(', 'async function ensureItemIcons()');
+  assert.match(loadAll, /refreshChatFromEvent\(\)/);
+  assert.doesNotMatch(loadAll, /\/api\/chat\?limit/, 'a full refresh asks only for what is new in the chat');
+  assert.match(app, /resumeChatView\(\)\.finally\(\(\) => loadAll\(\)/, 'back on the page, the chat comes before the other sections');
+  assert.doesNotMatch(extract('async function handleGameChatSubmit(', 'function updateNotificationBadge('), /setBanner/, 'sending must report in the chat, not in the console');
+}
+
+(async () => {
+  testRows();
+  testUnread();
+  await testSending();
+  testInput();
+  testPreferences();
+  testWiring();
+  console.log('Chat feed UI tests passed.');
+  process.exit(0);
+})().catch(error => { console.error(error); process.exit(1); });

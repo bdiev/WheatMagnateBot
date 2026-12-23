@@ -66,7 +66,7 @@ assert.match(serverSource, /const pageLimit = aroundId \? limit : limit \+ 1/,
   'chat pages must fetch one extra row to report whether older history exists');
 assert.match(serverSource, /\(\$3::bigint IS NULL OR id < \$3::bigint\)/,
   'search pagination must continue before the exact message ID');
-assert.match(serverSource, /if \(beforeId\)[\s\S]*messages: page\.messages[\s\S]*hasMore: page\.hasMore[\s\S]*nextBeforeId: page\.nextBeforeId/,
+assert.match(serverSource, /if \(beforeId\)[\s\S]*messages: \[\.\.\.page\.messages, \.\.\.activity\][\s\S]*hasMore: page\.hasMore[\s\S]*nextBeforeId: page\.nextBeforeId/,
   'older archive pages must avoid recalculating dashboard analytics');
 assert.match(serverSource, /WHERE is_visible = TRUE[\s\S]*?AND id <= \$2::bigint/, 'chat API must load visible messages before the exact message ID');
 assert.match(serverSource, /WHERE is_visible = TRUE[\s\S]*?AND id > \$2::bigint/, 'chat API must load visible messages after the exact message ID');
@@ -128,7 +128,7 @@ assert.match(
 assert.match(botSource, /const isSystemMessage = isMinecraftSystemUsername\(username\);[\s\S]*if \(isSummary && isSystemMessage\) return true;[\s\S]*recordGameChatMessage/,
   'server flood summaries must be rejected before database and Discord delivery');
 assert.match(serverSource, /SUM\(messages\.message_count\)::bigint AS count/,
-  'Top Chatters must count every message suppressed by flood protection');
+  'Top Chatters must weigh rows by their message count');
 const playerProfileSource = serverSource.match(/async function getPlayerProfile[\s\S]*?const ADMIN_PLAYER_EDITABLE_FIELDS/)?.[0] || '';
 assert.ok(
   playerProfileSource.includes("AND message !~ '^Skipped [0-9]+ (message|messages) due to chat flooding\\\\.$'"),
@@ -231,7 +231,7 @@ assert.match(serverSource, /playerUuid: row\.player_uuid \|\| null/,
   'chat API must expose the recorded player UUID for stable skin resolution');
 assert.match(fs.readFileSync(path.join(root, 'site', 'minecraft-avatar.js'), 'utf8'), /const cacheKey = `v\d+:\$\{identity\}:\$\{textureHash \|\| 'unknown'\}`/,
   'avatar cache must not reuse an image after the player skin texture changes');
-assert.match(appSource, /function chatMessageUsernameKey\(message\) \{\s*if \(message\.type === 'activity' \|\| message\.type === 'flood' \|\| message\.type === 'server'\) return null;[\s\S]*?previousChatUsername = chatMessageUsernameKey\(message\)/,
+assert.match(appSource, /function chatMessageUsernameKey\(message\) \{\s*if \(message\.type === 'activity' \|\| message\.type === 'flood' \|\| message\.type === 'server'\) return null;[\s\S]*?function chatContinuationKey[\s\S]*?chatMessageUsernameKey\(previous\)/,
   'join, leave, flood, and server notices must end the current player message group');
 assert.match(stylesSource, /\.chat-message\.chat-activity\s*\{[^}]*grid-template-columns:\s*minmax\(0, max-content\) max-content;/s,
   'mobile join and leave events must use their own compact status-row layout');

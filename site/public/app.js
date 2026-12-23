@@ -209,6 +209,24 @@ const state = {
   chatMessageIds: new Set(),
   chatInitialized: false,
   chatLatestId: null,
+  chatLatestEventId: null,
+  chatRenderedIds: [],
+  chatFilter: 'all',
+  chatFilterPages: 0,
+  chatMuted: [],
+  chatPending: [],
+  chatPendingKey: 0,
+  chatOwnMessageIds: new Set(),
+  chatFollowing: true,
+  chatAway: false,
+  chatFirstUnreadId: null,
+  chatUnreadCount: 0,
+  chatUnreadSeen: true,
+  chatSentHistory: [],
+  chatHistoryPosition: null,
+  chatCompletion: null,
+  chatSummaryLoading: false,
+  liveChatsPolling: false,
   chatInitialScrollDone: false,
   authMode: 'login',
   csrfToken: null,
@@ -1198,6 +1216,14 @@ function updateChatScrollButton() {
   if (!list || !button) return;
   const distanceFromBottom = list.scrollHeight - list.clientHeight - list.scrollTop;
   button.classList.toggle('hidden', distanceFromBottom < 16);
+  if (list.clientHeight) {
+    state.chatFollowing = distanceFromBottom < 48;
+    if (state.chatFollowing && chatIsVisible() && !state.chatAway) {
+      state.chatUnreadCount = 0;
+      state.chatUnreadSeen = true;
+    }
+  }
+  renderChatUnreadCount();
   updateChatDateIndicator();
 }
 
@@ -1273,7 +1299,7 @@ function handleChatListScroll() {
   updateChatDateIndicator({ show: true });
   const list = $('#chatList');
   if (list && list.scrollTop <= 120) {
-    loadOlderChatMessages().catch(err => setBanner(`Could not load older chat: ${err.message}`));
+    loadOlderChatMessages().catch(err => showChatNotice(`Could not load older chat: ${err.message}`));
   }
 }
 
@@ -1646,6 +1672,7 @@ async function loadAccounts() {
   state.activeAccountId = canSwitch && state.accounts.some(account => account.id === saved) ? saved : defaultAccount?.id || null;
   if (state.activeAccountId) localStorage.setItem('wm-active-account', state.activeAccountId);
   renderAccountSwitcher();
+  rerenderChat(); // the bots' names decide what is a mention
   state.accountsRefreshedAt = Date.now();
   renderOverview();
   const active = state.accounts.find(account => account.id === state.activeAccountId);
@@ -1688,7 +1715,6 @@ async function selectAccount(accountId) {
   state.obsidianCoordinateEditorOpen = false;
   ['killAuraKillsChart', 'obsidianDailyChart', 'tpsHourlyChart'].forEach(chartId => setChartLoading(chartId, true));
   setChartLoading('stoneMinerChart', true);
-  if (!state.chatContextMessageId && !state.chatSearchQuery) setChartLoading('chatHourlyChart', true);
   closeWhisperDialog();
   state.whisperPlayers = [];
   state.whisperMessagesSignature = '';
@@ -2145,6 +2171,7 @@ function applyCurrentUser(user) {
   }
   if (String(previousUserId || '') !== String(state.currentUser?.id || '')) state.whisperClaimedPlayers = new Set();
   if (!state.currentUser) state.chatInitialScrollDone = false;
+  if (String(previousUserId || '') !== String(state.currentUser?.id || '')) loadChatPreferences();
   loadWhisperLastSeenId();
   if (!state.currentUser) {
     state.loadedPanels.clear();
@@ -2575,6 +2602,7 @@ function setActiveTab(tab, { history: addressMode = 'replace' } = {}) {
     if (!fallback) return;
     tab = fallback.dataset.tab;
   }
+  if (state.activeTab === 'chat' && tab !== 'chat') state.chatAway = true;
   state.activeTab = tab;
   updateObsidianStatsScopeVisibility();
   localStorage.setItem('wm-active-tab', tab);
@@ -2610,7 +2638,10 @@ function setActiveTab(tab, { history: addressMode = 'replace' } = {}) {
   if (tab === 'trader') loadTrader().catch(error => setBanner(`Could not load Trader: ${error.message}`));
   if (tab === 'pearl-loader') loadPearlLoader().catch(error => setBanner(`Could not load Pearl Loader: ${error.message}`));
   if (tab === 'area-explorer') loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
-  if (tab === 'chat') ensureInitialChatScroll();
+  if (tab === 'chat') {
+    ensureInitialChatScroll();
+    resumeChatView();
+  }
   if (tab === 'players') {
     resetPlaytimeLeaderboardScroll($('#playtimeLeaderboard'), state.playtimeLeaderboardScope);
     loadPlayerStats().catch(error => setBanner(`Could not load player statistics: ${error.message}`));
@@ -6276,12 +6307,226 @@ async function handleWhisperDeleteDialog() {
   }
 }
 
+const CHAT_FILTERS = Object.freeze(['all', 'people', 'mentions']);
+const CHAT_FILTERED_HISTORY_LIMIT = 4_000;
+const CHAT_FILTER_AUTO_PAGES = 6;
+const CHAT_FILTER_ENOUGH_ROWS = 25;
+const CHAT_CONTINUATION_MS = 5 * 60_000;
+const CHAT_GROUP_NAMES = 3;
+const CHAT_MESSAGE_LIMIT = 240;
+const CHAT_COUNTER_FROM = 180;
+const CHAT_SENT_HISTORY = 30;
+const CHAT_CONFIRM_MS = 20_000;
+
+function chatStoredList(kind) {
+  try {
+    const list = JSON.parse(localStorage.getItem(`wm-chat-${kind}:${state.currentUser?.id || ''}`) || '[]');
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeChatList(kind, list) {
+  try { localStorage.setItem(`wm-chat-${kind}:${state.currentUser?.id || ''}`, JSON.stringify(list)); } catch { /* private mode */ }
+}
+
+function loadChatPreferences() {
+  const filter = localStorage.getItem('wm-chat-filter');
+  state.chatFilter = CHAT_FILTERS.includes(filter) ? filter : 'all';
+  state.chatMuted = chatStoredList('muted');
+  state.chatSentHistory = chatStoredList('sent').slice(-CHAT_SENT_HISTORY);
+  state.chatPending.forEach(pending => clearTimeout(pending.timer));
+  state.chatPending = [];
+  state.chatOwnMessageIds = new Set();
+  state.chatFirstUnreadId = null;
+  state.chatUnreadCount = 0;
+  renderChatToolbar();
+}
+
+/** The names our bots go by in the game. */
+function chatBotNames() {
+  return [...new Set((state.accounts || [])
+    .flatMap(account => [account.statusPayload?.username, account.username])
+    .map(name => String(name || '').trim().toLowerCase())
+    .filter(name => /^[a-z0-9_]{3,16}$/.test(name)))];
+}
+
+function chatViewOptions() {
+  // A search and a jump to one message show the archive as it is.
+  const wholeArchive = Boolean(state.chatSearchQuery || state.chatContextMessageId);
+  return {
+    filter: wholeArchive ? 'all' : state.chatFilter,
+    muted: new Set(wholeArchive ? [] : state.chatMuted.map(name => name.toLowerCase())),
+    botNames: new Set(chatBotNames()),
+    mention: playerProfileMentionPattern(),
+    ownIds: state.chatOwnMessageIds,
+    firstUnreadId: wholeArchive ? null : state.chatFirstUnreadId,
+    pending: wholeArchive ? [] : state.chatPending
+  };
+}
+
+function chatMessageShown(message, { filter, muted, botNames, mention, ownIds }) {
+  const name = String(message.username || '').trim().toLowerCase();
+  const text = String(message.message || '');
+  if (ownIds.has(String(message.id))) return true;
+  if (muted.has(name)) return false;
+  if (filter === 'all') return true;
+  if (message.type && message.type !== 'chat') return false;
+  if (filter === 'mentions') return !botNames.has(name) && Boolean(mention?.test(text));
+  // What site users write goes out through a bot as "[user] text".
+  if (botNames.has(name)) return /^\[[^\]]+\] /.test(text);
+  return !message.isBot && !/^[!,/][a-z]/i.test(text);
+}
+
+/** The rows of the feed: filtered messages, joins and leaves in a row folded into one, the unread line, messages being sent. */
+function buildChatItems(messages, options) {
+  const items = [];
+  let events = [];
+  const flushEvents = () => {
+    if (events.length === 1) items.push(events[0]);
+    else if (events.length) {
+      items.push({
+        id: `activity-group:${events[0].id}:${events.length}`,
+        type: 'activity-group',
+        createdAt: events[0].createdAt,
+        lastAt: events[events.length - 1].createdAt,
+        events
+      });
+    }
+    events = [];
+  };
+  for (const message of messages) {
+    if (!chatMessageShown(message, options)) continue;
+    if (message.type === 'activity') {
+      if (events.length && playerProfileDayKey(events[0].createdAt) !== playerProfileDayKey(message.createdAt)) flushEvents();
+      events.push(message);
+      continue;
+    }
+    flushEvents();
+    if (options.firstUnreadId && String(message.id) === String(options.firstUnreadId)) {
+      items.push({ id: `unread:${message.id}`, type: 'unread', createdAt: message.createdAt });
+    }
+    items.push(message);
+  }
+  flushEvents();
+  for (const pending of options.pending) {
+    items.push({ ...pending, id: `pending:${pending.key}:${pending.status}`, type: 'pending' });
+  }
+  return items;
+}
+
 function chatMessageUsernameKey(message) {
   if (message.type === 'activity' || message.type === 'flood' || message.type === 'server') return null;
+  if (message.type === 'activity-group' || message.type === 'unread' || message.type === 'pending') return null;
   return String(message.username || 'Minecraft').trim().toLocaleLowerCase();
 }
 
+/** Whose message the row at this index may continue: the same player, a few minutes later at most. */
+function chatContinuationKey(items, index) {
+  if (index <= 0) return null;
+  const previous = items[index - 1];
+  const gap = new Date(items[index].createdAt).getTime() - new Date(previous.createdAt).getTime();
+  return gap > CHAT_CONTINUATION_MS ? null : chatMessageUsernameKey(previous);
+}
+
+/** A steady colour for each nick, light enough for the chat's dark background. */
+function chatNameColor(username) {
+  let hash = 0;
+  for (const character of String(username || '').toLowerCase()) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  return `hsl(${hash % 360} 65% 72%)`;
+}
+
+/** Marks the matches in the text only, so links keep working. The pattern's second group is the match itself. */
+function highlightChatText(element, pattern) {
+  if (!element || !pattern) return false;
+  const global = new RegExp(pattern.source, 'gi');
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let found = false;
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    for (const match of text.matchAll(global)) {
+      const start = match.index + match[1].length;
+      if (!match[2]) continue;
+      fragment.append(text.slice(cursor, start));
+      const mark = document.createElement('mark');
+      mark.className = 'chat-highlight';
+      mark.textContent = match[2];
+      fragment.append(mark);
+      cursor = start + match[2].length;
+    }
+    if (!cursor) continue;
+    fragment.append(text.slice(cursor));
+    node.replaceWith(fragment);
+    found = true;
+  }
+  return found;
+}
+
+function chatSearchPattern() {
+  return state.chatSearchQuery
+    ? new RegExp(`()(${state.chatSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'i')
+    : null;
+}
+
+function createChatRow(item, className, html) {
+  const article = document.createElement('article');
+  article.dataset.messageId = String(item.id);
+  article.dataset.createdAt = String(item.createdAt || '');
+  article.className = `chat-message ${className}`;
+  article.innerHTML = html;
+  return article;
+}
+
+function createChatActivityGroupElement(item) {
+  const list = event => {
+    const names = [...new Set(item.events.filter(entry => entry.event === event).map(entry => String(entry.username)))];
+    if (!names.length) return '';
+    const button = (name, hidden) => `<button class="chat-activity-player" type="button" data-player="${escapeHtml(name)}" aria-label="Open ${escapeHtml(name)} player profile"${hidden ? ' hidden' : ''}>${escapeHtml(name)}</button>`;
+    // "and 1 more" is no shorter than the name itself
+    const shown = names.length <= CHAT_GROUP_NAMES + 1 ? names.length : CHAT_GROUP_NAMES;
+    const more = names.length - shown;
+    return `<span class="chat-activity-list chat-activity-${event}"><span>${event === 'join' ? 'Joined:' : 'Left:'}</span> ${names.map((name, index) => button(name, index >= shown)).join(' ')}${more ? ` <button class="chat-activity-more" type="button" data-chat-more>and ${more} more</button>` : ''}</span>`;
+  };
+  return createChatRow(item, 'chat-activity chat-activity-group',
+    `<div class="chat-activity-copy">${list('join')}${list('leave')}</div>
+     <time class="chat-time">${formatChatTime(item.lastAt)}</time>`);
+}
+
+const CHAT_PENDING_LABELS = Object.freeze({
+  sending: 'Sending…', sent: 'Sent', unconfirmed: 'Not seen in chat yet', failed: 'Not sent'
+});
+
+function createChatPendingElement(item) {
+  const article = createChatRow(item, `chat-pending chat-pending-${item.status}`,
+    `<div class="chat-user">${playerIdentity(item.username, 28)}</div>
+     <div class="chat-message-body">
+       <div class="chat-message-head"><span class="chat-message-name">${escapeHtml(item.username)}</span></div>
+       <div class="chat-text"></div>
+       <div class="chat-pending-state" role="status">
+         <span>${escapeHtml(CHAT_PENDING_LABELS[item.status])}${item.error ? `: ${escapeHtml(item.error)}` : ''}</span>
+         ${item.status === 'failed' ? `<button type="button" data-chat-retry="${item.key}">Retry</button>` : ''}
+         ${item.status === 'failed' || item.status === 'unconfirmed' ? `<button type="button" data-chat-discard="${item.key}">${item.status === 'failed' ? 'Discard' : 'Dismiss'}</button>` : ''}
+       </div>
+     </div>`);
+  article.querySelector('.chat-text').textContent = item.message;
+  article.querySelector('.chat-message-name').style.color = chatNameColor(item.username);
+  return article;
+}
+
+const CHAT_COPY_ICON = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M5 1h9v11h-3v3H2V4h3V1zm1.6 1.6V4H11v6.4h1.4V2.6H6.6zM3.6 5.6v7.8h5.8V5.6H3.6z"/></svg>';
+const CHAT_MUTE_ICON = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M1 5.5h3L8 2v12L4 10.500H1v-5zm9.200.9 1-1L13 7.200l1.800-1.800 1 1L14 8.200l1.800 1.800-1 1L13 9.200 11.200 11l-1-1L12 8.200 10.200 6.400z"/></svg>';
+
 function createChatMessageElement(message, previousChatUsername, { isNew = false } = {}) {
+  if (message.type === 'activity-group') return createChatActivityGroupElement(message);
+  if (message.type === 'unread') {
+    return createChatRow(message, 'chat-unread-divider', '<span>New messages</span>');
+  }
+  if (message.type === 'pending') return createChatPendingElement(message);
   const id = String(message.id);
   const isActivity = message.type === 'activity';
   const isFloodNotice = message.type === 'flood';
@@ -6324,12 +6569,15 @@ function createChatMessageElement(message, previousChatUsername, { isNew = false
          ${isContinuation ? '' : `<div class="chat-message-head">
            <span class="chat-message-name">${escapeHtml(username)}</span>
            ${isBot ? '<span class="chat-bot-badge">BOT</span>' : ''}
+           <time class="chat-time">${formatChatTime(message.createdAt)}</time>
          </div>`}
          <div class="chat-text"></div>
        </div>
        <div class="chat-meta">
+         ${isContinuation ? `<time class="chat-time">${formatChatTime(message.createdAt)}</time>` : ''}
          <button class="chat-reply-button" type="button" aria-label="Reply to ${escapeHtml(username)}" title="Reply"><img src="/logos/reply.png" alt="" aria-hidden="true"></button>
-         <time class="chat-time">${formatChatTime(message.createdAt)}</time>
+         <button class="chat-reply-button" type="button" data-chat-copy aria-label="Copy message" title="Copy">${CHAT_COPY_ICON}</button>
+         <button class="chat-reply-button" type="button" data-chat-mute="${escapeHtml(username)}" aria-label="Mute ${escapeHtml(username)} for you" title="Mute for me">${CHAT_MUTE_ICON}</button>
        </div>`;
   const chatText = article.querySelector('.chat-text');
   if (isActivity) chatText.textContent = text;
@@ -6340,6 +6588,17 @@ function createChatMessageElement(message, previousChatUsername, { isNew = false
   if (replyButton) {
     replyButton.dataset.chatReply = username;
     replyButton.dataset.chatReplyText = text;
+    article.querySelector('[data-chat-copy]').dataset.chatCopy = text;
+  }
+  const name = article.querySelector('.chat-message-name');
+  if (name && !isBot) name.style.color = chatNameColor(username);
+  if (!isActivity) {
+    if (state.chatSearchQuery) {
+      highlightChatText(chatText, chatSearchPattern());
+      highlightChatText(name, chatSearchPattern());
+    } else if (!isNotice && !chatBotNames().includes(normalizedUsername)) {
+      article.classList.toggle('chat-mention', highlightChatText(chatText, playerProfileMentionPattern()));
+    }
   }
   return article;
 }
@@ -6370,6 +6629,26 @@ function planChatListUpdate(previousIds, nextIds) {
   return null;
 }
 
+/** Any other change: rows that stay the same are kept, the rest are built anew or removed. */
+function reconcileChatList(list, items, createRow) {
+  const wanted = new Map(items.map((item, index) => [String(item.id), index]));
+  const kept = new Map();
+  for (const row of [...list.children]) {
+    const id = row.dataset.messageId;
+    const index = wanted.get(id);
+    const continues = index !== undefined && chatMessageUsernameKey(items[index]) !== null
+      && chatMessageUsernameKey(items[index]) === chatContinuationKey(items, index);
+    if (index === undefined || kept.has(id) || row.classList.contains('chat-message-continuation') !== continues) row.remove();
+    else kept.set(id, row);
+  }
+  let cursor = list.firstElementChild;
+  items.forEach((item, index) => {
+    const row = kept.get(String(item.id)) || createRow(item, index);
+    if (row === cursor) cursor = cursor.nextElementSibling;
+    else list.insertBefore(row, cursor);
+  });
+}
+
 // The first row of each calendar day carries a "Today" / "Yesterday" / date
 // divider drawn by CSS, so the incremental list updates never see extra nodes.
 function markChatDayStarts(list) {
@@ -6388,21 +6667,43 @@ function markChatDayStarts(list) {
   }
 }
 
-function renderChatMessages(messages, { scrollMode = 'preserve' } = {}) {
+function firstVisibleChatRow(list, scrollTop) {
+  let low = 0;
+  let high = list.children.length - 1;
+  let found = null;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const row = list.children[middle];
+    if (row.offsetTop + row.offsetHeight >= scrollTop) {
+      found = row;
+      high = middle - 1;
+    } else {
+      low = middle + 1;
+    }
+  }
+  return found;
+}
+
+function renderChatMessages(messages, { scrollMode = 'preserve', animate = false } = {}) {
   const list = $('#chatList');
   if (!list) return;
-  const safeMessages = Array.isArray(messages) ? messages.filter(message => message?.id != null) : [];
+  const view = chatViewOptions();
+  const safeMessages = buildChatItems(Array.isArray(messages) ? messages.filter(message => message?.id != null) : [], view);
   // Search results and the live chat are different lists; a reset signature
   // (timezone or account change) forces every timestamp to be rebuilt.
-  const renderKey = `query:${state.chatSearchQuery}`;
+  const renderKey = `query:${state.chatSearchQuery}|${state.chatContextMessageId || ''}|${[...view.botNames].join(',')}`;
   const nextIds = safeMessages.map(message => String(message.id));
 
   if (!safeMessages.length) {
-    const emptySignature = `${renderKey}:empty`;
+    const emptySignature = `${renderKey}:empty:${view.filter}`;
     if (state.renderSignatures['#chatList'] === emptySignature) return;
     list.innerHTML = state.chatSearchQuery
       ? `<div class="empty">No archived messages contain “${escapeHtml(state.chatSearchQuery)}”.</div>`
-      : '<div class="empty">No chat messages yet. New messages will appear after the bot records them.</div>';
+      : `<div class="empty">${view.filter === 'mentions'
+        ? 'Nobody has mentioned your bots in the loaded messages.'
+        : view.filter === 'people'
+          ? 'No messages from people among the loaded ones.'
+          : 'No chat messages yet. New messages will appear after the bot records them.'}</div>`;
     list.dataset.empty = 'true';
     state.chatRenderedIds = [];
     state.renderSignatures['#chatList'] = emptySignature;
@@ -6414,21 +6715,22 @@ function renderChatMessages(messages, { scrollMode = 'preserve' } = {}) {
   if (plan?.type === 'append' && plan.trim === 0 && plan.appendFrom === nextIds.length) return;
 
   const distanceFromBottom = list.scrollHeight - list.clientHeight - list.scrollTop;
-  const keepBottom = distanceFromBottom < 48;
+  const keepBottom = list.clientHeight ? distanceFromBottom < 48 : state.chatFollowing;
   const previousScrollTop = list.scrollTop;
   const previousScrollHeight = list.scrollHeight;
   const previousIds = state.chatMessageIds;
+  // The row the reader is looking at stays under their eyes whatever changes above it.
+  const anchor = keepBottom ? null : firstVisibleChatRow(list, previousScrollTop);
+  const anchorTop = anchor?.offsetTop || 0;
+  const createRow = (message, index) => createChatMessageElement(message, chatContinuationKey(safeMessages, index), {
+    isNew: animate && !previousIds.has(String(message.id)) && !view.ownIds.has(String(message.id))
+  });
 
   if (plan?.type === 'append') {
     for (let index = 0; index < plan.trim; index++) list.firstElementChild?.remove();
     const fragment = document.createDocumentFragment();
-    let previousChatUsername = plan.appendFrom > 0 ? chatMessageUsernameKey(safeMessages[plan.appendFrom - 1]) : null;
     for (let index = plan.appendFrom; index < safeMessages.length; index++) {
-      const message = safeMessages[index];
-      fragment.append(createChatMessageElement(message, previousChatUsername, {
-        isNew: state.chatInitialized && !previousIds.has(String(message.id))
-      }));
-      previousChatUsername = chatMessageUsernameKey(message);
+      fragment.append(createRow(safeMessages[index], index));
     }
     list.append(fragment);
     // A trimmed top can leave a continuation row without its avatar and name.
@@ -6438,26 +6740,15 @@ function renderChatMessages(messages, { scrollMode = 'preserve' } = {}) {
     }
   } else if (plan?.type === 'prepend') {
     const fragment = document.createDocumentFragment();
-    let previousChatUsername = null;
-    for (let index = 0; index < plan.count; index++) {
-      fragment.append(createChatMessageElement(safeMessages[index], previousChatUsername));
-      previousChatUsername = chatMessageUsernameKey(safeMessages[index]);
-    }
+    for (let index = 0; index < plan.count; index++) fragment.append(createRow(safeMessages[index], index));
     const formerFirstRow = list.firstElementChild;
     list.insertBefore(fragment, formerFirstRow);
     // The former first row may now continue the last prepended message.
-    formerFirstRow?.replaceWith(createChatMessageElement(safeMessages[plan.count], previousChatUsername));
+    formerFirstRow?.replaceWith(createRow(safeMessages[plan.count], plan.count));
   } else {
-    const fragment = document.createDocumentFragment();
-    let previousChatUsername = null;
-    safeMessages.forEach(message => {
-      fragment.append(createChatMessageElement(message, previousChatUsername, {
-        isNew: state.chatInitialized && !previousIds.has(String(message.id))
-      }));
-      previousChatUsername = chatMessageUsernameKey(message);
-    });
+    if (!canUpdateInPlace) list.replaceChildren();
     delete list.dataset.empty;
-    list.replaceChildren(fragment);
+    reconcileChatList(list, safeMessages, createRow);
   }
   state.chatRenderedIds = nextIds;
   state.renderSignatures['#chatList'] = renderKey;
@@ -6471,9 +6762,10 @@ function renderChatMessages(messages, { scrollMode = 'preserve' } = {}) {
     } else if (scrollMode === 'top') {
       list.scrollTop = 0;
     } else {
-      list.scrollTop = previousScrollTop;
+      list.scrollTop = previousScrollTop + (anchor?.isConnected ? anchor.offsetTop - anchorTop : 0);
     }
     updateChatDateIndicator();
+    updateChatScrollButton();
   });
 }
 
@@ -6490,12 +6782,6 @@ function mergeChatMessagePages(...pages) {
 }
 
 function renderChat(payload, { mode = 'replace', scrollMode = null } = {}) {
-  if (payload.totals) {
-    setRollingNumber('#chat24h', payload.totals.last24h);
-    setRollingNumber('#activeChatters', payload.totals.activeChatters24h);
-    setRollingNumber('#chatAllTime', payload.totals.allTime);
-  }
-
   const incomingMessages = Array.isArray(payload.messages) ? payload.messages : [];
   let messages = mode === 'prepend'
     ? mergeChatMessagePages(incomingMessages, state.chatMessages)
@@ -6505,31 +6791,50 @@ function renderChat(payload, { mode = 'replace', scrollMode = null } = {}) {
   // Live messages would otherwise grow the list forever. While the reader
   // follows the bottom, drop the oldest rows; scrolling up reloads them.
   const list = $('#chatList');
-  const followsBottom = list && list.scrollHeight - list.clientHeight - list.scrollTop < 48;
+  const followsBottom = chatFollowsBottom(list);
+  // A filter hides most rows, so more of them are kept for it.
+  const historyLimit = state.chatFilter === 'all' ? CHAT_HISTORY_LIMIT : CHAT_FILTERED_HISTORY_LIMIT;
   let trimmedOlderMessages = false;
-  if (mode === 'mergeLatest' && followsBottom && messages.length > CHAT_HISTORY_LIMIT) {
-    messages = messages.slice(-CHAT_HISTORY_LIMIT);
+  if (mode === 'mergeLatest' && followsBottom && messages.length > CHAT_HISTORY_LIMIT && messages.length > historyLimit) {
+    messages = messages.slice(-historyLimit);
     trimmedOlderMessages = true;
   }
   if (mode === 'replace') {
     state.chatSearchQuery = String(payload.searchQuery || '');
   }
   state.chatMessages = messages;
+  if (mode !== 'prepend') {
+    confirmPendingChatMessages(incomingMessages);
+    if (state.chatInitialized) noteUnreadChatMessages(incomingMessages, state.chatLatestId);
+  }
   renderChatMessages(messages, {
-    scrollMode: scrollMode || (mode === 'prepend' ? 'prepend' : 'preserve')
+    scrollMode: scrollMode || (mode === 'prepend' ? 'prepend' : 'preserve'),
+    animate: mode === 'mergeLatest' && state.chatInitialized
   });
   if (mode === 'replace') ensureInitialChatScroll();
   updateChatScrollButton();
   state.chatMessageIds = new Set(messages.map(message => String(message.id)));
-  if (payload.latestId != null) state.chatLatestId = String(payload.latestId);
+  // Results of a search or a jump end long ago: they are not the latest messages.
+  if (payload.latestId != null && !state.chatSearchQuery && !state.chatContextMessageId) state.chatLatestId = String(payload.latestId);
+  if (payload.latestEventId != null) state.chatLatestEventId = String(payload.latestEventId);
   if (mode !== 'mergeLatest') {
     state.chatHasMore = Boolean(payload.hasMore);
     state.chatNextBeforeId = payload.nextBeforeId == null ? null : String(payload.nextBeforeId);
   } else if (trimmedOlderMessages) {
     state.chatHasMore = true;
-    state.chatNextBeforeId = String(messages[0].id);
+    // Joins and leaves have no message ID to page from.
+    state.chatNextBeforeId = String(messages.find(message => /^\d+$/.test(String(message.id)))?.id || '') || null;
   }
   state.chatInitialized = true;
+  updateChatLoadOlderButton();
+}
+
+function renderChatSummary(payload) {
+  if (payload.totals) {
+    setRollingNumber('#chat24h', payload.totals.last24h);
+    setRollingNumber('#activeChatters', payload.totals.activeChatters24h);
+    setRollingNumber('#chatAllTime', payload.totals.allTime);
+  }
 
   if (Array.isArray(payload.topChatters)) {
     const topChatters = payload.topChatters;
@@ -6561,10 +6866,11 @@ function renderLiveChat(payload) {
 
 function handleChatReplyClick(event) {
   if (event.target.closest('.chat-link')) return;
+  if (handleChatActionClick(event)) return;
   const contextMessage = event.target.closest('[data-open-chat-context]');
   if (contextMessage && !event.target.closest('[data-chat-reply]')) {
     openChatContext(contextMessage.dataset.openChatContext)
-      .catch(err => setBanner(`Could not open chat context: ${err.message}`));
+      .catch(err => showChatNotice(`Could not open chat context: ${err.message}`));
     return;
   }
   const button = event.target.closest('[data-chat-reply]');
@@ -6596,7 +6902,7 @@ function handleChatMessagePointerDown(event) {
     return;
   }
   state.chatPlayerTap = null;
-  if (event.target.closest('[data-chat-reply]')) return;
+  if (event.target.closest('.chat-meta')) return;
   const message = event.target.closest('.chat-message:not(.chat-activity)');
   const list = event.currentTarget;
   if (!message || !list.contains(message)) return;
@@ -6632,6 +6938,370 @@ function handleChatPlayerPointerEnd(event) {
   openPlayerProfile(tap.username).catch(err => setBanner(`Could not open player profile: ${err.message}`));
 }
 
+/* Chat: what is unread, the filters, muted players and messages on their way. */
+
+function chatIsVisible() {
+  return state.activeTab === 'chat' && document.visibilityState !== 'hidden' && Boolean($('#chatList')?.clientHeight);
+}
+
+function chatFollowsBottom(list) {
+  if (!list) return false;
+  // A hidden list has no size: what counts is where the reader left it.
+  if (!list.clientHeight) return state.chatFollowing;
+  return list.scrollHeight - list.clientHeight - list.scrollTop < 48;
+}
+
+function rerenderChat(options = {}) {
+  if (!state.chatInitialized) return;
+  renderChatMessages(state.chatMessages, options);
+  updateChatScrollButton();
+}
+
+function noteUnreadChatMessages(messages, previousLatestId) {
+  if (previousLatestId == null || !state.chatInitialScrollDone || state.chatContextMessageId || state.chatSearchQuery) return;
+  if (chatIsVisible() && !state.chatAway && chatFollowsBottom($('#chatList'))) return;
+  const options = chatViewOptions();
+  const fresh = messages.filter(message => /^\d+$/.test(String(message.id))
+    && Number(message.id) > Number(previousLatestId)
+    && message.type === 'chat'
+    && !state.chatOwnMessageIds.has(String(message.id))
+    && chatMessageShown(message, options));
+  if (!fresh.length) return;
+  // The line stays where it was until the reader has caught up with it.
+  if (state.chatUnreadSeen || !state.chatFirstUnreadId) {
+    state.chatFirstUnreadId = String(fresh[0].id);
+    state.chatUnreadCount = 0;
+    state.chatUnreadSeen = false;
+  }
+  state.chatUnreadCount += fresh.length;
+}
+
+function renderChatUnreadCount() {
+  const badge = $('#chatUnreadCount');
+  if (!badge) return;
+  badge.textContent = state.chatUnreadCount > 99 ? '99+' : String(state.chatUnreadCount);
+  badge.hidden = !state.chatUnreadCount;
+  $('#chatScrollBottom')?.setAttribute('aria-label', state.chatUnreadCount
+    ? `Scroll to latest chat messages, ${state.chatUnreadCount} unread`
+    : 'Scroll to latest chat messages');
+}
+
+/** Back on the chat: the new messages first, and the view opens where the unread ones begin. */
+async function resumeChatView() {
+  if (state.activeTab !== 'chat' || document.visibilityState === 'hidden') return;
+  fitChatHeight();
+  if (!state.chatInitialScrollDone || state.chatContextMessageId || state.chatSearchQuery) {
+    state.chatAway = false;
+    return;
+  }
+  const followed = state.chatFollowing;
+  try {
+    await refreshChatFromEvent();
+  } catch { /* the full refresh that follows tries again */ }
+  // Runs after the feed's own scrolling, which must not count as having read it all.
+  requestAnimationFrame(() => {
+    const list = $('#chatList');
+    if (!chatIsVisible() || !list) return;
+    state.chatAway = false;
+    const divider = state.chatUnreadCount ? list.querySelector('.chat-unread-divider') : null;
+    if (followed) list.scrollTop = divider ? divider.offsetTop - list.clientHeight * 0.2 : list.scrollHeight;
+    updateChatScrollButton();
+  });
+}
+
+/** On a wide screen the feed takes the height that is left, so the input is always in sight. */
+function fitChatHeight() {
+  const list = $('#chatList');
+  const panel = list?.closest('.chat-panel');
+  if (!panel || !list.clientHeight) return;
+  if (!window.matchMedia('(min-width: 701px)').matches) {
+    panel.style.removeProperty('--chat-list-height');
+    return;
+  }
+  // Offsets, unlike rectangles, do not move while the tab slides in.
+  let panelTop = 0;
+  for (let element = panel; element; element = element.offsetParent) panelTop += element.offsetTop;
+  const height = window.innerHeight - panelTop - (panel.offsetHeight - list.offsetHeight) - 20;
+  panel.style.setProperty('--chat-list-height', `${Math.max(300, Math.min(1_200, height))}px`);
+}
+
+let chatNoticeTimer = null;
+function showChatNotice(message, { actionLabel = '', onAction = null } = {}) {
+  const notice = $('#chatNotice');
+  if (!notice) return;
+  clearTimeout(chatNoticeTimer);
+  notice.replaceChildren();
+  notice.hidden = !message;
+  if (!message) return;
+  notice.append(message);
+  if (actionLabel) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = actionLabel;
+    button.addEventListener('click', () => {
+      showChatNotice('');
+      onAction?.();
+    });
+    notice.append(button);
+  }
+  chatNoticeTimer = setTimeout(() => showChatNotice(''), 6_000);
+}
+
+function renderChatToolbar() {
+  $$('[data-chat-filter]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.chatFilter === state.chatFilter));
+  });
+  const muted = state.chatMuted;
+  const toggle = $('#chatMutedToggle');
+  const list = $('#chatMutedList');
+  if (toggle && list) {
+    toggle.hidden = !muted.length;
+    toggle.textContent = `Muted: ${muted.length}`;
+    if (!muted.length) setChatMutedListOpen(false);
+    list.innerHTML = muted.map(name => `<div class="chat-muted-item"><span>${escapeHtml(name)}</span><button type="button" data-chat-unmute="${escapeHtml(name)}">Unmute</button></div>`).join('');
+  }
+  updateChatLoadOlderButton();
+}
+
+function setChatMutedListOpen(open) {
+  const list = $('#chatMutedList');
+  if (!list) return;
+  list.hidden = !open;
+  $('#chatMutedToggle')?.setAttribute('aria-expanded', String(open));
+}
+
+function updateChatLoadOlderButton() {
+  const button = $('#chatLoadOlder');
+  if (!button) return;
+  // With everything shown, scrolling up is enough; a short filtered list cannot be scrolled.
+  button.hidden = state.chatFilter === 'all' || !state.chatHasMore
+    || Boolean(state.chatContextMessageId || state.chatSearchQuery);
+  button.disabled = state.chatOlderLoading;
+}
+
+function setChatFilter(filter) {
+  if (!CHAT_FILTERS.includes(filter)) return;
+  state.chatFilter = filter;
+  state.chatFilterPages = 0;
+  try { localStorage.setItem('wm-chat-filter', filter); } catch { /* private mode */ }
+  renderChatToolbar();
+  rerenderChat({ scrollMode: 'bottom' });
+  fillFilteredChat().catch(err => showChatNotice(`Could not load older chat: ${err.message}`));
+}
+
+/** Few of the loaded messages may pass a filter: look a little further back by itself. */
+async function fillFilteredChat() {
+  while (
+    state.chatFilter !== 'all' && chatIsVisible() && state.chatHasMore && !state.chatOlderLoading
+    && !state.chatContextMessageId && !state.chatSearchQuery
+    && state.chatRenderedIds.length < CHAT_FILTER_ENOUGH_ROWS
+    && state.chatFilterPages < CHAT_FILTER_AUTO_PAGES
+  ) {
+    state.chatFilterPages += 1;
+    if (!await loadOlderChatMessages()) return;
+  }
+}
+
+function setChatPlayerMuted(username, muted) {
+  const name = String(username || '').trim();
+  if (!name) return;
+  const others = state.chatMuted.filter(entry => entry.toLowerCase() !== name.toLowerCase());
+  state.chatMuted = muted ? [...others, name] : others;
+  storeChatList('muted', state.chatMuted);
+  renderChatToolbar();
+  rerenderChat();
+  showChatNotice('');
+  if (muted) {
+    showChatNotice(`${name} is muted for you.`, { actionLabel: 'Undo', onAction: () => setChatPlayerMuted(name, false) });
+  }
+}
+
+function chatPlainText(value) {
+  return String(value || '').replace(/^\s*>\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Takes away the waiting copies of our messages once the real ones are in the feed. */
+function confirmPendingChatMessages(messages) {
+  if (!state.chatPending.length) return;
+  for (const message of messages) {
+    const id = String(message.id);
+    if (message.type !== 'chat' || state.chatOwnMessageIds.has(id)) continue;
+    const text = chatPlainText(message.message);
+    const index = state.chatPending.findIndex(pending => pending.status !== 'failed'
+      && Number(id) > Number(pending.afterId || 0)
+      && (text === chatPlainText(pending.message) || (text.length >= 100 && chatPlainText(pending.message).startsWith(text))));
+    if (index < 0) continue;
+    clearTimeout(state.chatPending[index].timer);
+    state.chatPending.splice(index, 1);
+    state.chatOwnMessageIds.add(id);
+  }
+}
+
+function discardPendingChatMessage(key) {
+  const pending = state.chatPending.find(item => String(item.key) === String(key));
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  state.chatPending = state.chatPending.filter(item => item !== pending);
+  rerenderChat();
+}
+
+async function sendPendingChatMessage(pending) {
+  pending.status = 'sending';
+  pending.error = '';
+  rerenderChat({ scrollMode: 'bottom' });
+  try {
+    await postJson('/api/chat/send', { message: pending.text, accountId: pending.accountId });
+    // The game may have shown it before the answer came
+    if (!state.chatPending.includes(pending)) return;
+    pending.status = 'sent';
+    // The answer to a slash command is not a chat message: nothing to wait for
+    const isGameCommand = pending.text.startsWith('/');
+    pending.timer = setTimeout(() => {
+      if (isGameCommand) discardPendingChatMessage(pending.key);
+      else {
+        pending.status = 'unconfirmed';
+        rerenderChat();
+      }
+    }, isGameCommand ? 4_000 : CHAT_CONFIRM_MS);
+  } catch (err) {
+    pending.status = 'failed';
+    pending.error = err instanceof TypeError ? 'no connection to the site' : err.message;
+  }
+  rerenderChat();
+}
+
+function retryPendingChatMessage(key) {
+  const pending = state.chatPending.find(item => String(item.key) === String(key));
+  if (pending?.status === 'failed') sendPendingChatMessage(pending);
+}
+
+function outgoingChatMessage() {
+  const message = $('#gameChatInput')?.value.trim() || '';
+  return state.chatReply ? appendReplyTarget(message, state.chatReply.username) : message;
+}
+
+function updateChatCounter() {
+  const counter = $('#gameChatCounter');
+  if (!counter) return;
+  const { length } = outgoingChatMessage();
+  counter.hidden = length < CHAT_COUNTER_FROM;
+  counter.textContent = `${length}/${CHAT_MESSAGE_LIMIT}`;
+  counter.classList.toggle('over', length > CHAT_MESSAGE_LIMIT);
+}
+
+/** Names for Tab: those who wrote last come first, then the others online. */
+function chatNameCandidates(prefix) {
+  const wanted = prefix.toLowerCase();
+  const names = new Map();
+  const add = name => {
+    const text = String(name || '');
+    const key = text.toLowerCase();
+    if (/^[A-Za-z0-9_]{2,32}$/.test(text) && key.startsWith(wanted) && !['server', 'console'].includes(key) && !names.has(key)) names.set(key, text);
+  };
+  for (let index = state.chatMessages.length - 1; index >= 0; index--) {
+    if (state.chatMessages[index].type === 'chat') add(state.chatMessages[index].username);
+  }
+  state.whisperPlayers.map(player => player.username).sort((a, b) => String(a).localeCompare(String(b))).forEach(add);
+  return [...names.values()].slice(0, 8);
+}
+
+function applyChatCompletion(index) {
+  const input = $('#gameChatInput');
+  const completion = state.chatCompletion;
+  if (!input || !completion) return;
+  completion.index = (index + completion.names.length) % completion.names.length;
+  const name = completion.names[completion.index];
+  input.value = completion.before + name + completion.after;
+  const caret = completion.before.length + name.length;
+  input.setSelectionRange(caret, caret);
+  updateChatCounter();
+  renderChatSuggestions();
+}
+
+function endChatCompletion() {
+  if (!state.chatCompletion) return;
+  state.chatCompletion = null;
+  renderChatSuggestions();
+}
+
+function renderChatSuggestions() {
+  const strip = $('#chatSuggestions');
+  if (!strip) return;
+  const names = state.chatCompletion?.names || [];
+  strip.hidden = names.length < 2;
+  strip.innerHTML = names.map((name, index) => `<button type="button" tabindex="-1" data-chat-suggestion="${index}" aria-pressed="${index === state.chatCompletion.index}">${escapeHtml(name)}</button>`).join('');
+}
+
+function handleGameChatKeydown(event) {
+  const input = event.currentTarget;
+  if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === 'Tab') {
+    if (state.chatCompletion) {
+      event.preventDefault();
+      applyChatCompletion(state.chatCompletion.index + (event.shiftKey ? -1 : 1));
+      return;
+    }
+    if (event.shiftKey || input.selectionStart !== input.selectionEnd) return;
+    const caret = input.selectionStart;
+    const word = input.value.slice(0, caret).match(/[A-Za-z0-9_]+$/)?.[0];
+    const names = word ? chatNameCandidates(word) : [];
+    // Nothing to complete: Tab moves on to the next control as usual
+    if (!names.length || (names.length === 1 && names[0] === word)) return;
+    event.preventDefault();
+    state.chatCompletion = { before: input.value.slice(0, caret - word.length), after: input.value.slice(caret), names, index: 0 };
+    applyChatCompletion(0);
+    if (names.length === 1) endChatCompletion();
+    return;
+  }
+  if (event.key === 'Escape' && state.chatCompletion) {
+    event.preventDefault();
+    endChatCompletion();
+    return;
+  }
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  const history = state.chatSentHistory;
+  const position = state.chatHistoryPosition;
+  const browsing = position !== null && input.value === history[position];
+  let next = null;
+  // A half-written message is never replaced
+  if (event.key === 'ArrowUp' && history.length && (browsing || !input.value)) next = browsing ? Math.max(0, position - 1) : history.length - 1;
+  else if (event.key === 'ArrowDown' && browsing) next = position + 1;
+  if (next === null) return;
+  event.preventDefault();
+  endChatCompletion();
+  state.chatHistoryPosition = next < history.length ? next : null;
+  input.value = history[next] || '';
+  input.setSelectionRange(input.value.length, input.value.length);
+  updateChatCounter();
+}
+
+function handleChatActionClick(event) {
+  const find = name => event.target.closest(`[data-chat-${name}]`);
+  const more = find('more');
+  if (more) {
+    more.parentElement.querySelectorAll('[data-player][hidden]').forEach(button => { button.hidden = false; });
+    more.remove();
+    return true;
+  }
+  const retry = find('retry');
+  if (retry) { retryPendingChatMessage(retry.dataset.chatRetry); return true; }
+  const discard = find('discard');
+  if (discard) { discardPendingChatMessage(discard.dataset.chatDiscard); return true; }
+  const mute = find('mute');
+  if (mute) { setChatPlayerMuted(mute.dataset.chatMute, true); return true; }
+  const copy = find('copy');
+  if (copy) {
+    writeClipboardText(copy.dataset.chatCopy)
+      .then(() => {
+        copy.classList.add('copied');
+        setTimeout(() => copy.classList.remove('copied'), 1_200);
+      })
+      .catch(err => showChatNotice(`Could not copy the message: ${err.message}`));
+    return true;
+  }
+  return false;
+}
+
 function clearGameChatReply() {
   state.chatReply = null;
   renderGameChatReplyPreview();
@@ -6642,6 +7312,7 @@ function renderGameChatReplyPreview() {
   const preview = $('#gameChatReplyPreview');
   if (!preview) return;
   const reply = state.chatReply;
+  updateChatCounter();
 
   if (state.chatReplyHideTimer) {
     clearTimeout(state.chatReplyHideTimer);
@@ -6652,12 +7323,14 @@ function renderGameChatReplyPreview() {
     preview.classList.remove('visible');
     state.chatReplyHideTimer = setTimeout(() => {
       if (!state.chatReply) preview.hidden = true;
+      fitChatHeight();
       state.chatReplyHideTimer = null;
     }, 180);
     return;
   }
 
   preview.hidden = false;
+  fitChatHeight();
   $('#gameChatReplyPlayer').textContent = reply.username;
   $('#gameChatReplyText').textContent = reply.message || 'Replying to this player';
   requestAnimationFrame(() => preview.classList.add('visible'));
@@ -12350,7 +13023,7 @@ async function loadMorePlayerMessages(button) {
 async function openChatContext(messageId) {
   if (!/^\d+$/.test(String(messageId || ''))) return;
   const request = ++state.chatContextRequest;
-  const payload = await fetchJson(`/api/chat?around=${encodeURIComponent(messageId)}&limit=200`);
+  const payload = await fetchJson(`/api/chat?around=${encodeURIComponent(messageId)}&limit=200&summary=0`);
   // A newer jump (or a return to live chat) superseded this one while loading.
   if (request !== state.chatContextRequest) return;
   state.chatSearchQuery = '';
@@ -12443,6 +13116,7 @@ async function loadOlderChatMessages() {
   if (expectedQuery) params.set('q', expectedQuery);
 
   state.chatOlderLoading = true;
+  updateChatLoadOlderButton();
   setChatArchiveStatus(expectedQuery ? 'Loading older matches…' : 'Loading older messages…');
   try {
     const payload = await fetchJson(`/api/chat?${params}`);
@@ -12462,6 +13136,7 @@ async function loadOlderChatMessages() {
   } finally {
     state.chatOlderLoading = false;
     if (state.chatHasMore) setChatArchiveStatus('');
+    updateChatLoadOlderButton();
   }
 }
 
@@ -12474,7 +13149,7 @@ async function returnToLiveChat() {
   if (searchInput) searchInput.value = '';
   const button = $('#chatReturnLive');
   if (button) button.hidden = true;
-  renderChat(await fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}`), {
+  renderChat(await fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}&summary=0`), {
     mode: 'replace',
     scrollMode: 'bottom'
   });
@@ -12491,7 +13166,7 @@ async function searchGameChat(event) {
   state.chatContextMessageId = null;
   state.chatSearchQuery = query;
   setChatArchiveStatus('');
-  const payload = await fetchJson(`/api/chat?q=${encodeURIComponent(query)}&limit=${CHAT_HISTORY_LIMIT}`);
+  const payload = await fetchJson(`/api/chat?q=${encodeURIComponent(query)}&limit=${CHAT_HISTORY_LIMIT}&summary=0`);
   renderChat(payload, { mode: 'replace', scrollMode: 'bottom' });
   const returnButton = $('#chatReturnLive');
   if (returnButton) returnButton.hidden = false;
@@ -15913,27 +16588,43 @@ async function handleAdminControlAction(event) {
 async function handleGameChatSubmit(event) {
   event.preventDefault();
   const input = $('#gameChatInput');
-  const button = $('#gameChatSend');
   const message = input?.value.trim();
   if (!message) return;
-  const outgoingMessage = state.chatReply
-    ? appendReplyTarget(message, state.chatReply.username)
-    : message;
-
-  button.disabled = true;
-  try {
-    await postJson('/api/chat/send', { message: outgoingMessage,accountId:state.activeAccountId });
-    input.value = '';
-    state.chatReply = null;
-    renderGameChatReplyPreview();
-    setBanner('Message queued for game chat.');
-    await loadAll();
-  } catch (err) {
-    setBanner(`Could not send game chat message: ${err.message}`);
-  } finally {
-    button.disabled = false;
-    input?.focus();
+  const outgoingMessage = outgoingChatMessage();
+  updateChatCounter();
+  if (outgoingMessage.length > CHAT_MESSAGE_LIMIT) {
+    showChatNotice(`The message is ${outgoingMessage.length - CHAT_MESSAGE_LIMIT} characters too long.`);
+    return;
   }
+
+  const account = state.accounts.find(item => item.id === state.activeAccountId);
+  const siteUser = String(state.currentUser?.username || '');
+  // The bot signs what people write; commands go to the game as they are.
+  const isCommand = /^[!/]/.test(outgoingMessage);
+  const pending = {
+    key: ++state.chatPendingKey,
+    text: outgoingMessage,
+    message: isCommand ? outgoingMessage : `[${siteUser}] ${outgoingMessage}`,
+    username: (isCommand && siteUser) || account?.statusPayload?.username || account?.username || 'Bot',
+    accountId: state.activeAccountId,
+    afterId: state.chatLatestId,
+    createdAt: new Date().toISOString(),
+    status: 'sending',
+    error: ''
+  };
+  state.chatPending.push(pending);
+  state.chatSentHistory = [...state.chatSentHistory.filter(entry => entry !== message), message].slice(-CHAT_SENT_HISTORY);
+  state.chatHistoryPosition = null;
+  storeChatList('sent', state.chatSentHistory);
+  endChatCompletion();
+  input.value = '';
+  state.chatReply = null;
+  renderGameChatReplyPreview();
+  input.focus();
+  if (state.chatSearchQuery || state.chatContextMessageId) {
+    returnToLiveChat().catch(err => showChatNotice(`Could not load live chat: ${err.message}`));
+  }
+  await sendPendingChatMessage(pending);
 }
 
 function updateNotificationBadge(count) {
@@ -16811,11 +17502,24 @@ function queueRealtimeRefresh(key, callback, delay = 180) {
   }, delay);
 }
 
-// Each new game message used to refetch 500 messages plus every chat chart
-// and leaderboard, then rebuild the whole list. Live updates now fetch only the
-// newer messages; the summary (totals, top chatters, charts) refreshes at most
-// once per CHAT_SUMMARY_REFRESH_MS.
+// Live updates fetch only what is newer than the feed: messages, joins and
+// leaves. The summary (totals, top chatters, charts) counts the whole archive,
+// so it is asked for apart and at most once per CHAT_SUMMARY_REFRESH_MS.
 const CHAT_SUMMARY_REFRESH_MS = 60_000;
+
+async function refreshChatSummary() {
+  if (state.chatSummaryLoading || document.visibilityState === 'hidden') return;
+  if (Date.now() - (state.chatSummaryRefreshedAt || 0) < CHAT_SUMMARY_REFRESH_MS) return;
+  state.chatSummaryLoading = true;
+  try {
+    renderChatSummary(await fetchJson('/api/chat?summary=1'));
+    state.chatSummaryRefreshedAt = Date.now();
+  } catch {
+    // The next chat refresh asks again.
+  } finally {
+    state.chatSummaryLoading = false;
+  }
+}
 
 async function refreshChatFromEvent() {
   if (state.chatContextMessageId || state.chatSearchQuery) return;
@@ -16826,17 +17530,23 @@ async function refreshChatFromEvent() {
   state.liveChatLoading = true;
   try {
     const canFetchDelta = state.chatInitialized
-      && /^\d+$/.test(String(state.chatLatestId || ''))
-      && Date.now() - (state.chatSummaryRefreshedAt || 0) < CHAT_SUMMARY_REFRESH_MS;
+      && /^\d+$/.test(String(state.chatLatestId || ''));
+    const afterEvent = state.chatLatestEventId == null ? '' : `&afterEvent=${state.chatLatestEventId}`;
     let payload = canFetchDelta
-      ? await fetchJson(`/api/chat?after=${state.chatLatestId}&limit=100`)
+      ? await fetchJson(`/api/chat?after=${state.chatLatestId}&limit=100${afterEvent}`)
       : null;
+    let missedMessages = false;
     if (!payload || payload.hasGap) {
-      payload = await fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}`);
-      state.chatSummaryRefreshedAt = Date.now();
+      payload = await fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}&summary=0`);
+      const oldest = payload.messages.find(message => /^\d+$/.test(String(message.id)));
+      // Away for longer than a page: joining the two would hide what is missing between them.
+      missedMessages = canFetchDelta && payload.hasMore && Number(oldest?.id) > Number(state.chatLatestId);
     }
     if (state.chatContextMessageId || state.chatSearchQuery) return;
-    renderLiveChat(payload);
+    if (missedMessages) renderChat(payload, { mode: 'replace' });
+    else renderLiveChat(payload);
+    refreshChatSummary();
+    fillFilteredChat().catch(() => {});
     const profileUsername = String(state.playerProfileUsername || '').toLowerCase();
     const profileHasNewMessages = profileUsername && (payload.messages || [])
       .some(message => String(message.username || '').toLowerCase() === profileUsername);
@@ -17163,9 +17873,8 @@ async function loadAll({ force = false, switchGeneration = state.accountSwitchGe
       // Render each dashboard section as soon as its own request completes. A slow
       // analytics query or the icon manifest must not hold the whole first screen.
       const sectionLoads = [
-        fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}`, { signal }).then(payload => {
-          if (isCurrentSync() && !state.chatContextMessageId && !state.chatSearchQuery) renderLiveChat(payload);
-        }),
+        // The chat is the same for every account: only what is new in it is loaded.
+        refreshChatFromEvent().then(() => refreshChatSummary()),
         fetchJson('/api/bot-stats', { signal }).then(renderIfCurrent(payload => {
           renderBotStats(payload);
           markPanelLoaded('bot');
@@ -17260,11 +17969,10 @@ async function ensureItemIcons() {
 }
 
 async function loadLiveChats() {
-  if (!state.currentUser || document.visibilityState === 'hidden' || state.liveChatLoading) return;
-  state.liveChatLoading = true;
+  if (!state.currentUser || document.visibilityState === 'hidden' || state.liveChatsPolling) return;
+  state.liveChatsPolling = true;
   try {
-    const chat = await fetchJson(`/api/chat?limit=${CHAT_HISTORY_LIMIT}`);
-    if (!state.chatContextMessageId && !state.chatSearchQuery) renderLiveChat(chat);
+    await refreshChatFromEvent();
     if ($('#whisperPanel')?.classList.contains('open')) {
       await loadWhisperOnlinePlayers();
       await loadWhisperDialog();
@@ -17277,7 +17985,7 @@ async function loadLiveChats() {
   } catch {
     // The full dashboard refresh still owns user-visible load errors.
   } finally {
-    state.liveChatLoading = false;
+    state.liveChatsPolling = false;
   }
 }
 
@@ -17606,14 +18314,14 @@ $('#adminWhitelistPlayer')?.addEventListener('focus', event => runWhitelistSearc
 $('#adminWhitelistSuggestions')?.addEventListener('click', handleWhitelistSuggestionClick);
 $('#gameChatForm')?.addEventListener('submit', handleGameChatSubmit);
 $('#chatScrollBottom')?.addEventListener('click', () => scrollToBottom('#chatList', { smooth: true }));
-$('#chatReturnLive')?.addEventListener('click', () => returnToLiveChat().catch(err => setBanner(`Could not load live chat: ${err.message}`)));
-$('#chatSearchForm')?.addEventListener('submit', event => searchGameChat(event).catch(err => setBanner(`Could not search chat: ${err.message}`)));
+$('#chatReturnLive')?.addEventListener('click', () => returnToLiveChat().catch(err => showChatNotice(`Could not load live chat: ${err.message}`)));
+$('#chatSearchForm')?.addEventListener('submit', event => searchGameChat(event).catch(err => showChatNotice(`Could not search chat: ${err.message}`)));
 $('#chatSearchToggle')?.addEventListener('click', () => setChatArchiveSearchOpen(true));
-$('#chatSearchClose')?.addEventListener('click', () => closeChatArchiveSearch().catch(err => setBanner(`Could not load live chat: ${err.message}`)));
+$('#chatSearchClose')?.addEventListener('click', () => closeChatArchiveSearch().catch(err => showChatNotice(`Could not load live chat: ${err.message}`)));
 $('#chatSearchInput')?.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
   event.preventDefault();
-  closeChatArchiveSearch().catch(err => setBanner(`Could not load live chat: ${err.message}`));
+  closeChatArchiveSearch().catch(err => showChatNotice(`Could not load live chat: ${err.message}`));
 });
 $('#chatList')?.addEventListener('scroll', handleChatListScroll, { passive: true });
 $('#chatList')?.addEventListener('pointerdown', handleChatMessagePointerDown);
@@ -17621,6 +18329,45 @@ $('#chatList')?.addEventListener('pointermove', handleChatPlayerPointerMove, { p
 $('#chatList')?.addEventListener('pointerup', handleChatPlayerPointerEnd);
 $('#chatList')?.addEventListener('pointercancel', handleChatPlayerPointerEnd);
 $('#chatList')?.addEventListener('click', handleChatReplyClick);
+$('#chatList')?.addEventListener('animationend', event => {
+  if (event.target.classList?.contains('new-message')) event.target.classList.remove('new-message');
+});
+$('#gameChatInput')?.addEventListener('keydown', handleGameChatKeydown);
+$('#gameChatInput')?.addEventListener('input', () => {
+  endChatCompletion();
+  updateChatCounter();
+});
+$('#gameChatInput')?.addEventListener('blur', endChatCompletion);
+// Pressing a name must not take the focus out of the input
+$('#chatSuggestions')?.addEventListener('pointerdown', event => event.preventDefault());
+$('#chatSuggestions')?.addEventListener('mousedown', event => event.preventDefault());
+$('#chatSuggestions')?.addEventListener('click', event => {
+  const button = event.target.closest('[data-chat-suggestion]');
+  if (!button || !state.chatCompletion) return;
+  applyChatCompletion(Number(button.dataset.chatSuggestion));
+  endChatCompletion();
+});
+$('#chatToolbar')?.addEventListener('click', event => {
+  const filter = event.target.closest('[data-chat-filter]');
+  if (filter) setChatFilter(filter.dataset.chatFilter);
+  const unmute = event.target.closest('[data-chat-unmute]');
+  if (unmute) setChatPlayerMuted(unmute.dataset.chatUnmute, false);
+  if (event.target.closest('#chatMutedToggle')) setChatMutedListOpen($('#chatMutedList').hidden);
+  if (event.target.closest('#chatLoadOlder')) {
+    loadOlderChatMessages().catch(err => showChatNotice(`Could not load older chat: ${err.message}`));
+  }
+});
+document.addEventListener('click', event => {
+  if (event.target.isConnected && !event.target.closest('.chat-muted')) setChatMutedListOpen(false);
+});
+window.addEventListener('resize', fitChatHeight, { passive: true });
+if (typeof ResizeObserver === 'function' && $('#chatList')) {
+  new ResizeObserver(() => {
+    const list = $('#chatList');
+    fitChatHeight();
+    if (list.clientHeight && state.chatFollowing && !state.chatAway) list.scrollTop = list.scrollHeight;
+  }).observe($('#chatList'));
+}
 $('#gameChatReplyCancel')?.addEventListener('click', clearGameChatReply);
 $$('.chart-controls').forEach(controls => {
   controls.addEventListener('click', handleChartRangeClick);
@@ -17710,9 +18457,11 @@ document.addEventListener('visibilitychange', () => {
     if (state.adminPlayerInfoAwaitingCommands.size) scheduleAdminPlayerInfoAwaitPoll(0);
     if (state.currentUser && state.sseNeedsFullSync) {
       state.sseNeedsFullSync = false;
-      loadAll().catch(() => { state.sseNeedsFullSync = true; });
+      // The chat's new messages come first, the other sections after them.
+      resumeChatView().finally(() => loadAll().catch(() => { state.sseNeedsFullSync = true; }));
     }
   } else {
+    if (state.activeTab === 'chat') state.chatAway = true;
     state.sseNeedsFullSync = Boolean(state.currentUser);
     clearTimeout(viewportRedrawTimer);
     viewportRedrawTimer = null;

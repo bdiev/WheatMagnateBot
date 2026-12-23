@@ -1443,7 +1443,13 @@ async function getChat(url) {
   const afterId = !aroundId && !beforeId && !searchQuery && /^\d+$/.test(url.searchParams.get('after') || '')
     ? url.searchParams.get('after')
     : null;
+  const afterEventId = afterId && /^\d+$/.test(url.searchParams.get('afterEvent') || '')
+    ? url.searchParams.get('afterEvent')
+    : null;
   const pageLimit = aroundId ? limit : limit + 1;
+
+  // Totals, charts and top chatters alone: the feed is loaded without them.
+  if (url.searchParams.get('summary') === '1') return chatSummary(await getChatAnalytics());
   const botTagColumn = `EXISTS (
     SELECT 1
     FROM player_activity tagged_player
@@ -1558,10 +1564,12 @@ async function getChat(url) {
       LIMIT $1
     `, [limit + 1, afterId]);
     const rows = result.rows.slice(0, limit);
+    const activity = afterEventId ? await getChatActivity({ afterEventId }) : { messages: [], latestEventId: null };
     return {
       latestId: rows.length ? String(rows[rows.length - 1].id) : afterId,
+      latestEventId: activity.latestEventId || afterEventId,
       searchQuery: null,
-      messages: rows.map(mapChatRow)
+      messages: [...rows.map(mapChatRow), ...activity.messages]
         .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
       hasGap: result.rows.length > limit
     };
@@ -1571,64 +1579,109 @@ async function getChat(url) {
   // charts and leaderboards on every upward-scroll request.
   if (beforeId) {
     const page = buildMessagePage(await pool.query(messagesSql, messageParams));
+    const activity = searchQuery || !page.messages.length
+      ? []
+      : (await getChatActivity({ since: page.messages[0].createdAt, beforeMessageId: beforeId })).messages;
     return {
       latestId: null,
       searchQuery: searchQuery || null,
-      messages: page.messages,
+      messages: [...page.messages, ...activity]
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
       hasMore: page.hasMore,
       nextBeforeId: page.nextBeforeId
     };
   }
 
-  const [messagesResult, activityResult, analytics] = await Promise.all([
+  const withActivity = !aroundId && !searchQuery;
+  const [messagesResult, latestEventId, analytics] = await Promise.all([
     pool.query(messagesSql, messageParams),
-    pool.query(`
-      SELECT
-        username,
-        player_uuid,
-        is_online,
-        admin_tags,
-        registration_at > NOW() - INTERVAL '${NEW_PLAYER_WINDOW_DAYS} days'
-          AND registration_at <= NOW() AS is_new_player,
-        CASE
-          WHEN is_online THEN last_online
-          ELSE last_seen
-        END AS event_at
-      FROM player_activity
-      WHERE CASE
-          WHEN is_online THEN last_online
-          ELSE last_seen
-        END >= NOW() - INTERVAL '24 hours'
-      ORDER BY event_at DESC NULLS LAST
-      LIMIT 40
-    `),
-    getChatAnalytics()
+    // Read before the events themselves, so none can slip between the two.
+    withActivity ? getLatestSessionEventId() : null,
+    url.searchParams.get('summary') === '0' ? null : getChatAnalytics()
   ]);
-  const [hourlyResult, dailyResult, monthlyResult, topChattersResult, totalsResult] = analytics;
-
   const messagePage = buildMessagePage(messagesResult);
-  const chatMessages = messagePage.messages;
-  const activityMessages = activityResult.rows
-    .filter(row => row.event_at)
-    .map(row => ({
-      id: `activity:${String(row.username).toLowerCase()}:${row.is_online ? 'join' : 'leave'}:${new Date(row.event_at).getTime()}`,
-      type: 'activity',
-      username: row.username,
-      playerUuid: row.player_uuid || null,
-      isBot: Array.isArray(row.admin_tags) && row.admin_tags.some(tag => String(tag).trim().toLowerCase() === 'bot'),
-      isNewPlayer: Boolean(row.is_new_player),
-      event: row.is_online ? 'join' : 'leave',
-      message: row.is_online ? 'joined the game' : 'left the game',
-      createdAt: row.event_at
-    }));
+  const activityMessages = withActivity
+    ? (await getChatActivity({
+      since: messagePage.messages[0]?.createdAt || new Date(Date.now() - 24 * 60 * 60 * 1000)
+    })).messages
+    : [];
 
   return {
     latestId: messagePage.rows[0]?.id == null ? '0' : String(messagePage.rows[0].id),
+    latestEventId,
     searchQuery: searchQuery || null,
     hasMore: messagePage.hasMore,
     nextBeforeId: messagePage.nextBeforeId,
-    messages: [...chatMessages, ...(aroundId || searchQuery ? [] : activityMessages)]
+    messages: [...messagePage.messages, ...activityMessages]
       .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
+    ...(analytics ? chatSummary(analytics) : {})
+  };
+}
+
+async function getLatestSessionEventId() {
+  const result = await pool.query('SELECT COALESCE(MAX(id), 0)::text AS latest_event_id FROM player_session_events');
+  return String(result.rows[0]?.latest_event_id || '0');
+}
+
+const CHAT_ACTIVITY_LIMIT = 300;
+// Whenever the bot reconnects, it writes everyone online as left and joined
+// again within a moment. That many events at once are not players moving.
+const CHAT_ACTIVITY_BURST_SIZE = 6;
+
+/** Joins and leaves for the chat feed: those of a stretch of time, or those after a known event. */
+async function getChatActivity({ since = null, beforeMessageId = null, afterEventId = null }) {
+  const result = await pool.query(`
+    WITH events AS (
+      SELECT id, username, event_type, occurred_at
+      FROM player_session_events
+      WHERE ($1::timestamptz IS NULL OR occurred_at >= $1::timestamptz)
+        AND ($2::bigint IS NULL OR occurred_at < (SELECT created_at FROM game_chat_messages WHERE id = $2::bigint))
+        AND ($3::bigint IS NULL OR id > $3::bigint)
+      ORDER BY occurred_at DESC, id DESC
+      LIMIT ${CHAT_ACTIVITY_LIMIT}
+    )
+    SELECT events.id, events.username, events.event_type, events.occurred_at,
+      player.player_uuid, player.admin_tags,
+      COALESCE(player.registration_at > NOW() - INTERVAL '${NEW_PLAYER_WINDOW_DAYS} days'
+        AND player.registration_at <= NOW(), FALSE) AS is_new_player,
+      (SELECT COUNT(*) FROM player_session_events nearby
+        WHERE nearby.event_type = events.event_type
+          AND nearby.occurred_at BETWEEN events.occurred_at - INTERVAL '2 seconds' AND events.occurred_at + INTERVAL '2 seconds'
+      )::int AS nearby_count
+    FROM events
+    LEFT JOIN LATERAL (
+      SELECT player_uuid, admin_tags, registration_at
+      FROM player_activity
+      WHERE LOWER(player_activity.username) = LOWER(events.username)
+      ORDER BY is_online DESC, last_seen DESC NULLS LAST
+      LIMIT 1
+    ) player ON TRUE
+    ORDER BY events.occurred_at, events.id
+  `, [since, beforeMessageId, afterEventId]);
+  const latestEventId = result.rows.reduce(
+    (latest, row) => (latest === null || Number(row.id) > Number(latest) ? String(row.id) : latest), null
+  );
+  const messages = result.rows
+    .filter(row => toInt(row.nearby_count) < CHAT_ACTIVITY_BURST_SIZE)
+    .map(row => {
+      const event = row.event_type === 'player_joined' ? 'join' : 'leave';
+      return {
+        id: `activity:${row.id}`,
+        type: 'activity',
+        username: row.username,
+        playerUuid: row.player_uuid || null,
+        isBot: Array.isArray(row.admin_tags) && row.admin_tags.some(tag => String(tag).trim().toLowerCase() === 'bot'),
+        isNewPlayer: Boolean(row.is_new_player),
+        event,
+        message: event === 'join' ? 'joined the game' : 'left the game',
+        createdAt: row.occurred_at
+      };
+    });
+  return { messages, latestEventId };
+}
+
+function chatSummary([hourlyResult, dailyResult, monthlyResult, topChattersResult, totalsResult]) {
+  return {
     hourly: hourlyResult.rows.map(row => ({
       label: row.label,
       bucket: row.bucket,
@@ -1660,7 +1713,8 @@ let chatAnalyticsExpiresAt = 0;
 
 function getChatAnalytics() {
   if (chatAnalyticsRequest && Date.now() < chatAnalyticsExpiresAt) return chatAnalyticsRequest;
-  // Charts and leaderboards are shared across archive requests. Message pages
+  // Hidden messages (ignored players, flood) are left out, so that the numbers
+  // match the feed. Charts and leaderboards are shared across archive requests. Message pages
   // and live updates are still read directly.
   chatAnalyticsExpiresAt = Infinity;
   chatAnalyticsRequest = Promise.all([
@@ -1676,6 +1730,7 @@ function getChatAnalytics() {
         FROM game_chat_messages
         WHERE created_at >= date_trunc('hour', NOW() - INTERVAL '167 hours')
           AND created_at < date_trunc('hour', NOW()) + INTERVAL '1 hour'
+          AND is_visible = TRUE
           AND LOWER(username) NOT IN ('server', 'console')
         GROUP BY 1
       )
@@ -1691,7 +1746,7 @@ function getChatAnalytics() {
         SELECT date_trunc('day', MIN(created_at)) AS first_day,
                date_trunc('day', NOW()) AS last_day
         FROM game_chat_messages
-        WHERE LOWER(username) NOT IN ('server', 'console')
+        WHERE is_visible = TRUE AND LOWER(username) NOT IN ('server', 'console')
       ),
       buckets AS (
         SELECT generate_series(first_day, last_day, INTERVAL '1 day') AS bucket
@@ -1704,6 +1759,7 @@ function getChatAnalytics() {
       LEFT JOIN game_chat_messages messages
         ON messages.created_at >= buckets.bucket
        AND messages.created_at < buckets.bucket + INTERVAL '1 day'
+       AND messages.is_visible = TRUE
        AND LOWER(messages.username) NOT IN ('server', 'console')
       GROUP BY buckets.bucket
       ORDER BY buckets.bucket
@@ -1712,7 +1768,7 @@ function getChatAnalytics() {
       SELECT date_trunc('month', created_at) AS bucket,
              SUM(message_count)::bigint AS count
       FROM game_chat_messages
-      WHERE LOWER(username) NOT IN ('server', 'console')
+      WHERE is_visible = TRUE AND LOWER(username) NOT IN ('server', 'console')
       GROUP BY date_trunc('month', created_at)
       ORDER BY bucket
     `),
@@ -1720,6 +1776,7 @@ function getChatAnalytics() {
       SELECT messages.username, SUM(messages.message_count)::bigint AS count
       FROM game_chat_messages messages
       WHERE messages.created_at >= NOW() - INTERVAL '24 hours'
+        AND messages.is_visible = TRUE
         AND LOWER(messages.username) NOT IN ('server', 'console')
         AND NOT EXISTS (
           SELECT 1
@@ -1744,7 +1801,7 @@ function getChatAnalytics() {
         COALESCE(SUM(message_count) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours'), 0)::bigint AS last_24h,
         COUNT(DISTINCT LOWER(username)) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS active_chatters_24h
       FROM game_chat_messages
-      WHERE LOWER(username) NOT IN ('server', 'console')
+      WHERE is_visible = TRUE AND LOWER(username) NOT IN ('server', 'console')
     `)
   ]).then(results => {
     chatAnalyticsExpiresAt = Date.now() + CHAT_ANALYTICS_CACHE_MS;
@@ -7959,4 +8016,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
+module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
