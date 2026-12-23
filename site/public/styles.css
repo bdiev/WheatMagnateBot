@@ -18593,6 +18593,12 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 
 .chat-list .chat-message:not(.chat-activity):not(.chat-notice) {
   position: relative;
+  transition: none;
+}
+
+/* Rows sliding under a resting cursor must not light up one after another. */
+.chat-list.is-scrolling > * {
+  pointer-events: none;
 }
 
 .chat-list .chat-message:not(.chat-activity):not(.chat-notice) .chat-message-body {
@@ -18645,9 +18651,12 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   border-radius: var(--card-radius);
   padding: 2px;
   background: var(--hud-bg-soft);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
+}
+
+/* Hidden, not transparent: hundreds of see-through panels made scrolling heavy.
+   Showing one must not lay the feed out again either, so it keeps its place. */
+.chat-list .chat-message:not(.chat-activity):not(.chat-notice):not(:hover):not(:focus-within):not(.reply-active) .chat-meta {
+  visibility: hidden;
 }
 
 .chat-list .chat-meta .chat-time {
@@ -18676,16 +18685,10 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   color: #7affb0;
 }
 
-.chat-list .chat-message:not(.chat-activity):focus-within .chat-meta,
-.chat-list .chat-message.reply-active .chat-meta {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: hover) {
-  .chat-list .chat-message:not(.chat-activity):hover .chat-meta {
-    opacity: 1;
-    pointer-events: auto;
+/* On a touch screen only a tapped row shows them. */
+@media (hover: none) {
+  .chat-list .chat-message:not(.chat-activity):not(.chat-notice):not(.reply-active) .chat-meta {
+    visibility: hidden;
   }
 }
 
@@ -18719,47 +18722,9 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: rgba(255, 217, 102, 0.09);
 }
 
-.chat-list .chat-activity-group {
-  align-items: baseline;
-}
-
 .chat-list .chat-message.chat-notice {
   grid-template-columns: minmax(0, max-content) max-content;
   justify-content: start;
-}
-
-.chat-activity-group .chat-activity-copy {
-  flex-wrap: wrap;
-  gap: 1px 14px;
-}
-
-.chat-activity-list .chat-activity-player:not(:last-child)::after {
-  content: ",";
-}
-
-.chat-activity-list .chat-activity-player[hidden] {
-  display: none;
-}
-
-.chat-activity-more {
-  min-width: 0;
-  min-height: 0;
-  border: 0;
-  padding: 0;
-  color: inherit;
-  background: transparent;
-  box-shadow: none;
-  cursor: pointer;
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.chat-activity-more:hover {
-  color: var(--hud-text);
-  background: transparent;
-  box-shadow: none;
-  transform: none;
 }
 
 .chat-list .chat-message.chat-unread-divider,
@@ -18874,7 +18839,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   width: 100%;
 }
 
-.chat-input-wrap:has(.chat-counter:not([hidden])) input {
+.chat-send-form .chat-input-wrap input.has-counter {
   padding-right: 76px;
 }
 
@@ -18917,5 +18882,4 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 @media (prefers-reduced-motion: reduce) {
   .chat-message.new-message,
   .chat-message.chat-pending-sending { animation: none; }
-  .chat-list .chat-meta { transition: none; }
 }

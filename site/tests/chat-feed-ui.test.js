@@ -63,17 +63,17 @@ function testRows() {
     { id: '15', type: 'server', username: 'SERVER', message: 'Restart', createdAt: at(9) }, chat(16, 'Loud', 'WheatBots', 10)
   ];
   const rows = () => plain(context.buildChatItems(messages, context.chatViewOptions())).map(item => item.id);
-  assert.deepEqual(rows(), ['activity-group:activity:1:3', '10', 'activity:4', '11', '12', '13', '14', '15', '16'],
-    'joins and leaves in a row are one row, a single one stays as it is');
+  assert.deepEqual(rows(), ['activity:1', 'activity:2', 'activity:3', '10', 'activity:4', '11', '12', '13', '14', '15', '16'],
+    'every join and leave has a line of its own');
   context.state.chatFilter = 'people';
   assert.deepEqual(rows(), ['10', '13', '16'], 'people only: no bots, commands, events or notices, but what site users wrote');
   context.state.chatFilter = 'mentions';
   assert.deepEqual(rows(), ['10'], 'only the whole name of a bot is a mention');
   context.state.chatFilter = 'all';
   context.state.chatMuted = ['steve', 'D'];
-  assert.deepEqual(rows(), ['activity-group:activity:1:3', '11', '13', '14', '15', '16']);
+  assert.deepEqual(rows(), ['activity:1', 'activity:2', 'activity:3', '11', '13', '14', '15', '16']);
   context.state.chatSearchQuery = 'hi';
-  assert.equal(rows().length, 9, 'a search shows muted players too');
+  assert.equal(rows().length, 11, 'a search shows muted players too');
   context.state.chatSearchQuery = '';
 
   context.state.chatMuted = [];
@@ -85,6 +85,17 @@ function testRows() {
   assert.equal(context.chatContinuationKey([chat(1, 'Steve', 'a', 0), chat(2, 'Steve', 'b', 6)], 1), null, 'later messages show the name and time again');
   assert.equal(context.chatNameColor('Steve'), context.chatNameColor('steve'));
   assert.match(context.chatNameColor('Steve'), /^hsl\(\d+ 65% 72%\)$/);
+}
+
+function testKeptHistory() {
+  const context = chatContext();
+  vm.runInContext('const CHAT_HISTORY_LIMIT = 500;', context);
+  const messages = Array.from({ length: 5000 }, (_, index) => chat(index, 'Steve', index % 2 ? '!pt' : 'hi', 1));
+  assert.equal(context.chatHistoryStart(messages), 4500);
+  context.state.chatFilter = 'people';
+  assert.equal(context.chatHistoryStart(messages), 4000, 'a filter keeps a page of what it shows, not thousands of rows');
+  context.state.chatFilter = 'mentions';
+  assert.equal(context.chatHistoryStart(messages), 1000);
 }
 
 function testUnread() {
@@ -137,7 +148,7 @@ function testInput() {
   const context = chatContext();
   const { state } = context;
   const input = {
-    value: '', selectionStart: 0, selectionEnd: 0,
+    value: '', selectionStart: 0, selectionEnd: 0, classList: { toggle() {} },
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   };
   const counter = { hidden: true, textContent: '', classList: { toggle() {} } };
@@ -204,6 +215,9 @@ function testPreferences() {
 }
 
 function testWiring() {
+  const css = read('styles.css');
+  assert.match(css, /:not\(:hover\):not\(:focus-within\):not\(\.reply-active\) \.chat-meta \{\s*visibility: hidden;/, 'row buttons are not drawn until wanted');
+  assert.match(app, /badge\.dataset\.count === String\(state\.chatUnreadCount\)\) return;/, 'scrolling must not rewrite the counter');
   for (const id of ['chatToolbar', 'chatLoadOlder', 'chatMutedToggle', 'chatMutedList', 'chatUnreadCount', 'chatNotice', 'chatSuggestions', 'gameChatCounter']) {
     assert.equal(html.split(`id="${id}"`).length, 2, `#${id} must exist once`);
   }
@@ -216,6 +230,7 @@ function testWiring() {
 
 (async () => {
   testRows();
+  testKeptHistory();
   testUnread();
   await testSending();
   testInput();
