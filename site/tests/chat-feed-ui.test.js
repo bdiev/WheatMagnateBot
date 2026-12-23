@@ -87,6 +87,21 @@ function testRows() {
   assert.match(context.chatNameColor('Steve'), /^hsl\(\d+ 65% 72%\)$/);
 }
 
+function testRepeatedVisits() {
+  const context = chatContext();
+  const rows = messages => plain(context.buildChatItems(messages, context.chatViewOptions()))
+    .map(item => `${item.username} ${item.visits ? item.message : item.event || item.message}`);
+  const flapping = Array.from({ length: 14 }, (_, index) => event(100 + index, 'zombi', index % 2 ? 'join' : 'leave', 5 + index / 2));
+  assert.deepEqual(rows([
+    event(1, 'P3', 'leave', 1), event(2, 'Hey', 'join', 1), event(3, 'Hey', 'leave', 2), event(4, 'Sr', 'join', 2),
+    event(5, 'Itz', 'leave', 3), event(6, 'Itz', 'join', 3), ...flapping, event(7, 'Sr', 'leave', 12), event(8, 'sr', 'join', 12)
+  ]), ['P3 leave', 'Hey joined and left', 'Itz reconnected', 'zombi reconnected ×7', 'sr joined the game ×2'],
+  'one line for each player, at the latest event');
+  assert.deepEqual(rows([event(1, 'A', 'join', 0), chat(5, 'B', 'hi', 1), event(2, 'A', 'leave', 2)]), ['B hi', 'A joined and left'],
+    'messages in between do not split it');
+  assert.deepEqual(rows([event(1, 'A', 'join', 0), event(2, 'A', 'leave', 30)]), ['A join', 'A leave'], 'a real visit keeps both ends');
+}
+
 function testKeptHistory() {
   const context = chatContext();
   vm.runInContext('const CHAT_HISTORY_LIMIT = 500;', context);
@@ -243,6 +258,7 @@ function testWiring() {
 
 (async () => {
   testRows();
+  testRepeatedVisits();
   testKeptHistory();
   testUnread();
   testActivity();

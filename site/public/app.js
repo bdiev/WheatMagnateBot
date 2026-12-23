@@ -6372,6 +6372,7 @@ const CHAT_FILTERED_HISTORY_LIMIT = 4_000;
 const CHAT_FILTER_AUTO_PAGES = 6;
 const CHAT_FILTER_ENOUGH_ROWS = 25;
 const CHAT_CONTINUATION_MS = 5 * 60_000;
+const CHAT_VISIT_GAP_MS = 10 * 60_000;
 const CHAT_MESSAGE_LIMIT = 240;
 const CHAT_COUNTER_FROM = 180;
 const CHAT_SENT_HISTORY = 30;
@@ -6438,11 +6439,51 @@ function chatMessageShown(message, { filter, muted, botNames, mention, ownIds })
   return !message.isBot && !/^[!,/][a-z]/i.test(text);
 }
 
+/**
+ * A player who comes and goes gets one line, at the latest of these events: the
+ * earlier ones are taken out. Joins and leaves of different players stay apart.
+ */
+function foldRepeatedVisits(messages) {
+  const visits = new Map();
+  const rows = messages.slice();
+  messages.forEach((message, index) => {
+    if (message.type !== 'activity') return;
+    const player = String(message.username || '').toLowerCase();
+    const time = new Date(message.createdAt).getTime();
+    let visit = visits.get(player);
+    if (!visit || time - visit.time > CHAT_VISIT_GAP_MS) {
+      visit = { first: message, events: 0, join: 0, leave: 0 };
+      visits.set(player, visit);
+    } else {
+      rows[visit.index] = null;
+    }
+    visit.index = index;
+    visit.time = time;
+    visit.events += 1;
+    visit[message.event === 'join' ? 'join' : 'leave'] += 1;
+    if (visit.events > 1) {
+      rows[index] = {
+        ...message,
+        id: `${message.id}:${visit.events}`,
+        visits: visit.events,
+        since: visit.first.createdAt,
+        message: chatVisitText(visit.first.event, message.event, Math.min(visit.join, visit.leave), visit[message.event === 'join' ? 'join' : 'leave'])
+      };
+    }
+  });
+  return rows.filter(Boolean);
+}
+
+function chatVisitText(first, last, rounds, count) {
+  const times = number => (number > 1 ? ` ×${number}` : '');
+  if (first === last) return `${last === 'join' ? 'joined the game' : 'left the game'}${times(count)}`;
+  return `${last === 'join' ? 'reconnected' : 'joined and left'}${times(rounds)}`;
+}
+
 /** The rows of the feed: filtered messages, the unread line, messages being sent. */
 function buildChatItems(messages, options) {
   const items = [];
-  for (const message of messages) {
-    if (!chatMessageShown(message, options)) continue;
+  for (const message of foldRepeatedVisits(messages.filter(item => chatMessageShown(item, options)))) {
     if (options.firstUnreadId && String(message.id) === String(options.firstUnreadId)) {
       items.push({ id: `unread:${message.id}`, type: 'unread', createdAt: message.createdAt });
     }
@@ -6565,12 +6606,13 @@ function createChatMessageElement(message, previousChatUsername, { isNew = false
   const article = document.createElement('article');
   article.dataset.messageId = id;
   article.dataset.createdAt = String(message.createdAt || '');
+  if (message.visits) article.title = `Since ${formatChatTime(message.since)}: ${message.visits} joins and leaves`;
   if (state.chatSearchQuery && !isActivity) article.dataset.openChatContext = id;
   const activityKind = isActivity && message.event === 'join' ? 'join' : 'leave';
   article.className = `chat-message${isActivity ? ` chat-activity chat-activity-${activityKind}` : ''}${isNotice ? ` chat-notice chat-notice-${message.type}` : ''}${isBot ? ' chat-message-bot' : ''}${isNewPlayer ? ' chat-message-new-player' : ''}${isContinuation ? ' chat-message-continuation' : ''}${isNew ? ' new-message' : ''}`;
   article.classList.toggle('reply-active', !isActivity && !isNotice && state.chatReplyActiveMessageId === id);
   const text = isActivity
-    ? (message.event === 'join' ? 'joined the game' : 'left the game')
+    ? (message.visits ? message.message : message.event === 'join' ? 'joined the game' : 'left the game')
     : String(message.message || '');
   article.innerHTML = isActivity
     ? `<span class="chat-activity-mark" aria-hidden="true"></span>
@@ -6752,7 +6794,7 @@ function renderChatMessages(messages, { scrollMode = 'preserve', animate = false
   const anchor = keepBottom ? null : firstVisibleChatRow(list, previousScrollTop);
   const anchorTop = anchor?.offsetTop || 0;
   const createRow = (message, index) => createChatMessageElement(message, chatContinuationKey(safeMessages, index), {
-    isNew: animate && !previousIds.has(String(message.id)) && !view.ownIds.has(String(message.id))
+    isNew: animate && !message.visits && !previousIds.has(String(message.id)) && !view.ownIds.has(String(message.id))
   });
 
   if (plan?.type === 'append') {
