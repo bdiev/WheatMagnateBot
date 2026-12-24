@@ -53,12 +53,12 @@ function pixelAt(raw, channels, x, y) {
   assert.deepEqual(pixelAt(enlargedRaw.data, enlargedRaw.info.channels, 435, 435), [214, 55, 72, 255]);
   assert.deepEqual(pixelAt(enlargedRaw.data, enlargedRaw.info.channels, 436, 436), [0, 0, 0, 0]);
 
-  const botSource = fs.readFileSync(path.resolve(__dirname, '..', 'bot.js'), 'utf8');
-  assert.match(botSource, /REQUESTED_PLAYER_HEAD_EMOJI_REDRAWS[\s\S]*username: 'ObbyMagnate', version: 2, imageSize: 360/,
+  const headSource = fs.readFileSync(path.resolve(__dirname, '..', 'discord', 'player-head-emojis.js'), 'utf8');
+  assert.match(headSource, /REQUESTED_PLAYER_HEAD_EMOJI_REDRAWS[\s\S]*username: 'ObbyMagnate', version: 2, imageSize: 360/,
     'ObbyMagnate must be queued for an enlarged one-time redraw');
-  assert.match(botSource, /attachment: preparedImage,[\s\S]*name: temporaryName[\s\S]*existing\.delete\(\)[\s\S]*temporaryEmoji\.setName\(emojiName\)/,
+  assert.match(headSource, /attachment: preparedImage,[\s\S]*name: temporaryName[\s\S]*existing\.delete\(\)[\s\S]*temporaryEmoji\.setName\(emojiName\)/,
     'redraw must upload the replacement before deleting and renaming the old emoji');
-  assert.match(botSource, /redrawState\[key\] = request\.version[\s\S]*savePlayerHeadEmojiRedrawState/,
+  assert.match(headSource, /redrawState\[key\] = request\.version[\s\S]*savePlayerHeadEmojiRedrawState/,
     'successful redraws must be persisted and not repeated every startup');
 
   console.log('Player head image tests passed.');
