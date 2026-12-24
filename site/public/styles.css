@@ -12587,19 +12587,25 @@ body.kill-aura-modal-open {
 }
 
 @media (max-width:700px) {
-  .admin-player-tools { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .admin-players-panel > .panel-head p { display:none; }
+  #tab-admin .admin-player-info-progress { margin-top:6px; padding:3px 8px; font-size:12px; }
+  .admin-player-tools { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) 46px; gap:8px; }
   .admin-player-search { grid-column:1 / -1; }
   .admin-player-search input { width:100%; min-height:46px; font-size:16px; }
   .admin-player-sort select { width:100%; min-height:46px; font-size:16px; }
-  #adminPlayersRefresh { grid-column:1 / -1; }
-  .admin-players-scroller { max-height:min(62dvh,620px); }
+  /* The word stays for screen readers, the sign is what is seen */
+  #tab-admin #adminPlayersRefresh { display:flex; align-items:center; justify-content:center; gap:0; min-width:0; min-height:46px; padding:0; font-size:0; }
+  #adminPlayersRefresh::before { content:"\21BB"; font-size:22px; line-height:1; }
+  .admin-players-scroller { max-height:min(74dvh,780px); overscroll-behavior-y:auto; }
   .admin-players-head { display:none; }
-  .admin-players-filters { flex-wrap:nowrap; overflow-x:auto; padding:10px; scrollbar-width:none; }
+  .admin-players-filters { flex-wrap:nowrap; overflow-x:auto; padding:8px 28px 8px 10px; scrollbar-width:none; -webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent); mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent); }
   #tab-admin .admin-players-filters button { flex:none; min-height:38px; }
-  .admin-players-bulk input { flex:1 1 140px; min-height:42px; font-size:16px; }
-  #tab-admin .admin-players-bulk button { min-height:42px; }
-  .admin-player-card { grid-template-columns:24px repeat(3,minmax(0,1fr)) 44px; gap:6px 10px; padding:10px; }
-  .admin-player-check { grid-column:1; grid-row:1; }
+  .admin-players-bulk:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr) auto auto; padding:8px 10px; }
+  .admin-players-bulk input { width:100%; min-height:42px; font-size:16px; }
+  #tab-admin .admin-players-bulk button { min-width:0; min-height:42px; white-space:nowrap; }
+  #adminPlayersBulkClear { grid-column:2 / -1; grid-row:1; }
+  .admin-player-card { grid-template-columns:24px minmax(0,1.25fr) minmax(0,1fr) minmax(0,1.05fr) 44px; gap:4px 8px; padding:7px 6px 8px 10px; }
+  .admin-player-check { grid-column:1; grid-row:1 / span 2; align-content:start; margin-left:-10px; padding:8px 0 0 10px; }
   .admin-player-check input { width:20px; height:20px; }
   .admin-player-card-main { grid-column:2 / 5; grid-row:1; }
   .admin-player-avatar-button { width:36px; min-width:36px!important; height:36px; }
@@ -12607,21 +12613,34 @@ body.kill-aura-modal-open {
   #tab-admin .admin-player-icon-button { width:36px; min-width:36px; height:36px; min-height:36px; }
   .admin-player-card-actions { grid-column:5; grid-row:1; }
   .admin-player-card-tags { grid-column:2 / -1; grid-row:3; padding:0; }
-  .admin-player-card-tags .admin-player-tag,#tab-admin .admin-player-tag-add { min-height:32px; }
+  /* Without tags the plus sits under the menu button and takes no row of its own */
+  .admin-player-card-tags:has(> .admin-player-tag-add:only-child) { grid-column:5; grid-row:2; justify-content:center; }
+  .admin-player-card-tags .admin-player-tag,#tab-admin .admin-player-tag-add { min-height:30px; }
   #tab-admin .admin-player-tag-add { width:36px; }
   #tab-admin button.admin-player-tag { padding:3px 10px; }
   .admin-player-tag-form input { min-height:36px; font-size:16px; }
-  .admin-player-stat { grid-row:2; }
+  .admin-player-stat { overflow:hidden; grid-row:2; font-size:12px; text-overflow:ellipsis; }
   .admin-player-stat.is-playtime { grid-column:2; }
   .admin-player-stat.is-messages { grid-column:3; }
-  .admin-player-stat.is-last-seen { grid-column:4 / 6; }
-  .admin-player-stat small { display:block; color:var(--muted); font-size:11px; font-weight:700; }
+  .admin-player-stat.is-last-seen { grid-column:4; }
+  .admin-player-stat.is-messages span::after { content:" msgs"; color:var(--muted); font-weight:400; }
   .admin-player-stat.is-first-seen { display:none; }
   .admin-players-panel > * { min-width:0; max-width:100%; }
-  .admin-player-skeleton { grid-template-columns:24px 1fr 1fr 60px; min-height:86px; }
+  .admin-player-skeleton { grid-template-columns:24px 1fr 1fr 60px; min-height:85px; }
   .admin-player-card-menu summary { width:44px; height:44px; touch-action:manipulation; }
   #tab-admin .admin-player-card-menu button { min-height:46px; }
   .player-profile-admin-metadata { gap:7px 12px; }
+}
+
+@media (max-width:370px) {
+  .admin-player-tools { grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) 46px; gap:6px; }
+  .admin-player-sort select { padding:0 22px 0 7px; background-position:right 6px center; }
+  .admin-player-card { grid-template-columns:24px minmax(0,1.5fr) minmax(0,.95fr) minmax(0,.55fr) 44px; column-gap:6px; }
+  .admin-player-card-main { gap:5px; }
+  #tab-admin .admin-player-icon-button { width:30px; min-width:30px; }
+  .admin-player-stat.is-last-seen { grid-column:4 / 6; }
+  .admin-player-stat.is-messages span::after { content:none; }
+  .admin-player-card-tags:has(> .admin-player-tag-add:only-child) { grid-column:2 / -1; grid-row:3; justify-content:flex-start; }
 }
 
 @media (max-width: 390px) {

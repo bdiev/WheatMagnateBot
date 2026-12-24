@@ -325,6 +325,7 @@ function testArchitectureAndUiContracts() {
   assert.match(stylesSource, /\.admin-players-scroller\s*\{[^}]*max-height:[^;]+;[^}]*overflow-y:auto;/, 'the player card area must stay compact and scroll internally');
   assert.match(stylesSource, /\.admin-player-info-progress\s*\{[^}]*max-width:100%[^}]*white-space:normal;/,
     'the information progress indicator must wrap safely on narrow screens');
+  assert.match(stylesSource, /\.admin-player-card-tags:has\(> \.admin-player-tag-add:only-child\) \{ grid-column:5; grid-row:2;/, 'on a phone a player without tags must not take an extra row for the plus');
   assert.match(stylesSource, /\.admin-player-card\.menu-open\s*\{[^}]*z-index:4/, 'the active player row must render above later rows');
   assert.match(stylesSource, /\.admin-player-name-button\s*\{[^}]*line-height:1\.35;/,
     'player nicknames must leave enough vertical space for underscores and glyph descenders');
