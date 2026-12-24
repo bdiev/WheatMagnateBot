@@ -996,7 +996,8 @@ public class FastBreak extends Module {
 
     /** These count the ticks and answers of their own mining. */
     private boolean otherModuleMines() {
-        return Modules.get().isActive(SpongeDryer.class) || Modules.get().isActive(ConcreteMixer.class);
+        return Modules.get().isActive(SpongeDryer.class) || Modules.get().isActive(ConcreteMixer.class)
+            || Modules.get().isActive(MudMixer.class);
     }
 
     private boolean isPaused() {

@@ -31,6 +31,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.network.DisconnectionInfo;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.ChunkDeltaUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
@@ -58,8 +59,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 /**
- * A block that turns into another as soon as it is placed, mined over and over: places one next to the
- * player, waits for the server to show the changed block, breaks it with a tool and starts over. One
+ * A block that turns into another once placed, by itself or with an item used on it, mined over and
+ * over: places one next to the player, waits for the server to show the changed block, breaks it with a tool and starts over. One
  * block is handled at a time and, by default, every step waits for the server's answer, so the pace
  * follows the ping. Each refusal makes it slow down by itself.
  * <p>
@@ -95,7 +96,8 @@ public abstract class PlaceBreakModule extends Module {
     protected record Spot(BlockPos pos, BlockPos support, Direction side) {}
     protected record Aim(Vec3d eye, float yaw, float pitch) {}
 
-    private enum Step { PLACE, BREAK }
+    /** USE is an item used on its own before placing, CHANGE an item used on the placed block. */
+    private enum Step { USE, PLACE, CHANGE, BREAK }
 
     protected final Names names;
     protected final ModuleLog log;
@@ -139,6 +141,7 @@ public abstract class PlaceBreakModule extends Module {
     private int miningTicks;
     private float miningDelta;
     private double placeMs;
+    private String using;
 
     private boolean acting;
     private int sentSequence;
@@ -148,6 +151,7 @@ public abstract class PlaceBreakModule extends Module {
     private volatile int ackedSequence;
     private volatile boolean sawPlaced;
     private volatile boolean sawRaw;
+    private volatile boolean sawDone;
     private volatile boolean sawGone;
     private volatile long answeredAt;
     private volatile boolean setback;
@@ -264,6 +268,41 @@ public abstract class PlaceBreakModule extends Module {
         return 0;
     }
 
+    /** Without a tool the block is broken with whatever is in hand. */
+    protected boolean toolRequired() {
+        return true;
+    }
+
+    /** The raw block changes only when an item is used on it, see {@link #takeChanger}. */
+    protected boolean changesByHand() {
+        return false;
+    }
+
+    /** Takes the item that changes the raw block. @return whether it is in hand */
+    protected boolean takeChanger() {
+        return false;
+    }
+
+    /** Minimum ticks from placing the raw block to changing it. */
+    protected int changeDelay() {
+        return 0;
+    }
+
+    /** Anything needed before the next block is placed or changed. @return whether it took this tick */
+    protected boolean prepare() {
+        return false;
+    }
+
+    /** Whether the server let {@link #useItem} do its work. */
+    protected boolean useWorked() {
+        return true;
+    }
+
+    /** Whether the item may leave the hotbar when nothing else there can. */
+    protected boolean isSpareItem(ItemStack stack) {
+        return false;
+    }
+
     /** Why work can't go on here at all, or null. */
     protected String notReady() {
         return null;
@@ -320,6 +359,7 @@ public abstract class PlaceBreakModule extends Module {
         aim = null;
         badSpots.clear();
         tick = nextAction = nextSearch = switchedAt = sentTick = 0;
+        cycleStartedAt = 0;
         lastPlaceSlot = -1;
         lastPlaced = null;
         idleReason = null;
@@ -348,6 +388,7 @@ public abstract class PlaceBreakModule extends Module {
     private void onSend(PacketEvent.Send event) {
         if (!acting || !mc.isOnThread()) return;
         if (event.packet instanceof PlayerInteractBlockC2SPacket packet) sentSequence = packet.getSequence();
+        else if (event.packet instanceof PlayerInteractItemC2SPacket packet) sentSequence = packet.getSequence();
         else if (event.packet instanceof PlayerActionC2SPacket packet
             && packet.getAction() != PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK) sentSequence = packet.getSequence();
     }
@@ -370,7 +411,7 @@ public abstract class PlaceBreakModule extends Module {
     private void onBlock(BlockPos pos, BlockState state) {
         if (!pos.equals(watched)) return;
         answeredAt = System.nanoTime();
-        if (isDone(state)) sawPlaced = true;
+        if (isDone(state)) sawPlaced = sawDone = true;
         else if (isRaw(state)) sawPlaced = sawRaw = true;
         else sawGone = true;
     }
@@ -419,8 +460,34 @@ public abstract class PlaceBreakModule extends Module {
         boolean acked = ackedSequence >= sentSequence;
         boolean late = tick - sentTick >= timeout.get();
 
+        if (waiting == Step.USE) {
+            if (acked) {
+                waiting = null;
+                if (useWorked()) {
+                    stats.use.record((answeredAt - sentAt) / 1e6);
+                    remember(using + " confirmed");
+                } else fail(using + " was refused", false);
+            } else if (late) fail("no answer to " + using, false);
+            return;
+        }
+
+        if (waiting == Step.CHANGE) {
+            if (sawDone || acked && isDone(state)) {
+                stats.change.record((answeredAt - sentAt) / 1e6);
+                waiting = null;
+                sawPlaced = true;
+                remember("changing confirmed");
+            } else if (late) {
+                fail("no answer to changing", false);
+            } else if (acked) {
+                fail(isRaw(state) ? rawReason() : "the block is gone", false);
+            }
+            return;
+        }
+
         if (waiting == Step.PLACE) {
-            if (!sawRaw && sawPlaced || acked && isDone(state)) {
+            boolean placed = changesByHand() ? sawPlaced || acked && isOurs(state) : !sawRaw && sawPlaced || acked && isDone(state);
+            if (placed) {
                 placeMs = (answeredAt - sentAt) / 1e6;
                 stats.place.record(placeMs);
                 waiting = null;
@@ -468,6 +535,7 @@ public abstract class PlaceBreakModule extends Module {
                     made, placeMs < 0 ? "-" : "%.0fms".formatted(placeMs), breakMs, miningTicks, miningDelta,
                     (System.nanoTime() - cycleStartedAt) / 1e6, slowdown, inventory()));
             }
+            cycleStartedAt = 0;
         } else if (late || acked && isOurs(state)) {
             fail(late ? "no answer to breaking" : "breaking was refused", false);
         }
@@ -531,9 +599,10 @@ public abstract class PlaceBreakModule extends Module {
             if (waiting == null) dropSpot();
             return;
         }
+        if (waiting == null && !mining && !isDone(world.getBlockState(spot.pos())) && prepare()) return;
         idleReason = null;
 
-        // The look is held during the whole work: the same one serves for placing and breaking,
+        // The look is held from placing to breaking: the same one serves for both,
         // so the server sees no turning back and forth.
         Aim current = aim;
         Rotations.rotate(current.yaw(), current.pitch(), 0, false, () -> act(current));
@@ -562,11 +631,12 @@ public abstract class PlaceBreakModule extends Module {
             mine(state);
             return;
         }
-        if (waiting == Step.BREAK || waiting == Step.PLACE && waitForServer.get()) {
+        if (waiting == Step.BREAK || waiting == Step.USE || waiting != null && waitForServer.get()) {
             stats.serverTicks++;
             return;
         }
 
+        if (isRaw(state) && changesByHand() && change()) return;
         if (isOurs(state)) {
             if (!takeTool()) return;
             if (tick < nextAction || tick < sentTick + breakDelay.get() + slowdown) {
@@ -575,7 +645,7 @@ public abstract class PlaceBreakModule extends Module {
             }
             startMining(state);
         } else if (isEmpty(state) && waiting == null) {
-            if (bestTool(0, 36) < 0) {
+            if (toolRequired() && bestTool(0, 36) < 0) {
                 stopWithoutTool();
                 return;
             }
@@ -606,11 +676,13 @@ public abstract class PlaceBreakModule extends Module {
             return;
         }
 
-        sawPlaced = sawRaw = sawGone = false;
+        sawPlaced = sawRaw = sawDone = sawGone = false;
         placeMs = -1;
         miningTicks = 0;
         sentSequence = -1;
-        cycleStartedAt = sentAt = System.nanoTime();
+        sentAt = System.nanoTime();
+        if (!changesByHand()) cycleStartedAt = sentAt;
+        else if (cycleStartedAt == 0) cycleStartedAt = sentAt; // it began with preparing
         sentTick = tick;
         ActionResult result;
         acting = true;
@@ -628,7 +700,74 @@ public abstract class PlaceBreakModule extends Module {
         }
         waiting = Step.PLACE;
         remember("place, sequence " + sentSequence + (result.isAccepted() ? "" : ", declined by the client"));
+        if (changesByHand()) takeChanger();
+        else takeTool(); // right away: Efficiency starts to work a tick later
+    }
+
+    /** Uses the changing item on the raw block. @return false if it has to be broken as it is */
+    private boolean change() {
+        BlockHitResult hit = trace(aim);
+        if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(spot.pos())) {
+            aim = null; // something got in the way, aim anew
+            return true;
+        }
+        if (hit.getSide() == Direction.DOWN) return false; // the player moved below it
+        if (!takeChanger()) return true;
+        if (!ready(changeDelay())) return true;
+
+        sawDone = false;
+        sentSequence = -1;
+        sentAt = System.nanoTime();
+        sentTick = tick;
+        ActionResult result;
+        acting = true;
+        try {
+            result = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
+        } finally {
+            acting = false;
+        }
+        if (sentSequence < 0) {
+            fail("another module cancelled changing", false);
+            return true;
+        }
+        if (result.isAccepted()) mc.player.swingHand(Hand.MAIN_HAND);
+        waiting = Step.CHANGE;
+        remember("change, sequence " + sentSequence + (result.isAccepted() ? "" : ", declined by the client"));
         takeTool(); // right away: Efficiency starts to work a tick later
+        return true;
+    }
+
+    /** Uses the item in hand on what the player looks at, not on the spot, and waits for the answer. */
+    protected final void useItem(String what) {
+        using = what;
+        sentSequence = -1;
+        cycleStartedAt = sentAt = System.nanoTime();
+        sentTick = tick;
+        ActionResult result;
+        acting = true;
+        try {
+            result = mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        } finally {
+            acting = false;
+        }
+        if (sentSequence < 0) {
+            fail("another module cancelled " + what, false);
+            return;
+        }
+        if (result.isAccepted()) mc.player.swingHand(Hand.MAIN_HAND);
+        waiting = Step.USE;
+        remember(what + ", sequence " + sentSequence + (result.isAccepted() ? "" : ", declined by the client"));
+    }
+
+    protected final boolean canUseItem() {
+        return spot != null && waiting == null && !mining && canWork();
+    }
+
+    /** Whether the delays since the last step and since the last change of the slot are over. */
+    protected final boolean ready(int delay) {
+        if (tick >= nextAction && tick >= switchedAt + switchDelay.get() && tick >= sentTick + delay + slowdown) return true;
+        stats.delayTicks++;
+        return false;
     }
 
     private void startMining(BlockState state) {
@@ -683,6 +822,7 @@ public abstract class PlaceBreakModule extends Module {
         if (slot < 0) {
             int stored = bestTool(9, 36);
             if (stored < 0) {
+                if (!toolRequired()) return true;
                 stopWithoutTool();
                 return false;
             }
@@ -783,7 +923,7 @@ public abstract class PlaceBreakModule extends Module {
             ItemStack stack = stack(slot);
             if (stack.getItem() instanceof BlockItem item && !(item.getBlock() instanceof ShulkerBoxBlock) && !isPlaceItem(stack)) return slot;
         }
-        return -1;
+        return find(this::isSpareItem, 0, 9);
     }
 
     private boolean isSpare(ItemStack stack) {
@@ -1039,14 +1179,18 @@ public abstract class PlaceBreakModule extends Module {
         return null;
     }
 
-    private Aim lookAt(Vec3d point) {
+    protected Aim lookAt(Vec3d point) {
         return new Aim(mc.player.getEyePos(), (float) Rotations.getYaw(point), (float) Rotations.getPitch(point));
     }
 
     protected BlockHitResult trace(Aim aim) {
+        return trace(aim, RaycastContext.FluidHandling.NONE);
+    }
+
+    protected BlockHitResult trace(Aim aim, RaycastContext.FluidHandling fluids) {
         Vec3d eye = mc.player.getEyePos();
         Vec3d end = eye.add(Vec3d.fromPolar(aim.pitch(), aim.yaw()).multiply(reach()));
-        return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, mc.player));
+        return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, fluids, mc.player));
     }
 
     // Logging
@@ -1083,6 +1227,8 @@ public abstract class PlaceBreakModule extends Module {
         final long since = System.nanoTime();
         final Timings place = new Timings();
         final Timings breaking = new Timings();
+        final Timings use = new Timings();
+        final Timings change = new Timings();
         int ticks, pausedTicks, serverTicks, delayTicks, miningTicks;
         int made, failures, setbacks, swaps;
         int packetsTotal, packetsMax;
@@ -1106,10 +1252,10 @@ public abstract class PlaceBreakModule extends Module {
             double seconds = Math.max(0.001, seconds());
             int wholeSeconds = Math.max(1, ticks / 20);
             return String.format(Locale.ROOT,
-                "%s %.0fs | %s %d (%.2f/s) | failures %d setbacks %d | packets/s avg %d max %d | answer avg/max ms: place %s break %s | "
+                "%s %.0fs | %s %d (%.2f/s) | failures %d setbacks %d | packets/s avg %d max %d | answer avg/max ms: place %s break %s%s | "
                     + "ticks %d: server %d delays %d mining %d paused %d | inventory moves %d | extra +%dt | in all %d, %s",
                 title, seconds, names.verb(), made, made / seconds, failures, setbacks, packetsTotal / wholeSeconds, packetsMax,
-                place, breaking, ticks, serverTicks, delayTicks, miningTicks, pausedTicks, swaps, slowdown, PlaceBreakModule.this.made, inventory());
+                place, breaking, changesByHand() ? " use " + use + " change " + change : "", ticks, serverTicks, delayTicks, miningTicks, pausedTicks, swaps, slowdown, PlaceBreakModule.this.made, inventory());
         }
     }
 
