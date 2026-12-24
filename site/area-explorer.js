@@ -40,6 +40,8 @@ const LOOT_MARKER_REACH = 32;
 const MAX_WAYPOINT_NAME = 32;
 // Administrators' stars of a server go to its mods' Xaero waypoints (a Favorites set): this many at most
 const MAX_MOD_FAVORITES = 2000;
+// Visited stars a mod reports per request
+const MAX_VISITED_FAVORITES = 200;
 // Xaero's waypoints come in Minecraft's 16 chat colours only
 const WAYPOINT_COLORS = Object.freeze([0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA,
   0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF]);
@@ -609,6 +611,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
        ORDER BY f.id LIMIT $2`, [server, MAX_MOD_FAVORITES]
     )).rows;
     const markers = rows.map(row => ({
+      id: String(row.id),
       dimension: row.dimension,
       name: normalizeText(cleanFindName(row.name) + (row.kind === 'ITEM' && row.item_count > 1 ? ` ×${row.item_count}` : ''), MAX_WAYPOINT_NAME),
       x: row.x, y: row.y, z: row.z
@@ -635,6 +638,45 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
       return;
     }
     sendJson(res, 200, await modFavorites(server, String(url.searchParams.get('version') || '').slice(0, 64)));
+  }
+
+  /**
+   * `POST /api/area-explorer/mod/favorites/visited` with {ids}: the player has been at these starred
+   * finds, so they leave the administrators' Favorites - the ones the mod is given; other users' stars
+   * stay. The finds stay on the site. Told again (the answer got lost), it changes nothing.
+   */
+  async function handleVisitedFavorites(req, res) {
+    if (req.method !== 'POST') return sendError(res, 405, 'Use POST.');
+    const token = await authenticate(req);
+    if (!token) return sendError(res, 401, 'A valid Area Explorer token is required.');
+    if (!enforceRateLimit(req, res, 'area_explorer_favorites', `token:${token.id}`, { limit: 60, windowMs: 60_000 })) return;
+    const body = await readJsonBody(req, 64 * 1024);
+    if (!Array.isArray(body?.ids)) return sendError(res, 400, 'ids must be a list.');
+    if (body.ids.length > MAX_VISITED_FAVORITES) return sendError(res, 413, `At most ${MAX_VISITED_FAVORITES} finds per request.`);
+    const ids = [...new Set(body.ids.map(String).filter(id => /^\d{1,18}$/.test(id)))];
+    sendJson(res, 200, { visited: ids, unstarred: await visitFavorites(token, ids) });
+  }
+
+  /** Takes administrators' stars off visited finds; the ids of those that had one. */
+  async function visitFavorites(token, ids) {
+    if (!ids.length) return [];
+    const rows = (await pool.query(
+      `WITH gone AS (
+         DELETE FROM area_explorer_favorites fav USING site_users u
+         WHERE u.id = fav.user_id AND u.role = 'admin' AND fav.find_id = ANY($1::bigint[])
+         RETURNING fav.find_id)
+       SELECT id, server, dimension, name, x, y, z FROM area_explorer_finds
+       WHERE id IN (SELECT find_id FROM gone) ORDER BY id`, [ids]
+    )).rows;
+    for (const row of rows) {
+      await recordSystemLog({
+        category: 'area_explorer', actor: token.name,
+        message: `Favorite visited in game, its star is off: ${cleanFindName(row.name)} at ${row.x} ${row.y} ${row.z} (${row.server}, ${row.dimension}).`
+      });
+    }
+    const unstarred = rows.map(row => String(row.id));
+    if (unstarred.length) publish('area_explorer_updated', { server: rows[0].server, dimension: rows[0].dimension, unstarred });
+    return unstarred;
   }
 
   async function handleBaseNumber(req, res, url) {
@@ -1484,7 +1526,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     return null;
   }
 
-  return { authenticate, ingest, handleIngest, handleFavorites, handleBaseNumber, modFavorites, handleApi, getSummary, getHighlights, setHighlights, getEvents, getCoverage, getRun, createCommand, createWaypoint, listCommands, getFinds, getMapPoints, getFind, setFavorite, getPlayerSigns, removeFind, listTokens, createToken, revokeToken };
+  return { authenticate, ingest, handleIngest, handleFavorites, handleVisitedFavorites, handleBaseNumber, modFavorites, handleApi, getSummary, getHighlights, setHighlights, getEvents, getCoverage, getRun, createCommand, createWaypoint, listCommands, getFinds, getMapPoints, getFind, setFavorite, getPlayerSigns, removeFind, listTokens, createToken, revokeToken };
 }
 
 module.exports = {

@@ -201,6 +201,38 @@ public final class XaeroWaypoints {
         return removed;
     }
 
+    /** Which waypoints of a list to show, given which are shown now. */
+    public interface Picker {
+        boolean[] pick(double[] xs, double[] zs, boolean[] shown);
+    }
+
+    /**
+     * Shows the waypoints of a set {@code picker} picks and hides the rest of those {@code which} takes,
+     * in the dimension the player is in. Not saved for that alone: it's worked out afresh all the time.
+     */
+    public static void show(String setName, Predicate<Saved> which, Picker picker) {
+        MinimapWorld world = currentWorld();
+        if (world == null || world.getDimId() == null) return;
+        WaypointSet set = world.getWaypointSet(setName);
+        if (set == null) return;
+        String dimension = world.getDimId().getValue().getPath();
+        List<Waypoint> waypoints = new ArrayList<>();
+        for (Waypoint w : set.getWaypoints()) {
+            if (which.test(saved(dimension, set, w))) waypoints.add(w);
+        }
+        double[] xs = new double[waypoints.size()], zs = new double[xs.length];
+        boolean[] shown = new boolean[xs.length];
+        for (int i = 0; i < xs.length; i++) {
+            xs[i] = waypoints.get(i).getX() + 0.5;
+            zs[i] = waypoints.get(i).getZ() + 0.5;
+            shown[i] = !waypoints.get(i).isDisabled();
+        }
+        boolean[] picked = picker.pick(xs, zs, shown);
+        for (int i = 0; i < xs.length; i++) {
+            if (picked[i] != shown[i]) waypoints.get(i).setDisabled(!picked[i]);
+        }
+    }
+
     private static Saved saved(String dimension, WaypointSet set, Waypoint w) {
         return new Saved(dimension, set.getName(), w.getName(), w.getInitials(), w.getX(), w.getY(), w.getZ(), w.getCreatedAt(),
             // Xaero's colours are ARGB, opaque: the alpha would make every one a negative number

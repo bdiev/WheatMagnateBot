@@ -31,6 +31,7 @@ import dev.onfocus.addon.explore.ItemDetails;
 import dev.onfocus.addon.explore.ExplorerDiagnostics;
 import dev.onfocus.addon.explore.MapSync;
 import dev.onfocus.addon.explore.MarkerDeletions;
+import dev.onfocus.addon.explore.NearestPoints;
 import dev.onfocus.addon.explore.NorthExit;
 import dev.onfocus.addon.explore.SafetyRetry;
 import dev.onfocus.addon.explore.ShareClient;
@@ -40,6 +41,7 @@ import dev.onfocus.addon.explore.SiteCommands;
 import dev.onfocus.addon.explore.SiteSync;
 import dev.onfocus.addon.explore.Territories;
 import dev.onfocus.addon.explore.Territories.Territory;
+import dev.onfocus.addon.explore.VisitedFavorites;
 import dev.onfocus.addon.explore.WaypointFollower;
 import dev.onfocus.addon.explore.WaypointFollower.Point;
 import dev.onfocus.addon.settings.OrderedItemListSetting;
@@ -883,6 +885,24 @@ public class AreaExplorer extends Module {
         .build()
     );
 
+    private final Setting<Integer> nearestFavorites = sgSite.add(new IntSetting.Builder()
+        .name("nearest-favorites")
+        .description("Shows only this many of the Favorites set's waypoints, the nearest to you, and hides the rest; it follows as you fly. 0 shows them all.")
+        .defaultValue(3)
+        .range(0, 100)
+        .sliderRange(0, 10)
+        .visible(siteFavorites::get)
+        .build()
+    );
+
+    private final Setting<Boolean> unstarVisited = sgSite.add(new BoolSetting.Builder()
+        .name("unstar-visited")
+        .description("A favorite you've been at (within 48 blocks, at any height) loses its star on the site, and so its waypoint here. A run exploring an area over one doesn't count.")
+        .defaultValue(true)
+        .visible(siteFavorites::get)
+        .build()
+    );
+
     private final Setting<String> siteUrl = sgSite.add(new StringSetting.Builder()
         .name("site-url")
         .description("The site's address, e.g. https://wheat.example.com")
@@ -1157,6 +1177,8 @@ public class AreaExplorer extends Module {
     }
     /** What became of the site's commands, by id: told to the site until it confirms, never run twice. */
     private static final SiteCommands COMMANDS = new SiteCommands(FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("site-commands.tsv"));
+    /** Favorites the player has been at, till the site has taken their stars off. */
+    private static final VisitedFavorites VISITED = new VisitedFavorites(FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("visited-favorites.tsv"));
     /** The site command select() is starting, so it isn't taken for a run that replaces it. */
     private String startingSiteCommand;
     /** Archives whose earlier finds were tracked for the site this session, by archive and site. */
@@ -1370,6 +1392,7 @@ public class AreaExplorer extends Module {
     private class ShareListener {
         @EventHandler
         private void onTick(TickEvent.Post event) {
+            tickNearFavorites();
             // Off a server, every tick: joining one has to stop the merging into its map before Xaero opens it
             if (++shareTicks < SHARE_CHECK_TICKS && mc.world != null) return;
             shareTicks = 0;
@@ -5647,6 +5670,7 @@ public class AreaExplorer extends Module {
      * PC does otherwise.
      */
     private void tickFavorites() {
+        tellVisited();
         if (!siteFavorites.get() || mc.world == null || mc.player == null || mc.getCurrentServerEntry() == null || !minimapInstalled()) return;
         String site = siteUrl.get().trim(), token = siteToken.get().trim();
         if (site.isEmpty() || token.isEmpty() || !XaeroWaypoints.isReady()) return;
@@ -5672,17 +5696,78 @@ public class AreaExplorer extends Module {
             version = answer.get("version").getAsString();
             for (JsonElement element : answer.getAsJsonArray("markers")) {
                 JsonObject m = element.getAsJsonObject();
-                favorites.add(new Favorite(m.get("dimension").getAsString(), m.get("name").getAsString(),
+                String id = m.has("id") ? m.get("id").getAsString() : "";
+                if (VISITED.contains(site, id)) continue; // been at already, the site only hasn't heard yet
+                favorites.add(new Favorite(id, m.get("dimension").getAsString(), m.get("name").getAsString(),
                     m.get("x").getAsInt(), m.get("y").getAsInt(), m.get("z").getAsInt()));
             }
         } catch (RuntimeException e) {
             return; // not a list to read: the site sends it again
         }
-        if (Boolean.TRUE.equals(mirrorFavorites(favorites))) favoritesHad = site + " " + server + " " + version;
+        starred = favorites;
+        starredOn = site + " " + server;
+        Set<String> ids = new HashSet<>();
+        for (Favorite favorite : favorites) ids.add(favorite.id());
+        awayFrom.retainAll(ids);
+        if (Boolean.TRUE.equals(mirrorFavorites(favorites, true))) favoritesHad = site + " " + server + " " + version;
     }
 
-    /** A find starred on the site: its dimension, its name there and its block. */
-    private record Favorite(String dimension, String name, int x, int y, int z) {}
+    /** A find starred on the site: its id there (empty from an older site), its dimension, its name there and its block. */
+    private record Favorite(String id, String dimension, String name, int x, int y, int z) {}
+
+    /** The site's favorites on the server last asked about, every dimension, and which site and server that is. */
+    private List<Favorite> starred = List.of();
+    private String starredOn = "";
+    /** Ids of favorites the player has been away from since they were starred: coming near one of these is a visit. */
+    private final Set<String> awayFrom = new HashSet<>();
+    /** Coming this near a favorite, in blocks at any height, is having been at it. */
+    private static final int VISIT_RADIUS = 48;
+    private static final int NEAR_CHECK_TICKS = 5;
+    private int nearTicks;
+
+    /** The player flying about, a few times a second: favorites come near lose their stars, and the nearest left are the ones shown. */
+    private void tickNearFavorites() {
+        if (++nearTicks < NEAR_CHECK_TICKS) return;
+        nearTicks = 0;
+        if (!siteFavorites.get() || mc.world == null || mc.player == null || mc.getCurrentServerEntry() == null || reconnecting) return;
+        double x = mc.player.getX(), z = mc.player.getZ();
+        // A run over an area passes over everything in it: no visit
+        if (unstarVisited.get() && !starred.isEmpty() && (phase == Phase.IDLE || paused)) {
+            SiteSync.Scope here = archiveSpot().scope();
+            if (starredOn.equals(siteUrl.get().trim() + " " + here.server())) {
+                for (Favorite favorite : List.copyOf(starred)) {
+                    if (favorite.id().isEmpty() || !favorite.dimension().equals(here.dimension())) continue;
+                    // One starred while standing at it isn't visited till the player has been away
+                    if (Math.hypot(favorite.x() + 0.5 - x, favorite.z() + 0.5 - z) > VISIT_RADIUS) awayFrom.add(favorite.id());
+                    else if (awayFrom.remove(favorite.id())) visited(favorite);
+                }
+            }
+        }
+        if (minimapInstalled() && XaeroWaypoints.isReady()) {
+            XaeroWaypoints.show(FAVORITES_GROUP, AreaExplorer::isFavorite,
+                (xs, zs, shown) -> NearestPoints.pick(xs, zs, shown, nearestFavorites.get(), x, z));
+        }
+    }
+
+    /** The player has been at a favorite: its waypoint goes here at once, its star on the site as soon as that hears. */
+    private void visited(Favorite favorite) {
+        if (!VISITED.add(siteUrl.get().trim(), favorite.id())) return;
+        starred = starred.stream().filter(other -> !other.id().equals(favorite.id())).toList();
+        if (minimapInstalled()) mirrorFavorites(starred, false);
+        long left = starred.stream().filter(other -> other.dimension().equals(favorite.dimension())).count();
+        info("Visited (highlight)%s(default): out of the favorites, (highlight)%d(default) left here.", favorite.name(), left);
+        tellVisited();
+    }
+
+    /** Tells the site which favorites were visited, till it has taken it: in the main menu too. */
+    private void tellVisited() {
+        String site = siteUrl.get().trim(), token = siteToken.get().trim();
+        if (site.isEmpty() || token.isEmpty()) return;
+        SITE.sendVisitedFavorites(site, token, VISITED, problem -> {
+            FILE_LOG.warn("Site favorites: " + problem);
+            mc.execute(() -> warning("Site favorites: %s", problem));
+        });
+    }
 
     /** One of the Favorites set's own waypoints. */
     private static boolean isFavorite(XaeroWaypoints.Saved w) {
@@ -5698,7 +5783,7 @@ public class AreaExplorer extends Module {
      * put in, shown; its own waypoints not among them (unstarred, taken off the site) taken out. Whether
      * every one is in - false if a dimension of them has no waypoints here yet; null with no world.
      */
-    private Boolean mirrorFavorites(List<Favorite> favorites) {
+    private Boolean mirrorFavorites(List<Favorite> favorites, boolean tell) {
         if (!XaeroWaypoints.isReady()) return null;
         Set<String> dimensions = XaeroWaypoints.dimensions();
         if (dimensions.isEmpty()) return null;
@@ -5736,7 +5821,7 @@ public class AreaExplorer extends Module {
             if (XaeroWaypoints.addAllIn(entry.getKey(), Map.of(FAVORITES_GROUP, entry.getValue()), false)) added += entry.getValue().size();
             else complete = false;
         }
-        if (added > 0 || removed > 0) {
+        if (tell && (added > 0 || removed > 0)) {
             info("Favorites from the site: (highlight)%d(default) put in Xaero's set %s, (highlight)%d(default) taken out.", added, FAVORITES_GROUP, removed);
         }
         return complete;

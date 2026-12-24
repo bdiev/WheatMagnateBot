@@ -47,6 +47,8 @@ public final class ExplorerRegressionTest {
         itemFindsByEntity();
         diagnosticsFiles();
         siteCommandsStore();
+        nearestPoints();
+        visitedFavorites();
         siteSyncSendsEveryFind();
         xaeroRegionMerge();
         shareServer();
@@ -424,6 +426,61 @@ public final class ExplorerRegressionTest {
             restarted.resend(site, "7");
             require(restarted.pending(site).size() == 1, "Sent again by the site: the report goes again");
         } finally {
+            deleteTree(dir);
+        }
+    }
+
+    private static void nearestPoints() {
+        double[] xs = {100, 200, -300, 5000}, zs = new double[4];
+        require(java.util.Arrays.equals(NearestPoints.pick(xs, zs, new boolean[]{true, true, true, true}, 2, 0, 0),
+            new boolean[]{true, true, false, false}), "The nearest few are shown, the rest hidden");
+        require(java.util.Arrays.equals(NearestPoints.pick(xs, zs, new boolean[]{true, true, false, false}, 2, 4900, 0),
+            new boolean[]{false, true, false, true}), "They follow the player");
+        boolean[] first = {true, false};
+        double[] pair = {0, 1000};
+        require(NearestPoints.pick(pair, new double[2], first, 1, 510, 0)[0], "One hardly nearer doesn't take over: no flicker halfway");
+        require(NearestPoints.pick(pair, new double[2], first, 1, 560, 0)[1], "One clearly nearer does");
+        require(NearestPoints.pick(xs, zs, new boolean[4], 0, 0, 0)[3] && NearestPoints.pick(xs, zs, new boolean[4], 9, 0, 0)[3], "0, or more than there are: all shown");
+        require(NearestPoints.pick(new double[0], new double[0], new boolean[0], 3, 0, 0).length == 0, "None starred, none shown");
+    }
+
+    /** Visits wait in the file till the site takes them, a restart and an outage in between. */
+    private static void visitedFavorites() throws Exception {
+        Path dir = Files.createTempDirectory("visited-favorites-test-");
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.List<String> bodies = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        AtomicInteger status = new AtomicInteger(200);
+        server.createContext("/api/area-explorer/mod/favorites/visited", exchange -> {
+            bodies.add(exchange.getRequestHeaders().getFirst("Authorization") + " " + new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(status.get(), -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Path file = dir.resolve("visited-favorites.tsv");
+            String site = "http://127.0.0.1:" + server.getAddress().getPort();
+            VisitedFavorites visited = new VisitedFavorites(file);
+            require(visited.add(site, "7") && visited.add(site, "8") && !visited.add(site, "7"), "A visit counts once");
+            visited.add("https://other.example", "9");
+
+            visited = new VisitedFavorites(file);
+            require(visited.contains(site, "7") && !visited.contains(site, "9"), "Visits are remembered after a restart, per site");
+            require(visited.pending(site, 1).equals(List.of("7")) && visited.pending(site, 200).equals(List.of("7", "8")), "Told in order, so many at a time");
+
+            status.set(503);
+            new SiteSync().sendVisitedFavorites(site, "aex_t", visited, problem -> {});
+            for (int i = 0; i < 200 && bodies.isEmpty(); i++) Thread.sleep(20);
+            Thread.sleep(100);
+            require(visited.pending(site, 200).size() == 2, "What the site didn't take is told again");
+
+            status.set(200);
+            new SiteSync().sendVisitedFavorites(site, "aex_t", visited, problem -> {});
+            for (int i = 0; i < 200 && !visited.pending(site, 200).isEmpty(); i++) Thread.sleep(20);
+            require(visited.pending(site, 200).isEmpty(), "Taken by the site: nothing left to tell");
+            require(bodies.getLast().equals("Bearer aex_t {\"ids\":[\"7\",\"8\"]}"), "The ids go with the token: " + bodies.getLast());
+            require(new VisitedFavorites(file).pending("https://other.example", 200).equals(List.of("9")), "Another site's visits stay");
+        } finally {
+            server.stop(0);
             deleteTree(dir);
         }
     }

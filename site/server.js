@@ -7700,11 +7700,12 @@ async function requestHandler(req, res) {
     }
     return;
   }
-  if (url.pathname === '/api/area-explorer/mod/favorites' || url.pathname === '/api/area-explorer/mod/base-number') {
+  if (['/api/area-explorer/mod/favorites', '/api/area-explorer/mod/favorites/visited', '/api/area-explorer/mod/base-number'].includes(url.pathname)) {
     try {
       if (!pool) { sendError(res, 503, 'Area Explorer needs the database.'); return; }
       const service = getAreaExplorerService();
       if (url.pathname.endsWith('/favorites')) await service.handleFavorites(req, res, url);
+      else if (url.pathname.endsWith('/visited')) await service.handleVisitedFavorites(req, res);
       else await service.handleBaseNumber(req, res, url);
     } catch (err) {
       const safe = publicError(err);

@@ -1040,8 +1040,8 @@ async function testModFavorites() {
     await service.setFavorite(admin, await idOf('Nether Fortress'), true);
     const starred = await check(empty.version);
     assert.deepEqual(starred.markers, [
-      { dimension: 'overworld', name: 'Base', x: 100, y: 64, z: 100 },
-      { dimension: 'overworld', name: 'Elytra ×3', x: 2000, y: 64, z: 2000 }
+      { id: await idOf('Base'), dimension: 'overworld', name: 'Base', x: 100, y: 64, z: 100 },
+      { id: await idOf('Elytra'), dimension: 'overworld', name: 'Elytra ×3', x: 2000, y: 64, z: 2000 }
     ], "administrators' stars of this server only");
     assert.notEqual(starred.version, empty.version);
     assert.deepEqual((await check('', 'OldFrog.org:25565')).markers, starred.markers, 'the server as any PC names it');
@@ -1064,6 +1064,71 @@ async function testModFavorites() {
     assert.equal((await askNumber('server=oldfrog.org')).statusCode, 400);
     assert.deepEqual((await askNumber(baseQuery)).payload, { highestBaseNumber: '120' }, 'continue past prior base numbers, including a removed find');
     assert.deepEqual((await askNumber('server=oldfrog.org&dimension=the_end')).payload, { highestBaseNumber: '0' });
+  } finally {
+    await db.close();
+  }
+}
+
+/** A mod that says the player was at a starred find takes its star off, and only administrators'. */
+async function testVisitedFavorites() {
+  const db = new PGlite();
+  try {
+    await db.exec('CREATE TABLE site_users (id BIGINT PRIMARY KEY, role TEXT NOT NULL)');
+    for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
+      '072_area_explorer_yaw.sql', '073_area_explorer_events.sql', '074_area_explorer_coverage.sql', '076_area_explorer_commands.sql',
+      '083_area_explorer_command_states.sql', '084_area_explorer_favorites.sql', '087_area_explorer_waypoints.sql', '088_area_explorer_unmark.sql',
+      '089_area_explorer_marker_color.sql']) {
+      await db.exec(fs.readFileSync(path.join(__dirname, '../migrations', file), 'utf8'));
+    }
+    await db.exec("INSERT INTO site_users (id, role) VALUES (1, 'admin'), (2, 'user'), (3, 'admin')");
+    let answer;
+    let body = {};
+    const logs = [];
+    const published = [];
+    const service = createAreaExplorerService({
+      pool: poolFor(db), hashToken, readJsonBody: async () => body,
+      sendJson: (res, statusCode, payload) => { answer = { statusCode, payload }; },
+      sendError: (res, statusCode, message) => { answer = { statusCode, message }; },
+      enforceRateLimit: () => true, publish: (type, payload) => published.push(payload), recordSystemLog: async entry => logs.push(entry)
+    });
+    const admin = { id: 1, username: 'admin', role: 'admin' };
+    const player = { id: 2, username: 'steve', role: 'user' };
+    const second = { id: 3, username: 'alex', role: 'admin' };
+    const created = await service.createToken(admin, { name: 'PC' });
+    const token = await service.authenticate({ headers: { authorization: `Bearer ${created.token}` } });
+    const scope = { server: 'oldfrog.org', dimension: 'overworld' };
+    const find = (name, x, z) => ({ kind: 'BASE', name, x, y: 64, z, foundAt: NOW, count: 0 });
+    await service.ingest(token, { ...scope, finds: [find('Base #1', 100, -300), find('Base #2', 5000, 40), find('Base #3', -900, 9000)] }, NOW);
+    await service.ingest(token, { ...scope, dimension: 'the_nether', finds: [find('Base #4', 1, 1)] }, NOW);
+    const idOf = async name => String((await db.query('SELECT id FROM area_explorer_finds WHERE name = $1', [name])).rows[0].id);
+    const [one, two, three, nether] = await Promise.all(['Base #1', 'Base #2', 'Base #3', 'Base #4'].map(idOf));
+    await service.setFavorite(player, three, true);
+    await service.setFavorite(admin, one, true);
+    await service.setFavorite(admin, two, true);
+    await service.setFavorite(second, two, true);
+    await service.setFavorite(player, two, true);
+    await service.setFavorite(admin, nether, true);
+
+    const visit = async (ids, authorization = `Bearer ${created.token}`, method = 'POST') => {
+      body = { ids };
+      await service.handleVisitedFavorites({ method, headers: { authorization } }, {});
+      return answer;
+    };
+    assert.equal((await visit([one], 'Bearer aex_wrong')).statusCode, 401, 'only with a token');
+    assert.equal((await visit([one], undefined, 'GET')).statusCode, 405);
+    assert.equal((await visit('x')).statusCode, 400);
+    assert.equal((await visit(Array.from({ length: 201 }, (_, i) => String(i)))).statusCode, 413);
+    published.length = 0;
+    assert.deepEqual((await visit([two, 'x', '999999'])).payload, { visited: [two, '999999'], unstarred: [two] });
+    assert.deepEqual((await service.modFavorites('oldfrog.org', '')).markers.map(item => item.id), [one, nether], "every administrator's star is off");
+    const starredBy = async id => (await db.query('SELECT user_id FROM area_explorer_favorites WHERE find_id = $1', [id])).rows.map(row => Number(row.user_id));
+    assert.deepEqual(await starredBy(two), [2], "another user's star stays");
+    assert.ok((await service.getFind(two, admin)).find, 'the find stays on the site');
+    assert.deepEqual(published, [{ ...scope, unstarred: [two] }], 'open pages hear of it');
+    assert.match(logs.at(-1).message, /Favorite visited in game, its star is off: Base #2 at 5000 64 40/);
+    assert.deepEqual((await visit([two])).payload.unstarred, [], 'told again: nothing changes');
+    assert.equal(published.length, 1);
+
   } finally {
     await db.close();
   }
@@ -1228,6 +1293,7 @@ async function testRunTimeline() {
   await testPlayerSigns();
   await testFavorites();
   await testModFavorites();
+  await testVisitedFavorites();
   testWiring();
   testRunLogWiring();
   testNightWiring();

@@ -71,11 +71,17 @@ public final class SiteSync {
      * waypoints of finds taken off the site out of Xaero, UNMARK commands (4).
      */
     private static final int COMMAND_PROTOCOL = 4;
+    /** Visited favorites told per request; the site takes up to 200. */
+    private static final int VISITED_BATCH = 200;
+    private static final long VISITED_RETRY_MS = 5_000;
     /** Markers taken out per request; the site takes up to 500. */
     public static final int REMOVED_BATCH = 500;
     private final AtomicReference<LiveUpload> latestLive = new AtomicReference<>();
     private final AtomicBoolean favoritesInFlight = new AtomicBoolean();
     private volatile String lastFavoritesProblem;
+    private final AtomicBoolean visitedInFlight = new AtomicBoolean();
+    private volatile String lastVisitedProblem;
+    private volatile long visitedFailedAt;
 
     public CompletableFuture<Long> fetchHighestBaseNumber(String site, String token, Scope scope) {
         try {
@@ -132,6 +138,47 @@ public final class SiteSync {
             String message = "site-url isn't a valid address";
             if (!message.equals(lastFavoritesProblem)) problem.accept(message);
             lastFavoritesProblem = message;
+        }
+    }
+
+    /**
+     * Tells the site which of its favorites the player has been at
+     * ({@code POST <site>/api/area-explorer/mod/favorites/visited}), so their stars come off. What it
+     * took is let go of in {@code visited}; the rest goes with a later call. Does nothing with none
+     * waiting, while a request is out, or within a few seconds of one that failed.
+     */
+    public void sendVisitedFavorites(String site, String token, VisitedFavorites visited, Consumer<String> problem) {
+        if (System.currentTimeMillis() - visitedFailedAt < VISITED_RETRY_MS) return;
+        List<String> ids = visited.pending(site, VISITED_BATCH);
+        if (ids.isEmpty() || !visitedInFlight.compareAndSet(false, true)) return;
+        JsonObject body = new JsonObject();
+        JsonArray list = new JsonArray();
+        ids.forEach(list::add);
+        body.add("ids", list);
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(site.replaceAll("/+$", "") + "/api/area-explorer/mod/favorites/visited"))
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                .build();
+            http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
+                try {
+                    boolean taken = error == null && response.statusCode() / 100 == 2;
+                    String message = taken ? null : error != null ? "couldn't tell the site which favorites were visited, retrying"
+                        : "telling the site which favorites were visited returned " + response.statusCode() + ", retrying";
+                    if (message != null && !message.equals(lastVisitedProblem)) problem.accept(message);
+                    lastVisitedProblem = message;
+                    if (taken) visited.confirmed(site, ids);
+                    else visitedFailedAt = System.currentTimeMillis();
+                } finally {
+                    visitedInFlight.set(false);
+                }
+            });
+        } catch (IllegalArgumentException e) {
+            // Not a valid address: asking for the favorites says so
+            visitedFailedAt = System.currentTimeMillis();
+            visitedInFlight.set(false);
         }
     }
 

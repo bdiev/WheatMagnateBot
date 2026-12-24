@@ -12157,6 +12157,13 @@ function setupAreaExplorer() {
 function noteAreaExplorerUpdate(payload) {
   const ae = areaExplorerState();
   if (payload.added || payload.removed) ae.findsDirty = true;
+  // Visited in game: administrators' stars are off, other users' stay
+  if (payload.unstarred && state.currentUser?.role === 'admin') {
+    for (const id of payload.unstarred) {
+      if ($(`#tab-area-explorer [data-area-favorite="${CSS.escape(id)}"][aria-pressed="true"]`)) setAreaExplorerFavorite(id, false);
+    }
+    if (ae.kind === 'FAVORITE') ae.findsDirty = true;
+  }
   if (payload.added) ae.runTimelinesDirty = true;
   if (payload.tokenRevoked) ae.tokensDirty = true;
 }

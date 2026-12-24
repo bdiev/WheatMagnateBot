@@ -594,6 +594,24 @@ function testFavorites() {
   assert.match(html, /data-area-kind="FAVORITE"[\s\S]*?data-area-count="FAVORITE"/, 'the Favorites tab, with its count');
 }
 
+function testVisitedFavorites() {
+  // A favorite visited in game: its star goes off on the open page, for administrators only
+  const ae = { kind: 'FAVORITE' }, off = [], on = ['7'];
+  const context = vm.createContext({
+    areaExplorerState: () => ae, state: { currentUser: { role: 'admin' } }, CSS: { escape: String },
+    $: selector => on.some(id => selector.includes(`="${id}"][aria-pressed="true"]`)) || null,
+    setAreaExplorerFavorite: (id, favorite) => off.push([id, favorite])
+  });
+  vm.runInContext(functionSource('noteAreaExplorerUpdate'), context);
+  context.noteAreaExplorerUpdate({ unstarred: ['7', '8'] });
+  assert.deepEqual([off, ae.findsDirty], [[['7', false]], true], 'only a star that is on goes off, and the Favorites list is loaded again');
+  off.length = 0;
+  ae.findsDirty = false;
+  context.state.currentUser.role = 'user';
+  context.noteAreaExplorerUpdate({ unstarred: ['7'] });
+  assert.deepEqual([off, ae.findsDirty], [[], false], "another user's stars stay");
+}
+
 function testCountsKeepUp() {
   // Steady uploads must not keep pushing the refresh back, so the finds count moves while the mod runs
   const queued = [];
@@ -920,6 +938,7 @@ function testRunTimeline() {
   testLocatePlayer();
   testCountsKeepUp();
   testFavorites();
+  testVisitedFavorites();
   testPlayerSigns();
   testMenuHeight();
   testClusters();
