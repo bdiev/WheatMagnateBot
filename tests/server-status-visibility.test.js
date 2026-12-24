@@ -39,8 +39,8 @@ const htmlSource = fs.readFileSync(path.join(root, 'site', 'public', 'index.html
 assert.match(botSource, /LOWER\(TRIM\(admin_tag\.value\)\) = ANY\(\$1::text\[\]\)[\s\S]*SERVER_STATUS_HIDDEN_TAG_KEYS/, 'the bot must load tagged profiles from the database');
 assert.match(botSource, /function getVisibleServerStatusOnlinePlayers\(\)[\s\S]*!isServerStatusPlayerHidden\(player\.username\)/, 'whitelist-online entries must use the shared visibility filter');
 assert.match(botSource, /function getVisibleServerStatusNearbyPlayers\(\)[\s\S]*!isServerStatusPlayerHidden\(player\.username\)/, 'nearby entries must use the shared visibility filter');
-assert.equal((botSource.match(/getVisibleServerStatusOnlinePlayers\(\)/g) || []).length, 3, 'both Server Status renderers must use filtered online players');
-assert.equal((botSource.match(/getVisibleServerStatusNearbyPlayers\(\)/g) || []).length, 3, 'both Server Status renderers must use filtered nearby players');
+assert.equal((botSource.match(/getVisibleServerStatusOnlinePlayers\(\)/g) || []).length, 2, 'Server Status must use filtered online players');
+assert.equal((botSource.match(/getVisibleServerStatusNearbyPlayers\(\)/g) || []).length, 3, 'Server Status and the admin panel must use filtered nearby players');
 assert.match(htmlSource, /Our Bot[\s\S]*Server Status[\s\S]*Nearby[\s\S]*Whitelist online/, 'the profile editor must document the human-readable system tag');
 
 console.log('Server Status visibility tests passed.');

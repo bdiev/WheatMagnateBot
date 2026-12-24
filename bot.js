@@ -11,8 +11,9 @@ const {
   isDiscordApplicationMessage,
   isTrustedPlaytimeBot
 } = require('./discord/playtime-import');
-const { summarizeAggregateObsidianRows } = require('./discord/aggregate-obsidian-status');
-const { buildServerStatusMessage, isServerStatusMessage, serverStatusBlocks } = require('./discord/server-status-card');
+const { blocksCard, hasComponent, isCard, keepCard, redraw } = require('./discord/cards');
+const { buildAdminPanelMessage } = require('./discord/admin-panel-card');
+const { buildServerStatusMessage, isServerStatusMessage } = require('./discord/server-status-card');
 const {
   SERVER_STATUS_HIDDEN_TAG_KEYS,
   createServerStatusHiddenIndex,
@@ -399,8 +400,7 @@ function createDeleteDMButton() {
   return new ButtonBuilder()
     .setCustomId('delete_dm_message')
     .setLabel('Delete')
-    .setEmoji(FARM_EMOJIS.lavaBucket)
-    .setStyle(ButtonStyle.Danger);
+    .setStyle(ButtonStyle.Secondary);
 }
 
 function createGrowingChildControls() {
@@ -452,7 +452,8 @@ async function ensureDMDeleteButton(message) {
   ) {
     return;
   }
-  if (growingChildPlainMessageIds.has(message.id)) return;
+  // A card has its own buttons; a row cannot be added to it from outside
+  if (growingChildPlainMessageIds.has(message.id) || isCard(message)) return;
 
   const hasDeleteButton = message.components?.some(row =>
     row.components?.some(component => component.customId === 'delete_dm_message')
@@ -661,8 +662,6 @@ let unansweredTpsChatRequests = 0;
 let lastTpsStatusDisplay = null;
 let lastTpsSampleAt = 0;
 let tpsSampleInterval = null;
-const DAILY_TPS_CACHE_MS = 5 * 60_000;
-let dailyTpsAveragesCache = null;
 // Content of the last admin panel edit, so the 10-second refresh can skip
 // edits that would not change anything.
 let adminPanelLastSignature = null;
@@ -679,9 +678,6 @@ let obsidianStats = {
   desiredEnabled: false,
   sessionStartedAt: null
 };
-let aggregateObsidianStatus = null;
-let aggregateObsidianStatusRefresh = null;
-let aggregateObsidianStatusRefreshedAt = 0;
 let growingChild = null;
 let growingChildSnapshotTimer = null;
 const followFeature = createFollowFeature();
@@ -1227,7 +1223,6 @@ function buildSecurityAlertComponents(playerName) {
       new ButtonBuilder()
         .setCustomId(`security_add_whitelist_${b64encode(safePlayerName)}`)
         .setLabel('Add to whitelist')
-        .setEmoji(UI_BUTTON_EMOJIS.bookYellow)
         .setStyle(ButtonStyle.Success)
     )
   ];
@@ -3321,10 +3316,6 @@ async function refreshWheatMagnatePlaytimeDisplay({ force = false } = {}) {
   return wheatMagnatePlaytimeDisplay;
 }
 
-function getWheatMagnateStatusLine() {
-  return `${getPlayerHeadEmoji(ADMIN_PANEL_BOT_NAME)} **${ADMIN_PANEL_BOT_NAME}** Playtime: **${wheatMagnatePlaytimeDisplay}**`;
-}
-
 async function getEffectivePlayerPlaytime(username) {
   if (!pool) return { error: 'Database not configured' };
 
@@ -4707,7 +4698,7 @@ async function updateObsidianStatsUpdater(channelId, updater) {
       const channel = await discordClient.channels.fetch(channelId);
       if (!channel?.messages) throw new Error('Statistics channel is unavailable');
       const message = await channel.messages.fetch(updater.messageId);
-      await message.edit({ embeds: [embed], components });
+      await redraw(message, { embeds: [embed], components });
       updater.lastSignature = signature;
       updater.lastEditAt = Date.now();
     })());
@@ -4885,7 +4876,7 @@ async function openObsidianStatsPanel(interaction, { updateMessage = false, defe
 
   if (updateMessage) {
     if (deferredUpdate) {
-      await interaction.message.edit(payload);
+      await redraw(interaction.message, payload);
     } else {
       await interaction.update(payload);
     }
@@ -5604,19 +5595,12 @@ function refillBotStatusEmojiQueue() {
   }
 }
 
-function messageHasAnyComponentCustomId(message, customIds) {
-  const wanted = new Set(customIds);
-  return message.components?.some(row =>
-    row.components?.some(component => wanted.has(component.customId))
-  );
-}
-
 function isExistingAdminPanelMessage(message) {
   if (message.author?.id !== discordClient.user?.id) return false;
   const title = String(message.embeds?.[0]?.title || '');
   if (title.startsWith('Admin Panel')) return true;
 
-  return messageHasAnyComponentCustomId(message, [
+  return hasComponent(message, ...[
     'pause_resume_button',
     'drop_button',
     'chat_setting_button',
@@ -5663,10 +5647,7 @@ async function ensureAdminPanelDM() {
     }
 
     if (!adminPanelMessage) {
-      adminPanelMessage = await dm.send({
-        embeds: [await buildAdminPanelEmbed()],
-        components: createAdminPanelButtons()
-      });
+      adminPanelMessage = await dm.send(await getAdminPanelMessage());
       saveStatusMessageId(adminPanelMessage.id, 'admin_panel_message_id.txt');
     }
   } catch (e) {
@@ -5688,18 +5669,14 @@ async function updateAdminPanel({ force = true } = {}) {
   }
 
   try {
-    const embed = await buildAdminPanelEmbed();
-    const components = createAdminPanelButtons();
-    const signature = JSON.stringify([
-      { ...embed, timestamp: undefined },
-      components.map(row => row.toJSON())
-    ]);
+    const message = await getAdminPanelMessage();
+    const signature = JSON.stringify(message);
     if (!force
       && signature === adminPanelLastSignature
       && Date.now() - adminPanelLastEditAt < ADMIN_PANEL_MAX_SKIP_MS) {
       return;
     }
-    await adminPanelMessage.edit({ embeds: [embed], components });
+    await adminPanelMessage.edit(message);
     adminPanelLastSignature = signature;
     adminPanelLastEditAt = Date.now();
   } catch (e) {
@@ -5707,6 +5684,16 @@ async function updateAdminPanel({ force = true } = {}) {
     if (e.code === 10008 || e.message.includes('Unknown Message')) {
       adminPanelMessage = null;
       await ensureAdminPanelDM();
+    } else if (e.code === 50035 && !isCard(adminPanelMessage)) {
+      // An old embed message Discord would not turn into a card is replaced by a new one
+      const old = adminPanelMessage;
+      try {
+        adminPanelMessage = await old.channel.send(await getAdminPanelMessage());
+        saveStatusMessageId(adminPanelMessage.id, 'admin_panel_message_id.txt');
+        await old.delete();
+      } catch (err) {
+        console.error('[Discord] Failed to replace the old admin panel:', err.message);
+      }
     } else {
       console.error('[Discord] Failed to update admin panel:', e.message);
     }
@@ -7909,10 +7896,10 @@ function consumeOutboundSelfEcho(message) {
 
 // Helper function to send messages to Discord
 async function sendDiscordNotification(message, color = 3447003) {
-  return sendOwnerDM('WheatMagnate notification', message, color);
+  return sendOwnerDM(null, message, color);
 }
 
-async function sendDiscordOwnerNotification(message, color = 3447003) {
+async function sendDiscordDailyReport(blocks) {
   if (!DISCORD_OWNER_ID || !discordClient?.isReady?.()) {
     console.log('[Discord] Bot not ready or no owner configured. Daily report skipped.');
     return false;
@@ -7920,13 +7907,7 @@ async function sendDiscordOwnerNotification(message, color = 3447003) {
   try {
     const owner = await discordClient.users.fetch(DISCORD_OWNER_ID);
     if (!owner) return false;
-    await owner.send({
-      embeds: [{
-        description: message,
-        color,
-        timestamp: new Date()
-      }]
-    });
+    await owner.send(blocksCard({ blocks, rows: [createDeleteDMRow()], color: 3447003 }));
     return true;
   } catch (err) {
     console.error('[Discord Bot] Failed to DM daily report:', err.message);
@@ -7996,7 +7977,7 @@ async function sendScheduledObsidianReport() {
   const report = buildDailyObsidianReport(row, slot);
   const sameDate = value => value && new Date(value).toISOString().slice(0,10) === slot.dateKey;
   if (channels.discord && !sameDate(settings.last_daily_report_date) && DISCORD_OWNER_ID && discordClient?.isReady?.() && await claimDailyReportDate(pool,slot.dateKey)) {
-    const delivered = await sendDiscordOwnerNotification(report.discordMessage,3447003).catch(error => { console.error('[Obsidian Report] Discord delivery failed:',error.message); return false; });
+    const delivered = await sendDiscordDailyReport(report.discordBlocks).catch(error => { console.error('[Obsidian Report] Discord delivery failed:',error.message); return false; });
     if (!delivered) await pool.query('UPDATE obsidian_farm_analytics_settings SET last_daily_report_date=NULL WHERE id=1 AND last_daily_report_date=$1::date',[slot.dateKey]);
   }
   if (channels.push && !sameDate(settings.last_daily_push_date)) {
@@ -8027,22 +8008,16 @@ async function sendDiscordSafetyAlertDM({ playerName, distance, serverAction = '
   try {
     const owner = await discordClient.users.fetch(DISCORD_OWNER_ID);
     if (owner) {
-      await owner.send({
-        embeds: [{
-          title: '🚨 Security Alert',
-          description: [
-            `A non-whitelisted player was detected near the bot.`,
-            '',
-            `**Player:** ${playerName}`,
-            `**Distance:** ${distance} blocks`,
-            `**Action:** ${serverAction}`
-          ].join('\n'),
-          color: 16711680,
-          footer: { text: 'WheatMagnate Security System' },
-          timestamp: new Date()
-        }],
-        components: [...buildSecurityAlertComponents(playerName), createDeleteDMRow()]
-      });
+      const [whitelistRow] = buildSecurityAlertComponents(playerName);
+      await owner.send(blocksCard({
+        blocks: [[
+          '### Unauthorized player nearby',
+          `${STATUS_EMOJIS.players} **${escapeStatusDescriptionText(playerName)}**, ${distance} blocks away`,
+          `-# ${serverAction}`
+        ].join('\n')],
+        rows: [whitelistRow?.addComponents(createDeleteDMButton()) || createDeleteDMRow()],
+        color: 16711680
+      }));
       return true;
     }
   } catch (e) {
@@ -8426,45 +8401,6 @@ async function recordTpsSample(force = false) {
   }
 }
 
-async function getDailyTpsAverages(days = 7) {
-  if (!pool) return [];
-  // Daily averages drift slowly, so the admin panel's 10-second refresh reuses
-  // one result for a few minutes instead of re-aggregating a week of samples.
-  if (dailyTpsAveragesCache && dailyTpsAveragesCache.days === days
-    && Date.now() - dailyTpsAveragesCache.loadedAt < DAILY_TPS_CACHE_MS) {
-    return dailyTpsAveragesCache.rows;
-  }
-  try {
-    // Integer offsets let PostgreSQL estimate the number of days from $1,
-    // avoiding an inflated join cost and unnecessary JIT compilation.
-    const result = await pool.query(`
-      WITH bounds AS (
-        SELECT (NOW() AT TIME ZONE 'Europe/Kyiv')::date AS today
-      ), dates AS (
-        SELECT today - day_offset AS sample_date
-        FROM bounds CROSS JOIN generate_series(0, $1::int - 1) AS day_offset
-      )
-      SELECT TO_CHAR(dates.sample_date, 'DD.MM') AS label,
-             ROUND(AVG(samples.tps)::numeric, 1) AS avg_tps
-      FROM dates
-      LEFT JOIN bot_tps_samples samples
-        ON samples.sampled_at >= (dates.sample_date::timestamp AT TIME ZONE 'Europe/Kyiv')
-       AND samples.sampled_at < ((dates.sample_date + 1)::timestamp AT TIME ZONE 'Europe/Kyiv')
-      GROUP BY dates.sample_date
-      ORDER BY dates.sample_date DESC
-    `, [days]);
-    const rows = result.rows.map(row => ({
-      label: row.label,
-      avgTps: row.avg_tps == null ? null : Number(row.avg_tps)
-    }));
-    dailyTpsAveragesCache = { days, rows, loadedAt: Date.now() };
-    return rows;
-  } catch (err) {
-    console.error('[DB] Failed to load TPS averages:', err.message);
-    return [];
-  }
-}
-
 async function recordNearbyPlayerSighting(username, distance) {
   if (!pool || !username) return;
   const key = String(username).toLowerCase();
@@ -8501,38 +8437,6 @@ function isOwnBotUsername(username) {
   if (nameKey === String(bot?.username || '').toLowerCase()) return true;
   return (multiAccountRegistry?.list() || [])
     .some(account => String(account.username || '').trim().toLowerCase() === nameKey);
-}
-
-async function getRecentNearbyPlayerSightings(limit = 5) {
-  if (!pool) return [];
-  try {
-    // Our own farm accounts stand next to the bot all day; skip them (and
-    // players hidden from Server Status) so real visitors stay in the list.
-    const ownUsernames = [
-      bot?.username,
-      ...(multiAccountRegistry?.list() || []).map(account => account.username)
-    ].filter(Boolean).map(name => String(name).trim().toLowerCase());
-    const result = await pool.query(`
-      SELECT username,
-             distance,
-             EXTRACT(EPOCH FROM last_seen)::BIGINT AS last_seen_unix
-      FROM nearby_player_sightings
-      WHERE LOWER(username) <> ALL($2::text[])
-      ORDER BY last_seen DESC
-      LIMIT $1
-    `, [limit * 4, ownUsernames]);
-    return result.rows
-      .filter(row => !isOwnBotUsername(row.username) && !isServerStatusPlayerHidden(row.username))
-      .slice(0, limit)
-      .map(row => ({
-        username: row.username,
-        distance: Number(row.distance) || 0,
-        lastSeenUnix: Number(row.last_seen_unix) || 0
-      }));
-  } catch (err) {
-    console.error('[DB] Failed to load nearby player sightings:', err.message);
-    return [];
-  }
 }
 
 function getDiscordPresenceText() {
@@ -8586,111 +8490,6 @@ function formatObsidianRate(value) {
   return formatCompactCount(rate);
 }
 
-function formatObsidianFarmLine(entry) {
-  const name = `${getPlayerHeadEmoji(entry.username || entry.name)} ${escapeStatusDescriptionText(entry.name)}`;
-  if (entry.state === 'mining') {
-    return `${name} · **${entry.rateReady ? `${formatObsidianRate(entry.ratePerHour)}/h` : '...'}**`;
-  }
-  const icon = entry.state === 'recovering' ? STATUS_EMOJIS.update : STATUS_EMOJIS.pause;
-  return `${name} · ${icon} ${escapeStatusDescriptionText(entry.reason)}`;
-}
-
-function getObsidianStatusLines() {
-  const localFarm = farm.getStatus();
-  const status = aggregateObsidianStatus || summarizeAggregateObsidianRows([{
-    username: bot?.username || ADMIN_PANEL_BOT_NAME,
-    sessionMined: obsidianStats.sessionMined,
-    totalMined: obsidianStats.totalMined,
-    desiredEnabled: obsidianStats.desiredEnabled,
-    accountEnabled: shouldReconnect,
-    sessionStartedAt: obsidianStats.sessionStartedAt,
-    isMining: Boolean(bot?.entity && localFarm.enabled)
-  }]);
-  const perHour = Math.round(status.ratePerHour);
-  const perMonth = perHour * 24 * 30;
-
-  const counts = [`${status.miningCount} mining`];
-  if (status.recoveringCount > 0) counts.push(`${status.recoveringCount} recovering`);
-  if (status.stoppedCount > 0) counts.push(`${status.stoppedCount} stopped`);
-  const sessionSpan = status.sessionStartedAt
-    ? ` (${formatStatusSpan(Date.now() - status.sessionStartedAt)})`
-    : '';
-  const lines = [
-    `**Obsidian Farm** · ${counts.join(' · ')}`,
-    `${FARM_EMOJIS.netheritePickaxe} Session **${formatFullCount(status.sessionMined)}**${sessionSpan} · All time **${formatFullCount(status.totalMined)}**`
-  ];
-  if (status.miningCount > 0 && !status.rateReady) {
-    lines.push(`${FARM_EMOJIS.diamondPickaxe} Rate **Calculating...**`);
-  } else {
-    const now = status.recentRateReady
-      ? `**${formatObsidianRate(status.recentRatePerHour)}/h** now · `
-      : '';
-    lines.push(`${FARM_EMOJIS.diamondPickaxe} ${now}**${formatObsidianRate(perHour)}/h** avg · **~${formatCompactCount(perMonth)}** per 30d`);
-  }
-  const order = { mining: 0, recovering: 1, stopped: 2 };
-  lines.push(...[...(status.farms || [])]
-    .sort((left, right) => order[left.state] - order[right.state])
-    .map(formatObsidianFarmLine));
-  return lines;
-}
-
-async function refreshAggregateObsidianStatus({ force = false } = {}) {
-  if (!pool) return aggregateObsidianStatus;
-  if (!force && aggregateObsidianStatus && Date.now() - aggregateObsidianStatusRefreshedAt < 2_000) return aggregateObsidianStatus;
-  if (aggregateObsidianStatusRefresh) return aggregateObsidianStatusRefresh;
-  aggregateObsidianStatusRefresh = pool.query(`
-    WITH recent_window AS (
-      SELECT date_trunc('hour', NOW()) - INTERVAL '1 hour' AS started_at
-    ),
-    farm_states AS (
-      SELECT account.id AS account_id,account.username,account.display_name,account.sort_order,account.is_default,
-             account.enabled AS account_enabled,
-             (account.deleted_at IS NOT NULL) AS account_archived,
-             farm.session_mined,farm.total_mined,farm.desired_enabled,farm.session_started_at,farm.updated_at,
-             (SELECT COALESCE(SUM(hourly.mined),0) FROM obsidian_farm_hourly hourly, recent_window
-              WHERE hourly.bucket>=recent_window.started_at) AS recent_mined
-      FROM bot_accounts account
-      JOIN obsidian_farm_state farm ON farm.id=1
-      WHERE account.is_default=TRUE
-      UNION ALL
-      SELECT account.id,account.username,account.display_name,account.sort_order,account.is_default,
-             account.enabled,(account.deleted_at IS NOT NULL),
-             farm.session_mined,farm.total_mined,farm.desired_enabled,farm.session_started_at,farm.updated_at,
-             (SELECT COALESCE(SUM(hourly.mined),0) FROM obsidian_account_farm_hourly hourly, recent_window
-              WHERE hourly.account_id=account.id AND hourly.bucket>=recent_window.started_at)
-      FROM obsidian_account_farm_state farm
-      JOIN bot_accounts account ON account.id=farm.account_id
-      WHERE account.is_default=FALSE
-        AND account.role IS DISTINCT FROM 'pearl_loader'
-    )
-    SELECT farm_states.*,
-           runtime.status AS runtime_status,
-           runtime.last_error AS runtime_last_error,
-           EXTRACT(EPOCH FROM NOW() - recent_window.started_at) * 1000 AS recent_window_ms,
-           COALESCE(
-             runtime.status='connected'
-             AND runtime.current_task='obsidian'
-             AND runtime.updated_at>=NOW()-INTERVAL '15 seconds'
-             AND runtime.status_payload->>'connected'='true',
-             FALSE
-           ) AS is_mining
-    FROM farm_states
-    CROSS JOIN recent_window
-    LEFT JOIN bot_account_runtime_state runtime ON runtime.account_id=farm_states.account_id
-    ORDER BY farm_states.is_default DESC,farm_states.sort_order NULLS LAST,farm_states.username
-  `).then(result => {
-    aggregateObsidianStatus = summarizeAggregateObsidianRows(result.rows);
-    aggregateObsidianStatusRefreshedAt = Date.now();
-    return aggregateObsidianStatus;
-  }).catch(error => {
-    console.error('[Obsidian Status] Failed to refresh aggregate farm status:', error.message);
-    return aggregateObsidianStatus;
-  }).finally(() => {
-    aggregateObsidianStatusRefresh = null;
-  });
-  return aggregateObsidianStatusRefresh;
-}
-
 function getServerStatusView() {
   const primaryInGame = Boolean(bot?.entity);
   const watching = Boolean(observerBot?.entity);
@@ -8732,15 +8531,6 @@ function getServerStatusMessage({ notice = null } = {}) {
     headUrl: `https://minotar.net/helm/${encodeURIComponent(ADMIN_PANEL_BOT_NAME)}/128.png`,
     buttons: createStatusButtons().map(row => row.toJSON().components)
   });
-}
-
-function formatCompactInlineList(entries, maxVisible = 8) {
-  if (!entries || entries.length === 0) return 'None';
-  const visible = entries.slice(0, maxVisible);
-  const remaining = entries.length - visible.length;
-  return remaining > 0
-    ? `${visible.join(', ')} +${remaining} more`
-    : visible.join(', ');
 }
 
 function formatInlineCodeUsernameList(usernames) {
@@ -8897,10 +8687,6 @@ async function buildOnlinePlayersMessage() {
 }
 
 // The admin panel while the primary bot is out of the game: the same status as text, and the farms
-function buildAdminServerStatusValue() {
-  return [...serverStatusBlocks(getServerStatusView()), getObsidianStatusLines().join('\n')].join('\n');
-}
-
 function createServerStatusButtons() {
   return [
     new ActionRowBuilder()
@@ -8927,61 +8713,6 @@ function createServerStatusButtons() {
           .setStyle(ButtonStyle.Secondary)
       )
   ];
-}
-
-function createAdminPanelButtons() {
-  const isPaused = !shouldReconnect;
-  const components = [];
-  const accounts = multiAccountRegistry?.list() || [];
-  if (accounts.length > 1) {
-    components.push(new ActionRowBuilder().addComponents(
-      new StringSelectMenuBuilder().setCustomId('admin_account_select').setPlaceholder('Select Minecraft account').addOptions(
-        accounts.slice(0,25).map(account => new StringSelectMenuOptionBuilder().setLabel(account.displayName).setDescription(`${account.username} · ${account.host}`).setValue(account.id).setDefault(account.id === discordActiveAccountId))
-      )
-    ));
-  }
-  components.push(
-    new ActionRowBuilder()
-      .addComponents(
-        new ButtonBuilder()
-          .setCustomId('pause_resume_button')
-          .setLabel(isPaused ? 'Resume' : 'Pause')
-          .setEmoji(isPaused ? STATUS_BUTTON_EMOJIS.resume : STATUS_BUTTON_EMOJIS.pause)
-          .setStyle(isPaused ? ButtonStyle.Success : ButtonStyle.Danger)
-      ),
-    new ActionRowBuilder()
-      .addComponents(
-        new ButtonBuilder()
-          .setCustomId('drop_button')
-          .setLabel('Drop')
-          .setEmoji(STATUS_BUTTON_EMOJIS.drop)
-          .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId('chat_setting_button')
-          .setLabel('Chat')
-          .setEmoji(STATUS_BUTTON_EMOJIS.chatSettings)
-          .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId('obsidian_farm_button')
-          .setLabel('Obsidian')
-          .setEmoji(STATUS_BUTTON_EMOJIS.obsidian)
-          .setStyle((farm.getStatus().enabled || obsidianStats.desiredEnabled) ? ButtonStyle.Success : ButtonStyle.Secondary),
-        new ButtonBuilder()
-          .setCustomId('follow_button')
-          .setLabel('Follow')
-          .setEmoji(STATUS_BUTTON_EMOJIS.players)
-          .setStyle(followFeature.getStatus().enabled ? ButtonStyle.Success : ButtonStyle.Secondary)
-      ),
-    new ActionRowBuilder()
-      .addComponents(
-        new ButtonBuilder()
-          .setCustomId('admin_child_status')
-          .setLabel('Child')
-          .setEmoji(UI_BUTTON_EMOJIS.bookYellow)
-          .setStyle(growingChild?.getStatus().enabled ? ButtonStyle.Success : ButtonStyle.Danger)
-      )
-  );
-  return components.slice(0,5);
 }
 
 function createAdminSettingsSelects() {
@@ -9305,70 +9036,23 @@ function buildNonWhitelistPlaytimeSearchEmbed(query, result) {
   };
 }
 
-function formatDailyTpsAverages(rows) {
-  if (!rows || rows.length === 0) return 'No TPS samples yet.';
-  return rows
-    .map(row => `\`${row.label}\` ${row.avgTps == null ? 'N/A' : row.avgTps.toFixed(1)}`)
-    .join(' | ');
-}
-
-function formatNearbySightings(rows) {
-  if (!rows || rows.length === 0) return 'No recent nearby players.';
-  return rows
-    .map(row => `${formatPlayerHeadName(row.username, 'bold')} - ${row.distance} blocks - <t:${row.lastSeenUnix}:R>`)
-    .join('\n');
-}
-
 function getAdminPanelObsidianState() {
   const farmStatus = farm.getStatus();
-  if (primaryFarmPausedForHighPing) return `${STATUS_EMOJIS.pause} Paused: high ping`;
+  if (primaryFarmPausedForHighPing) return 'Paused, high ping';
   if (farmStatus.enabled) {
     const sessionHours = obsidianStats.sessionStartedAt
       ? (Date.now() - new Date(obsidianStats.sessionStartedAt).getTime()) / 3_600_000
       : 0;
     // Under ~5 minutes the hourly rate is mostly noise.
-    const rate = sessionHours >= 1 / 12
-      ? ` · **${formatObsidianRate(obsidianStats.sessionMined / sessionHours)}/h**`
-      : '';
-    return `Mining${rate}`;
+    return sessionHours >= 1 / 12 ? `Mining, ${formatObsidianRate(obsidianStats.sessionMined / sessionHours)} per hour` : 'Mining';
   }
   if (obsidianStats.desiredEnabled) {
     const reason = farmStatus.lastErrorMessage
       ? `: ${escapeStatusDescriptionText(String(farmStatus.lastErrorMessage).slice(0, 80))}`
       : '';
-    return `${STATUS_EMOJIS.update} Recovering${reason}`;
+    return `Recovering${reason}`;
   }
-  return `${STATUS_EMOJIS.pause} Stopped`;
-}
-
-function getAdminPanelStatusSnapshot() {
-  if (!bot || !bot.entity) {
-    return null;
-  }
-
-  const playerCount = Object.keys(bot.players || {}).length;
-  const onlinePlayers = getVisibleServerStatusOnlinePlayers();
-  const whitelistOnline = [...new Set(onlinePlayers
-    .filter(username => username.toLowerCase() !== bot.username.toLowerCase())
-    .map(getCanonicalWhitelistUsername)
-    .filter(Boolean))];
-  const nearbyPlayers = getVisibleServerStatusNearbyPlayers();
-  const nearbyNameEntries = nearbyPlayers
-    .map(player => getCanonicalWhitelistUsername(player.username) || player.username)
-    .map(username => formatPlayerHeadName(username));
-  const whitelistOnlineEntries = whitelistOnline.map(username => formatPlayerHeadName(username));
-
-  return {
-    playerCount,
-    nearbyNames: formatCompactInlineList(nearbyNameEntries, 5),
-    whitelistOnline: formatCompactInlineList(whitelistOnlineEntries, 5),
-    tps: getCurrentTpsDisplay(),
-    food: `${Math.round(bot.food * 2) / 2}/20`,
-    health: `${Math.round(bot.health * 2) / 2}/20`,
-    followTarget: followFeature.getStatus().targetUsername || 'None',
-    obsidianMined: `**${formatCompactCount(obsidianStats.sessionMined)}** session · **${formatCompactCount(obsidianStats.totalMined)}** total`,
-    obsidianState: getAdminPanelObsidianState()
-  };
+  return 'Stopped';
 }
 
 function compactInventoryItem(item) {
@@ -9520,107 +9204,52 @@ async function startBotStatusSnapshotWriter() {
 
 // A Discord timestamp ticks on its own, so the panel text stays unchanged
 // between refreshes and unchanged edits can be skipped.
-function formatAdminPanelConnectedSince() {
-  return `<t:${Math.floor(startTime / 1000)}:R>`;
+function createAccountSelectRow() {
+  const accounts = multiAccountRegistry?.list() || [];
+  if (accounts.length < 2) return null;
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId('admin_account_select').setPlaceholder('Select Minecraft account').addOptions(
+      accounts.slice(0,25).map(account => new StringSelectMenuOptionBuilder().setLabel(account.displayName).setDescription(`${account.username} · ${account.host}`).setValue(account.id).setDefault(account.id === discordActiveAccountId))
+    )
+  );
 }
 
-const EMBED_FIELD_VALUE_LIMIT = 1024;
-
-function clipEmbedFieldValue(value) {
-  const text = String(value ?? '') || '​';
-  if (text.length <= EMBED_FIELD_VALUE_LIMIT) return text;
-  const room = EMBED_FIELD_VALUE_LIMIT - 2;
-  const lineBreak = text.lastIndexOf('\n', room);
-  return `${text.slice(0, lineBreak > room / 2 ? lineBreak : room).trimEnd()}\n…`;
-}
-
-async function buildAdminPanelEmbed() {
-  await refreshWheatMagnatePlaytimeDisplay();
+async function getAdminPanelMessage({ notice = null } = {}) {
   await refreshServerStatusHiddenPlayers();
-  const [dailyTps, nearbySightings] = await Promise.all([
-    getDailyTpsAverages(7),
-    getRecentNearbyPlayerSightings(5)
-  ]);
-  const status = getAdminPanelStatusSnapshot();
-  if (!status) await refreshAggregateObsidianStatus();
-  const fields = status
-    ? [
-        {
-          name: 'Overview',
-          value: [
-            getWheatMagnateStatusLine(),
-            `${STATUS_EMOJIS.players} Online: **${status.playerCount}**`,
-            `${STATUS_EMOJIS.tps} TPS: **${status.tps}**`,
-            `${STATUS_EMOJIS.serverPinging} Ping: **${getBotPingDisplay()}**`,
-            `${STATUS_EMOJIS.playtime} Connected: ${formatAdminPanelConnectedSince()}`
-          ].join('\n'),
-          inline: false
-        },
-        {
-          name: 'Bot',
-          value: [
-            `${STATUS_EMOJIS.health} Health: **${status.health}**`,
-            `${STATUS_EMOJIS.food} Food: **${status.food}**`,
-            `${STATUS_EMOJIS.nearby} Following: **${status.followTarget}**`,
-            `${FARM_EMOJIS.netheritePickaxe} Obsidian: ${status.obsidianMined}`,
-            `${FARM_EMOJIS.diamondPickaxe} Farm: ${status.obsidianState}`
-          ].join('\n'),
-          inline: true
-        },
-        {
-          name: 'Players',
-          value: [
-            `${STATUS_EMOJIS.nearby} Nearby: ${status.nearbyNames}`,
-            `${STATUS_EMOJIS.whitelist} Whitelist: ${status.whitelistOnline}`
-          ].join('\n'),
-          inline: true
-        },
-        {
-          name: '7-Day TPS',
-          value: formatDailyTpsAverages(dailyTps),
-          inline: false
-        },
-        {
-          name: 'Recent Nearby',
-          value: formatNearbySightings(nearbySightings),
-          inline: false
-        }
-      ]
-    : [
-        {
-          name: 'Overview',
-          value: buildAdminServerStatusValue(),
-          inline: false
-        },
-        {
-          name: 'Connection',
-          value: [
-            `${STATUS_EMOJIS.serverPing} Bot **${ADMIN_PANEL_BOT_NAME}** connected to **play.oldfag.org**`,
-            `${STATUS_EMOJIS.serverPinging} Ping: **${getBotPingDisplay()}**`,
-            `${STATUS_EMOJIS.playtime} Connected: ${formatAdminPanelConnectedSince()}`
-          ].join('\n'),
-          inline: false
-        },
-        {
-          name: '7-Day TPS',
-          value: formatDailyTpsAverages(dailyTps),
-          inline: false
-        },
-        {
-          name: 'Recent Nearby',
-          value: formatNearbySightings(nearbySightings),
-          inline: false
-        }
-      ];
-
-  return {
-    title: `Admin Panel · ${multiAccountRegistry?.get(discordActiveAccountId)?.displayName || ADMIN_PANEL_BOT_NAME}`,
-    // Discord refuses the whole embed if one field passes 1024 characters (the offline
-    // status description can), so a long value is cut at a line break
-    fields: fields.map(field => ({ ...field, value: clipEmbedFieldValue(field.value) })),
-    color: bot?.entity ? 3447003 : shouldReconnect ? 16776960 : 8421504,
-    timestamp: new Date()
-  };
+  const account = multiAccountRegistry?.get(discordActiveAccountId);
+  // Any account but the primary one runs apart from this bot
+  const managed = discordActiveAccountId !== DEFAULT_ACCOUNT_ID;
+  const runtime = managed ? multiBotManager?.get(discordActiveAccountId)?.getStatus() : null;
+  const status = getServerStatusView().bot;
+  const nearby = managed
+    ? (runtime?.nearbyPlayers || []).filter(player => !isOwnBotUsername(player.username) && !isServerStatusPlayerHidden(player.username))
+    : getVisibleServerStatusNearbyPlayers();
+  const childEnabled = Boolean(growingChild?.getStatus().enabled);
+  const cooldown = Math.round(runtimeSettings.messageCooldownMs / 1000);
+  const following = managed ? runtime?.modules?.follow?.targetUsername : followFeature.getStatus().targetUsername;
+  return buildAdminPanelMessage({
+    notice,
+    paused: managed ? !runtime || runtime.status === 'paused' : !shouldReconnect,
+    accountRow: createAccountSelectRow(),
+    bot: {
+      name: escapeStatusDescriptionText(account?.displayName || ADMIN_PANEL_BOT_NAME),
+      headUrl: `https://minotar.net/helm/${encodeURIComponent(account?.username || ADMIN_PANEL_BOT_NAME)}/128.png`,
+      inGame: managed ? Boolean(runtime?.connected) : status.inGame,
+      uptime: managed ? (runtime?.startedAt ? formatStatusSpan(runtime.uptimeMs) : null) : status.uptime,
+      notice: managed ? runtime?.lastError || (runtime ? null : 'Not running') : status.notice,
+      health: managed ? runtime?.health ?? 20 : status.health,
+      food: managed ? runtime?.food ?? 20 : status.food,
+      nearby: nearby.slice(0, 5).map(player => `${escapeStatusDescriptionText(player.username)}, ${Math.round(player.distance)} blocks`)
+    },
+    features: [
+      managed
+        ? { name: 'Obsidian Farm', state: runtime?.task === 'obsidian' ? 'Mining' : 'Stopped', buttonId: 'obsidian_farm_button', buttonLabel: runtime?.task === 'obsidian' ? 'Stop' : 'Start' }
+        : { name: 'Obsidian Farm', state: getAdminPanelObsidianState(), buttonId: 'obsidian_farm_button', buttonLabel: 'Open' },
+      { name: 'Follow', state: following ? `Following ${escapeStatusDescriptionText(following)}` : 'Not following anyone', buttonId: 'follow_button', buttonLabel: 'Choose' },
+      { name: 'Child AI', state: childEnabled ? 'Enabled' : 'Disabled', buttonId: 'admin_child_status', buttonLabel: 'Open' },
+      { name: 'Chat', state: cooldown ? `Cooldown ${cooldown} s` : 'No cooldown', buttonId: 'chat_setting_button', buttonLabel: 'Settings' }
+    ]
+  });
 }
 
 function createChatSettingsHeaderComponents() {
@@ -10717,6 +10346,7 @@ process.on('unhandledRejection', (reason) => {
 if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
   discordClient.on('interactionCreate', async (interaction) => {
     // Interaction logs reduced to minimize noise
+    keepCard(interaction);
 
     // A button handler is about to redraw this message, so the auto-updater
     // must not assume the message still shows its last edit.
@@ -10988,7 +10618,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         startObsidianStatsUpdater(interaction.message, supplies);
       }
       const activeUpdater = obsidianStatsUpdaters.get(interaction.channelId);
-      await interaction.message.edit({
+      await redraw(interaction.message, {
         embeds: [await buildObsidianStatsEmbed(activeUpdater?.supplies || supplies)],
         components: createObsidianStatsComponents()
       });
@@ -11100,7 +10730,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         updater.view = 'summary';
         saveObsidianStatsUpdaters();
       }
-      await interaction.message.edit({
+      await redraw(interaction.message, {
         embeds: [await buildObsidianStatsEmbed(updater?.supplies || null)],
         components: createObsidianStatsComponents()
       }).catch(() => {});
@@ -11191,7 +10821,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         updater.view = 'summary';
         saveObsidianStatsUpdaters();
       }
-      await interaction.message.edit({
+      await redraw(interaction.message, {
         embeds: [await buildObsidianStatsEmbed(updater?.supplies || null)],
         components: createObsidianStatsComponents()
       }).catch(() => {});
@@ -11214,7 +10844,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         updater.view = 'summary';
         saveObsidianStatsUpdaters();
       }
-      await interaction.message.edit({
+      await redraw(interaction.message, {
         embeds: [await buildObsidianStatsEmbed(updater?.supplies || null)],
         components: createObsidianStatsComponents('summary')
       });
@@ -11236,7 +10866,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         updater.view = 'detailed';
         saveObsidianStatsUpdaters();
       }
-      await interaction.message.edit({
+      await redraw(interaction.message, {
         embeds: [await buildDetailedObsidianStatsEmbed()],
         components: createObsidianStatsComponents('detailed')
       });
@@ -11353,7 +10983,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
       if (interaction.customId === 'admin_account_select') {
         const accountId = interaction.values[0];
         if (!multiAccountRegistry?.get(accountId)) {
-          await interaction.editReply({ content:'Minecraft account no longer exists.',components:[] });
+          await interaction.editReply(await getAdminPanelMessage({ notice: 'Minecraft account no longer exists.' }));
           return;
         }
         discordActiveAccountId = accountId;
@@ -11367,7 +10997,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
             const runtime = multiBotManager?.get(discordActiveAccountId);
             if (!runtime) throw new Error('Selected account is not running.');
             runtime.assignTask('follow');
-            await interaction.editReply({content:`Selected **${multiAccountRegistry.get(discordActiveAccountId).displayName}** for follow task (${selectedUsername}).`,components:createAdminPanelButtons()});
+            await interaction.editReply(await getAdminPanelMessage({ notice: `Selected **${multiAccountRegistry.get(discordActiveAccountId).displayName}** for follow task (${selectedUsername}).` }));
             return;
           }
           farm.suspend();
@@ -11409,7 +11039,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         await interaction.deferUpdate();
         const runtime = multiBotManager?.get(discordActiveAccountId);
         if (!runtime) {
-          await interaction.editReply({content:'Selected account runtime is not running.',components:createAdminPanelButtons()});
+          await interaction.editReply(await getAdminPanelMessage({ notice: 'Selected account runtime is not running.' }));
           return;
         }
         if (interaction.customId === 'pause_resume_button') runtime.status === 'paused' ? runtime.resume() : runtime.pause();
@@ -11428,10 +11058,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         if (interaction.customId === 'admin_panel_back') {
           adminPanelView = 'main';
           stopAdminPanelObsidianStatsUpdater();
-          await interaction.update({
-            embeds: [await buildAdminPanelEmbed()],
-            components: createAdminPanelButtons()
-          });
+          await interaction.update(await getAdminPanelMessage());
           updateAdminPanel().catch(() => {});
           return;
         }
@@ -13103,15 +12730,11 @@ async function sendOwnerDM(title, description, color = 16711680) {
   try {
     const owner = await discordClient.users.fetch(DISCORD_OWNER_ID);
     if (!owner) return false;
-    await owner.send({
-      embeds: [{
-        title,
-        description,
-        color,
-        timestamp: new Date()
-      }],
-      components: [createDeleteDMRow()]
-    });
+    await owner.send(blocksCard({
+      blocks: [[title && `### ${title}`, description].filter(Boolean).join('\n')],
+      rows: [createDeleteDMRow()],
+      color
+    }));
     return true;
   } catch (err) {
     console.error('[Discord] Failed to DM owner:', err.message);
@@ -13128,15 +12751,11 @@ async function sendAuthLinkToDiscord(url) {
     }
     const owner = await discordClient.users.fetch(DISCORD_OWNER_ID);
     if (owner) {
-      const sentMessage = await owner.send({
-        embeds: [{
-          title: 'Microsoft Login',
-          description: url,
-          color: 16776960,
-          timestamp: new Date()
-        }],
-        components: [createDeleteDMRow()]
-      });
+      const sentMessage = await owner.send(blocksCard({
+        blocks: [`### Microsoft Login\n${url}`],
+        rows: [createDeleteDMRow()],
+        color: 16776960
+      }));
       authMessageIds.set(sentMessage.id, sentMessage.channelId);
     }
   } catch (e) {

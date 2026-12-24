@@ -165,7 +165,6 @@ function buildDailyObsidianReport(row = {}, slot = {}) {
   const current = Number(row.mined_24h) || 0;
   const previous = Number(row.previous_24h) || 0;
   const changePercent = previous > 0 ? Math.round((current - previous) / previous * 100) : null;
-  const change = changePercent === null ? 'no comparison data' : `${changePercent}%`;
   const supplies = row.supplies || {};
   const food = row.food == null
     ? Number(supplies.inventory?.foodCount || 0) + Number(supplies.barrel?.foodCount || 0)
@@ -191,11 +190,15 @@ function buildDailyObsidianReport(row = {}, slot = {}) {
     });
   const timezone = String(slot.timezone || 'Europe/Vilnius');
   const dateKey = String(slot.dateKey || new Date().toISOString().slice(0, 10));
-  const pickaxeReserve = pickaxeDaysByBot.length
-    ? `\nPickaxe reserve:\n${pickaxeDaysByBot.map(item => `- ${item.name}: ${item.hasSnapshot ? (item.days == null ? 'estimate unavailable' : `${item.days.toFixed(1)} days`) : 'no supply snapshot'} (${item.pickaxes} pickaxes)`).join('\n')}`
-    : '';
+  const change = changePercent === null ? '' : changePercent === 0 ? ', the same as the day before' : `, ${Math.abs(changePercent)}% ${changePercent > 0 ? 'more' : 'less'} than the day before`;
+  const number = value => Math.round(value).toLocaleString('en-US');
+  const pickaxesLeft = pickaxeDaysByBot.map(item =>
+    `${item.name}, ${item.hasSnapshot ? `${item.days == null ? 'no estimate' : `${item.days.toFixed(1)} days`} (${item.pickaxes})` : 'no supply data'}`);
   return {
-    discordMessage: `**Daily Obsidian Farm Report**\nMined in 24 hours: **${current.toLocaleString()}** (${change})\nAverage rate: **${averageRate.toFixed(1)}/h**\nSupplies: **${pickaxes}** pickaxes, **${food}** food items${pickaxeReserve}\nTimezone: \`${timezone}\``,
+    discordBlocks: [
+      `### Obsidian Farm, 24 hours\n**${number(current)}** mined${change}\n-# ${number(averageRate)} per hour`,
+      `**Pickaxes left**\n${pickaxesLeft.join('\n') || pickaxes}\n-# ${number(food)} food items`
+    ],
     notification: {
       id: `daily-obsidian-${dateKey}`,
       event_type: 'daily_obsidian_report',

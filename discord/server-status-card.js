@@ -1,17 +1,9 @@
 'use strict';
 
-const { MessageFlags } = require('discord.js');
-const { getTpsIndicator } = require('./aggregate-obsidian-status');
+const { ACTION_ROW, cardMessage, hasComponent, section, separator, text, thumbnail } = require('./cards');
 
 const MAX_LISTED_PLAYERS = 10;
 const COLORS = Object.freeze({ online: 0x57c84d, offline: 0xe5534b, busy: 0xf0b232 });
-// Discord component types
-const ACTION_ROW = 1;
-const SECTION = 9;
-const TEXT = 10;
-const THUMBNAIL = 11;
-const SEPARATOR = 14;
-const CONTAINER = 17;
 
 /**
  * Discord wraps right after a custom emoji image even across a no-break space,
@@ -20,6 +12,13 @@ const CONTAINER = 17;
 function playerBlock(title, players) {
   const hidden = players.length - MAX_LISTED_PLAYERS;
   return [`**${title}**`, ...players.slice(0, MAX_LISTED_PLAYERS), ...(hidden > 0 ? [`-# and ${hidden} more`] : [])].join('\n');
+}
+
+function getTpsIndicator(tps) {
+  if (tps === null || tps === undefined || !Number.isFinite(Number(tps))) return '';
+  if (tps >= 18) return '🟢';
+  if (tps >= 12) return '🟡';
+  return '🔴';
 }
 
 /** Full health and food carry no information, so they are told only once either drops. */
@@ -58,32 +57,16 @@ function serverStatusBlocks({ host, server, bot, watchedBy = null }) {
 /** The whole message: a card with the blocks parted by lines and the buttons at its foot. */
 function buildServerStatusMessage({ buttons = [], busy = false, headUrl, now = Date.now(), ...status }) {
   const [server, ...blocks] = serverStatusBlocks(status);
-  const text = content => ({ type: TEXT, content });
-  const updated = `\n-# Updated <t:${Math.floor(now / 1000)}:R>`;
-  blocks[blocks.length - 1] += updated;
-  return {
-    flags: MessageFlags.IsComponentsV2,
-    // The message was an embed before; it must have none to become a card
-    embeds: [],
-    allowedMentions: { parse: [] },
-    components: [{
-      type: CONTAINER,
-      accent_color: busy ? COLORS.busy : status.bot.inGame ? COLORS.online : COLORS.offline,
-      components: [
-        { type: SECTION, components: [text(server)], accessory: { type: THUMBNAIL, media: { url: headUrl }, description: status.bot.name } },
-        ...blocks.flatMap(block => [{ type: SEPARATOR }, text(block)]),
-        { type: SEPARATOR },
-        ...buttons.map(row => ({ type: ACTION_ROW, components: row }))
-      ]
-    }]
-  };
+  blocks[blocks.length - 1] += `\n-# Updated <t:${Math.floor(now / 1000)}:R>`;
+  return cardMessage([
+    section(server, thumbnail(headUrl, status.bot.name)),
+    ...blocks.flatMap(block => [separator(), text(block)]),
+    separator(),
+    ...buttons.map(row => ({ type: ACTION_ROW, components: row }))
+  ], busy ? COLORS.busy : status.bot.inGame ? COLORS.online : COLORS.offline);
 }
 
 /** A card has no title to look for, so the status message is known by its own button. */
-function isServerStatusMessage(message, buttonId) {
-  const holds = parts => (parts || []).some(part =>
-    (part.customId ?? part.custom_id ?? part.data?.custom_id) === buttonId || holds(part.components));
-  return holds(message?.components);
-}
+const isServerStatusMessage = hasComponent;
 
-module.exports = { buildServerStatusMessage, isServerStatusMessage, serverStatusBlocks };
+module.exports = { COLORS, vitalsText, buildServerStatusMessage, isServerStatusMessage, serverStatusBlocks };
