@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=372">
+  <link rel="stylesheet" href="/styles.css?v=373">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -321,13 +321,31 @@
       </div>
 
       <section id="tab-overview" class="tab-panel" data-panel="overview">
-        <section class="overview-stats" aria-label="All bots">
-          <article class="stat"><span class="stat-label">Bots In Game</span><strong id="overviewOnline">-</strong><small>of all accounts</small></article>
-          <article class="stat"><span class="stat-label">Working</span><strong id="overviewWorking">-</strong><small>on a task right now</small></article>
-          <article class="stat"><span class="stat-label">Need Attention</span><strong id="overviewProblems">-</strong><small>bots with a problem</small></article>
-          <article class="stat"><span class="stat-label">Players Online</span><strong id="overviewPlayers">-</strong><small>on the server</small></article>
+        <section class="overview-box overview-wide" aria-labelledby="overviewProblemsTitle">
+          <div class="overview-head"><h2 id="overviewProblemsTitle">Needs attention</h2><span id="overviewProblemCount" class="overview-count" hidden>0</span></div>
+          <ul id="overviewProblems" class="overview-list"></ul>
         </section>
-        <section id="overviewBots" class="overview-bots" aria-label="Bots"></section>
+        <section id="overviewTiles" class="overview-tiles" aria-label="Today"></section>
+        <div class="overview-columns">
+          <section class="overview-box" aria-labelledby="overviewBotsTitle">
+            <div class="overview-head"><h2 id="overviewBotsTitle">Bots</h2><small id="overviewBotsSummary"></small></div>
+            <ul id="overviewBots" class="overview-list"></ul>
+          </section>
+          <div class="overview-side">
+            <section class="overview-box" aria-labelledby="overviewNearbyTitle">
+              <div class="overview-head"><h2 id="overviewNearbyTitle">Players near bots</h2></div>
+              <ul id="overviewNearby" class="overview-list overview-near"></ul>
+            </section>
+            <section class="overview-box" aria-labelledby="overviewSuppliesTitle">
+              <div class="overview-head"><h2 id="overviewSuppliesTitle">Supplies left</h2></div>
+              <ul id="overviewSupplies" class="overview-list overview-supplies"></ul>
+            </section>
+            <section class="overview-box" aria-labelledby="overviewEventsTitle">
+              <div class="overview-head"><h2 id="overviewEventsTitle">What happened</h2></div>
+              <ul id="overviewEvents" class="overview-list overview-events"></ul>
+            </section>
+          </div>
+        </div>
       </section>
 
       <section id="tab-chat" class="tab-panel active" data-panel="chat">
@@ -2166,6 +2184,6 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=434" defer></script>
+    <script src="/app.js?v=435" defer></script>
   </body>
 </html>

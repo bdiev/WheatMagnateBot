@@ -136,7 +136,10 @@ const state = {
   adminPlayersSelected: new Set(),
   loadedPanels: new Set(),
   serverStatsRefreshedAt: 0,
-  overviewProblems: [],
+  overview: null,
+  overviewLoading: false,
+  overviewRefreshedAt: 0,
+  overviewPending: new Map(),
   playerComparisonRequestId: 0,
   adminPlayersHasMore: false,
   adminPlayerSearchTimer: null,
@@ -281,7 +284,7 @@ const ACCOUNT_COLOR_PALETTE = Object.freeze([
   '#8c78e8', '#7cc242', '#e56aa6', '#41b6d7', '#b78b59', '#8dbb61'
 ]);
 const NAV_SECTION_INFO = Object.freeze({
-  overview: ['Overview', 'Every bot at a glance: status, task and problems'],
+  overview: ['Overview', 'What needs you, every bot and the day in numbers'],
   chat: ['Chat', 'Minecraft chat archive and messaging'],
   bot: ['Bot Stats', 'Connection, health, gear and inventory'],
   'kill-aura': ['Kill Aura', 'Mob targets and combat statistics'],
@@ -1742,100 +1745,389 @@ async function selectAccount(accountId) {
   }
 }
 
-const OVERVIEW_TASK_LABELS = Object.freeze({
-  idle: 'Idle', paused: 'Paused', obsidian: 'Obsidian Farm', kill_aura: 'Kill Aura', follow: 'Following a player',
-  stone_miner: 'Stone Miner', trader: 'Trader', pearl_loader: 'Loading a pearl'
-});
-const OVERVIEW_STATUS_LABELS = Object.freeze({
-  connected: 'In game', connecting: 'Connecting', authorizing: 'Signing in', stopped: 'Stopped',
-  paused: 'Paused', disabled: 'Disabled', error: 'Error', offline: 'Offline'
-});
+const OVERVIEW_REFRESH_MS = 15_000;
+const OVERVIEW_RETURN_GRACE_MS = 2 * 60_000;
+const OVERVIEW_ALERT_LIMIT = 6;
+// The main work first: Kill Aura often runs beside a farm
+const OVERVIEW_MODULES = Object.freeze([
+  { key: 'obsidianFarm', task: 'obsidian', label: 'Obsidian Farm', tab: 'obsidian', icon: 'Obsidian', button: 'Open farm' },
+  { key: 'stoneMiner', task: 'stone_miner', label: 'Stone Miner', tab: 'stone-miner', icon: 'Stone_Pickaxe', button: 'Open miner' },
+  { key: 'trader', task: 'trader', label: 'Trader', tab: 'trader', icon: 'Emerald', button: 'Open trader' },
+  { key: 'killAura', task: 'kill_aura', label: 'Kill Aura', tab: 'kill-aura', icon: 'Diamond_Sword', button: 'Open Kill Aura' },
+  { key: 'follow', task: 'follow', label: 'Following a player', tab: 'bot', icon: 'Compass', button: 'Open bot' }
+]);
+// Alerts the page already tells in its own words when they matter
+const OVERVIEW_CONNECTION_ALERTS = new Set(['bot_kicked', 'bot_disconnected', 'bot_reconnected', 'repeated_reconnects']);
 
-function overviewLabel(labels, value) {
-  const text = String(value || '').replaceAll('_', ' ');
-  return labels[value] || (text ? text[0].toUpperCase() + text.slice(1) : 'Unknown');
-}
-
-/** What needs a look on one bot: its own error, its modules' errors and the active alerts. */
-function overviewAccountProblems(account) {
-  const modules = account.statusPayload?.modules || {};
-  const problems = [];
-  if (account.lastError && account.status !== 'connected') problems.push(String(account.lastError));
-  for (const [key, label] of [['obsidianFarm', 'Obsidian Farm'], ['stoneMiner', 'Stone Miner'], ['trader', 'Trader']]) {
-    const module = modules[key];
-    if (module?.enabled && module.lastErrorMessage) problems.push(`${label}: ${module.lastErrorMessage}`);
-  }
-  for (const item of state.overviewProblems) {
-    const accountId = item.metadata?.accountId;
-    if (accountId ? accountId === account.id : account.isDefault) problems.push(item.title);
-  }
-  return [...new Set(problems)];
-}
-
-function overviewCard(account) {
+// The primary bot reports its modules at the top of its status, the others under `modules`
+function overviewModule(account, key) {
   const status = account.statusPayload || {};
-  const online = account.status === 'connected' && status.connected === true;
+  return status.modules?.[key] || status[key === 'obsidianFarm' ? 'obsidian' : key] || null;
+}
+
+function overviewOnline(account) {
+  return account.status === 'connected' && account.statusPayload?.connected === true;
+}
+
+function overviewName(account) {
+  return account.displayName || account.username;
+}
+
+function overviewWork(account) {
+  return OVERVIEW_MODULES.find(module => overviewModule(account, module.key)?.enabled)
+    || OVERVIEW_MODULES.find(module => account.task === module.task)
+    || null;
+}
+
+function overviewCount(value, word) {
+  return `${formatNumber(value)} ${word}${value === 1 ? '' : 's'}`;
+}
+
+function overviewAgo(value) {
+  const seconds = Math.floor((Date.now() - new Date(value).getTime()) / 1000);
+  if (!value || Number.isNaN(seconds)) return '';
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${overviewCount(Math.floor(seconds / 3600), 'hour')} ago`;
+  return `${overviewCount(Math.floor(seconds / 86400), 'day')} ago`;
+}
+
+function overviewUptime(startedAt) {
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 60_000));
+  if (!startedAt || Number.isNaN(minutes)) return '-';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(minutes / 1440)}d ${Math.floor(minutes / 60) % 24}h`;
+}
+
+function overviewTimeLeft(days) {
+  if (days <= 0) return 'none left';
+  if (days < 1 / 24) return 'under an hour';
+  if (days < 2) return overviewCount(Math.floor(days * 24), 'hour');
+  return overviewCount(Math.floor(days), 'day');
+}
+
+/** How a bot is doing, in one word, and whether it is in the game, in trouble or off on purpose. */
+function overviewCondition(account) {
+  if (overviewOnline(account)) {
+    const task = overviewWork(account)?.task;
+    return { group: 'on', word: ['obsidian', 'stone_miner'].includes(task) ? 'Mining' : task === 'trader' ? 'Trading' : 'In game' };
+  }
+  if (account.role === 'pearl_loader' && account.status !== 'error') {
+    return { group: 'off', word: ['connecting', 'authorizing'].includes(account.status) ? 'Connecting' : 'Waiting' };
+  }
+  if (!account.enabled) return { group: 'off', word: 'Stopped' };
+  if (account.status === 'paused') return { group: 'off', word: 'Paused' };
+  const info = state.overview?.bots?.[account.id];
+  if (account.statusPayload?.authState === 'waiting') return { group: 'bad', word: 'Needs sign-in' };
+  if (account.status === 'error') return { group: 'bad', word: 'Error' };
+  if (info?.loss?.kicked) return { group: 'bad', word: 'Kicked' };
+  if (['connecting', 'authorizing'].includes(account.status)) {
+    const since = new Date(info?.loss?.at || info?.lastSeen || Date.now()).getTime();
+    return Date.now() - since > OVERVIEW_RETURN_GRACE_MS
+      ? { group: 'bad', word: 'Connecting' }
+      : { group: 'wait', word: 'Connecting' };
+  }
+  return { group: 'bad', word: 'Offline' };
+}
+
+/** What the bot does now, or did before it left the game. */
+function overviewTask(account, condition) {
+  const info = state.overview?.bots?.[account.id] || {};
+  const perHour = value => value == null ? 'working' : `${formatNumber(value)} blocks/h`;
+  if (account.role === 'pearl_loader') {
+    return condition.group === 'on' ? ['Pearl Loader', 'loading a pearl'] : ['Pearl Loader', 'comes in on request'];
+  }
+  if (condition.group !== 'on') {
+    if (info.obsidianWanted && account.enabled) {
+      return ['Obsidian Farm', info.obsidianLastRate ? `stopped at ${formatNumber(info.obsidianLastRate)}/h` : 'goes on when the bot returns'];
+    }
+    return ['Idle', 'no task'];
+  }
+  const work = overviewWork(account);
+  if (!work) return ['Idle', 'no task'];
+  const module = overviewModule(account, work.key) || {};
+  const results = {
+    obsidian: () => module.highPingPaused || account.statusPayload?.farmPausedForHighPing ? 'paused, the ping is too high' : perHour(info.obsidianPerHour),
+    stone_miner: () => module.hopperFull ? 'waits, the hopper is full' : perHour(info.stonePerHour),
+    trader: () => module.outputFull ? 'waits, the output is full' : 'watching the villagers',
+    kill_aura: () => info.killsToday == null ? 'on' : `${overviewCount(info.killsToday, 'kill')} today`,
+    follow: () => module.targetUsername || account.statusPayload?.followTarget || 'on'
+  };
+  return [work.label, results[work.task]()];
+}
+
+/** Everything a person has to look at, the worst first. */
+function overviewProblems() {
+  const overview = state.overview || {};
+  const operates = canOperateBots();
+  const problems = [];
+  const outside = new Set();
+  const failing = new Set();
+  for (const account of state.accounts) {
+    const name = overviewName(account);
+    const condition = overviewCondition(account);
+    if (condition.group === 'bad') {
+      outside.add(account.id);
+      const info = overview.bots?.[account.id];
+      const signIn = condition.word === 'Needs sign-in';
+      const reason = String(account.lastError || info?.loss?.reason || account.statusPayload?.lastDisconnectReason || '').replace(/^Disconnected:\s*/, '');
+      problems.push({
+        tone: 'bad', icon: 'Bell', account: account.id,
+        title: signIn ? `${name} needs a Microsoft sign-in`
+          : `${name} ${info?.loss?.kicked ? 'was kicked' : info?.loss ? 'lost connection' : 'is not in the game'}${info?.loss ? ' and has not returned' : ''}`,
+        detail: [reason, overviewAgo(info?.loss?.at || info?.lastSeen)].filter(Boolean).join(', ') || 'It should be in the game',
+        button: signIn || !operates ? 'Open bot' : 'Start bot', action: signIn || !operates ? 'bot' : 'start'
+      });
+    }
+    if (!overviewOnline(account)) continue;
+    for (const module of OVERVIEW_MODULES) {
+      const status = overviewModule(account, module.key);
+      if (!status?.enabled) continue;
+      const full = status.hopperFull ? 'hopper' : status.outputFull ? 'output chest' : '';
+      if (full) {
+        problems.push({ tone: 'warn', icon: full === 'hopper' ? 'Hopper' : 'Chest', account: account.id, action: module.tab, button: module.button,
+          title: `${name}: the ${full} is full`, detail: `${module.label} waits until there is room` });
+      } else if (status.lastErrorMessage) {
+        failing.add(account.id);
+        problems.push({ tone: 'bad', icon: module.icon, account: account.id, action: module.tab, button: module.button,
+          title: `${name}: ${module.label} has a problem`, detail: status.lastErrorMessage });
+      }
+    }
+  }
+  for (const farm of overview.supplies || []) {
+    if (farm.reason) continue;
+    const account = state.accounts.find(item => item.id === farm.accountId);
+    if (!account) continue;
+    const pickaxes = farm.pickaxeDays ?? Infinity;
+    const days = Math.min(pickaxes, farm.foodDays);
+    if (days >= 1) continue;
+    const what = pickaxes <= farm.foodDays ? 'pickaxes' : 'food';
+    problems.push({
+      tone: days <= 0 ? 'bad' : 'warn', icon: what === 'food' ? 'Bread' : 'Diamond_Pickaxe', account: account.id, action: 'obsidian', button: 'Open farm',
+      title: days <= 0 ? `${farm.name} has no ${what} left` : `${farm.name} runs out of ${what} in ${overviewTimeLeft(days)}`,
+      detail: `${overviewCount(farm.pickaxes, 'pickaxe')} left, ${farm.foodDays > 0 ? `food for ${overviewTimeLeft(farm.foodDays)}` : 'no food'}`
+    });
+  }
+  for (const alert of overview.alerts || []) {
+    if (alert.severity === 'info' || OVERVIEW_CONNECTION_ALERTS.has(alert.eventType)) continue;
+    if (alert.eventType === 'unauthorized_player_nearby' && outside.has(alert.accountId)) continue;
+    if (alert.eventType === 'farm_stalled' && failing.has(alert.accountId)) continue;
+    problems.push({ tone: alert.severity === 'critical' ? 'bad' : 'warn', icon: alert.eventType === 'low_tps' ? 'Clock' : 'Bell',
+      action: 'notifications', button: 'Open alerts', title: alert.title, detail: [alert.message, overviewAgo(alert.at)].filter(Boolean).join(', ') });
+  }
+  return problems.sort((a, b) => Number(b.tone === 'bad') - Number(a.tone === 'bad'));
+}
+
+function overviewIcon(name, size) {
+  return `<img class="overview-icon" src="/items/${name}.png" alt="" width="${size}" height="${size}">`;
+}
+
+function overviewProblemRow(problem) {
+  const pending = problem.action === 'start' && state.overviewPending.has(problem.account);
+  return `<li class="overview-problem is-${problem.tone}">${overviewIcon(problem.icon, 26)}
+    <span><b>${escapeHtml(problem.title)}</b><small>${escapeHtml(problem.detail)}</small></span>
+    <button class="overview-button" type="button" data-overview-action="${escapeHtml(problem.action)}" data-overview-account="${escapeHtml(problem.account || '')}"${pending ? ' disabled' : ''}>${pending ? 'Starting' : escapeHtml(problem.button)}</button></li>`;
+}
+
+function overviewTile(icon, title, detail, tone = '') {
+  return `<article class="overview-box overview-tile">${overviewIcon(icon, 30)}<span><b>${escapeHtml(title)}</b><small${tone ? ` class="${tone}"` : ''}>${escapeHtml(detail)}</small></span></article>`;
+}
+
+function overviewMinedTile(icon, mined) {
+  if (!mined) return overviewTile(icon, '- today', state.overview ? 'could not be read' : 'loading');
+  const { change } = mined;
+  const detail = change == null ? 'nothing yesterday by now'
+    : change === 0 ? 'same as yesterday by now'
+      : `${formatNumber(Math.abs(change))}% ${change > 0 ? 'more' : 'less'} than yesterday by now`;
+  return overviewTile(icon, `${formatNumber(mined.today)} today`, detail, change > 0 ? 'is-up' : change < 0 ? 'is-down' : '');
+}
+
+function overviewTiles() {
+  const overview = state.overview;
+  const primary = state.accounts.find(account => account.isDefault);
+  const counts = [primary, ...state.accounts].filter(account => account && overviewOnline(account)).map(account => account.statusPayload.playerCount);
+  const players = counts.find(count => count != null);
+  const tps = overview?.tps;
+  const server = !overview ? 'loading'
+    : [tps?.latest == null ? 'TPS unknown' : `${tps.latest.toFixed(1)} TPS`, tps?.lowestToday == null ? '' : `lowest today ${tps.lowestToday.toFixed(1)}`].filter(Boolean).join(', ');
+  // Pearls are for administrators; the others see who is new instead
+  const pearls = overview?.pearls;
+  const fresh = overview?.newPlayers;
+  const last = pearls ? pearls.last : fresh?.last;
+  const lastTile = pearls || state.currentUser?.role === 'admin'
+    ? overviewTile('Ender_Pearl', `${pearls ? overviewCount(pearls.today, 'pearl') : '- pearls'} today`, last ? `last for ${last.username}, ${overviewAgo(last.at)}` : overview ? 'nobody asked yet' : 'loading')
+    : overviewTile('Name_Tag', `${fresh ? overviewCount(fresh.today, 'new player') : '- new players'} today`, last ? `last ${last.username}, ${overviewAgo(last.at)}` : overview ? 'nobody new' : 'loading');
+  return [
+    overviewTile('Beacon', `${players == null ? '-' : formatNumber(players)} online`, server),
+    overviewMinedTile('Obsidian', overview?.obsidian),
+    overviewMinedTile('Stone_Pickaxe', overview?.stone),
+    lastTile
+  ].join('');
+}
+
+function overviewBar(icon, label, value) {
+  const amount = Math.max(0, Math.min(20, Number(value) || 0));
+  return `<span class="overview-bar is-${label}" title="${label === 'health' ? 'Health' : 'Food'} ${Math.round(amount * 2) / 2} of 20" role="img" aria-label="${label} ${Math.round(amount * 2) / 2} of 20">${overviewIcon(icon, 16)}<span><i style="width:${amount * 5}%"></i></span></span>`;
+}
+
+function overviewBotRow(account) {
+  const condition = overviewCondition(account);
+  const online = condition.group === 'on';
+  const status = account.statusPayload || {};
   const username = status.username || account.username;
-  const problems = overviewAccountProblems(account);
-  const vital = (label, value) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`;
-  const outOf20 = value => online && value != null ? `${Math.round(Number(value) * 10) / 10} / 20` : '-';
-  const task = account.role === 'pearl_loader' && !online ? 'Waits for a request' : overviewLabel(OVERVIEW_TASK_LABELS, account.task || 'idle');
-  return `<article class="panel overview-card${problems.length ? ' has-problem' : ''}" style="--account-color:${escapeHtml(account.color || '#f1c232')}">
-    <header class="overview-card-head">
-      <img src="${accountHeadUrl(username)}" alt="" width="44" height="44">
-      <div class="overview-card-name"><h2>${escapeHtml(account.displayName || username)}</h2><small>${escapeHtml(username)}${account.isDefault ? ' · primary' : account.role === 'pearl_loader' ? ' · Pearl Loader' : ''}</small></div>
-      <span class="overview-status is-${accountStatusClass(account)}">${escapeHtml(overviewLabel(OVERVIEW_STATUS_LABELS, account.status))}</span>
-    </header>
-    <p class="overview-task"><span>Task</span><strong>${escapeHtml(task)}</strong></p>
-    <dl class="overview-vitals">
-      ${vital('Health', outOf20(status.health))}
-      ${vital('Food', outOf20(status.food))}
-      ${vital('Ping', online ? formatPing(status.ping) : '-')}
-      ${vital('Uptime', online && account.startedAt ? formatDurationMs(Math.max(0, Date.now() - new Date(account.startedAt).getTime())) : '-')}
-    </dl>
-    ${problems.length
-      ? `<ul class="overview-problems">${problems.slice(0, 3).map(problem => `<li>${escapeHtml(problem)}</li>`).join('')}${problems.length > 3 ? `<li>and ${formatNumber(problems.length - 3)} more</li>` : ''}</ul>`
-      : '<p class="overview-calm">No problems</p>'}
-    <button class="ghost-button" type="button" data-overview-open="${escapeHtml(account.id)}">Open bot</button>
-  </article>`;
+  const info = state.overview?.bots?.[account.id];
+  const [task, result] = overviewTask(account, condition);
+  const role = account.isDefault ? 'primary' : account.role === 'pearl_loader' ? 'pearl loader' : 'general';
+  const seen = info?.lastSeen || (online ? null : account.lastConnectedAt);
+  const id = escapeHtml(account.id);
+  const pending = state.overviewPending.get(account.id);
+  // A Pearl Loader enters the game only when a player asks for a pearl
+  const running = online || (condition.group !== 'bad' && ['connecting', 'authorizing'].includes(account.status));
+  const command = !canOperateBots() || (account.role === 'pearl_loader' && !running) ? '' : running ? 'stop' : 'start';
+  return `<li class="overview-bot is-${condition.group}">
+    <span class="overview-bot-name"><img src="${accountHeadUrl(username)}" alt="" width="36" height="36"><span><b>${escapeHtml(overviewName(account))}</b><small>${role}</small></span></span>
+    <span class="overview-state"><i aria-hidden="true"></i>${escapeHtml(condition.word)}</span>
+    <span class="overview-task"><b>${escapeHtml(task)}</b><small>${escapeHtml(result)}</small></span>
+    ${online
+      ? `<span class="overview-vitals">${overviewBar('Golden_Apple', 'health', status.health)}${overviewBar('Bread', 'food', status.food)}</span><span class="overview-link"><b>${formatPing(status.ping)}</b><small title="Time in the game">${overviewUptime(account.startedAt)}</small></span>`
+      : `<small class="overview-seen">${seen ? `Last seen ${overviewAgo(seen)}` : 'Not seen yet'}</small>`}
+    <span class="overview-actions">${command ? `<button class="overview-button" type="button" data-overview-action="${command}" data-overview-account="${id}"${pending ? ' disabled' : ''}>${pending ? (pending.action === 'stop' ? 'Stopping' : 'Starting') : command === 'stop' ? 'Stop' : 'Start'}</button>` : ''}<button class="overview-button" type="button" data-overview-action="bot" data-overview-account="${id}" aria-label="Open ${escapeHtml(overviewName(account))}">Open</button></span>
+  </li>`;
+}
+
+function overviewPlayerButton(username, extra = '') {
+  return `<button class="overview-player${extra}" type="button" data-player="${escapeHtml(username)}" title="Open player profile">${escapeHtml(username)}</button>`;
+}
+
+function overviewNearRow(player) {
+  const listed = player.whitelisted == null ? '' : player.whitelisted ? '<span class="is-up">whitelist</span>' : '<span class="is-down">not whitelisted</span>';
+  return `<li>${overviewPlayerButton(player.username, player.whitelisted === false ? ' is-down' : '')} ${listed}
+    <small>${escapeHtml(overviewCount(player.distance, 'block'))} from ${escapeHtml(player.bot)}${player.live ? '' : `, ${overviewAgo(player.lastSeen)}`}</small></li>`;
+}
+
+function overviewSupplyRows() {
+  const farms = state.overview?.supplies || [];
+  const row = (label, value, tone = '') => `<li><span>${escapeHtml(label)}</span><b${tone ? ` class="${tone}"` : ''}>${escapeHtml(value)}</b></li>`;
+  const left = days => days == null ? ['no rate yet'] : [overviewTimeLeft(days), days <= 0 ? 'is-down' : days < 1 ? 'is-warn' : ''];
+  const rows = [];
+  for (const farm of farms) {
+    const owner = farms.length > 1 ? farm.name : 'Obsidian';
+    if (farm.reason) {
+      rows.push(row(`${owner} supplies`, farm.reason === 'stale' ? 'no fresh data' : 'barrel not read yet'));
+      continue;
+    }
+    rows.push(row(`${owner} pickaxes`, ...left(farm.pickaxeDays)), row(`${owner} food`, ...left(farm.foodDays)));
+  }
+  for (const [key, label, flag] of [['stoneMiner', 'Stone Miner hopper', 'hopperFull'], ['trader', 'Trader output', 'outputFull']]) {
+    const users = state.accounts.filter(account => overviewOnline(account) && overviewModule(account, key)?.enabled);
+    for (const account of users) {
+      const full = Boolean(overviewModule(account, key)[flag]);
+      rows.push(row(users.length > 1 ? `${overviewName(account)} ${label.split(' ').at(-1)}` : label, full ? 'full' : 'has room', full ? 'is-down' : ''));
+    }
+  }
+  return rows.join('');
+}
+
+function overviewEventRow(event) {
+  return `<li><time datetime="${escapeHtml(event.at)}" title="${escapeHtml(formatDate(event.at))}">${escapeHtml(overviewClock(event.at))}</time><span>${escapeHtml(event.text)}${event.player ? ` ${overviewPlayerButton(event.player)}` : ''}${event.count > 1 ? ` <small>×${formatNumber(event.count)}</small>` : ''}</span></li>`;
+}
+
+function overviewClock(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+  return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: state.accountTimezone }).format(date);
 }
 
 function renderOverview() {
-  if (state.activeTab !== 'overview' || !$('#overviewBots')) return;
+  const panel = $('#tab-overview');
+  if (state.activeTab !== 'overview' || !panel) return;
+  // A button being pressed is not replaced under the finger
+  if (panel.querySelector('button:active')) return;
   const accounts = state.accounts;
-  const online = accounts.filter(account => account.status === 'connected' && account.statusPayload?.connected === true);
-  const working = online.filter(account => !['idle', 'paused'].includes(account.task || 'idle'));
-  const withProblems = accounts.filter(account => overviewAccountProblems(account).length);
-  const primary = accounts.find(account => account.isDefault);
-  const players = online.includes(primary) ? primary.statusPayload?.playerCount : null;
-  $('#overviewOnline').textContent = `${online.length} / ${accounts.length}`;
-  $('#overviewWorking').textContent = formatNumber(working.length);
-  $('#overviewProblems').textContent = formatNumber(withProblems.length);
-  $('#overviewPlayers').textContent = players == null ? '-' : formatNumber(players);
-  markPanelLoaded('overview');
-  const html = accounts.length ? accounts.map(overviewCard).join('') : '<div class="empty">No Minecraft accounts yet.</div>';
-  renderStable('#overviewBots', html, [html]);
+  for (const [id, pending] of state.overviewPending) {
+    const account = accounts.find(item => item.id === id);
+    const done = !account || overviewOnline(account) === (pending.action === 'start');
+    if (done || Date.now() > pending.until) state.overviewPending.delete(id);
+  }
+  const focused = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const fill = (selector, html) => renderStable(selector, html, [html]);
+  const loading = '<li class="overview-empty">Loading</li>';
+  const empty = text => state.overview ? `<li class="overview-empty">${text}</li>` : loading;
+
+  const problems = overviewProblems();
+  const count = $('#overviewProblemCount');
+  count.hidden = !problems.length;
+  count.textContent = formatNumber(problems.length);
+  const hidden = problems.length - OVERVIEW_ALERT_LIMIT;
+  fill('#overviewProblems', problems.length
+    ? problems.slice(0, OVERVIEW_ALERT_LIMIT).map(overviewProblemRow).join('') + (hidden > 0 ? `<li class="overview-empty">and ${formatNumber(hidden)} more</li>` : '')
+    : state.overview && accounts.length
+      ? `<li class="overview-problem is-calm">${overviewIcon('Lime_Dye', 26)}<span><b>All calm</b><small>Nothing needs you right now</small></span></li>`
+      : loading);
+  fill('#overviewTiles', overviewTiles());
+
+  const order = { on: 0, wait: 1, bad: 1, off: 2 };
+  const sorted = accounts.map(account => [order[overviewCondition(account).group], account]).sort((a, b) => a[0] - b[0]).map(item => item[1]);
+  const online = accounts.filter(overviewOnline);
+  const working = online.filter(account => overviewWork(account));
+  $('#overviewBotsSummary').textContent = accounts.length ? `${online.length} of ${accounts.length} in game, ${working.length} working` : '';
+  fill('#overviewBots', accounts.length ? sorted.map(overviewBotRow).join('') : '<li class="overview-empty">No Minecraft accounts yet</li>');
+
+  fill('#overviewNearby', (state.overview?.nearby || []).map(overviewNearRow).join('') || empty('Nobody near the bots'));
+  fill('#overviewSupplies', overviewSupplyRows() || empty('No farm is running'));
+  fill('#overviewEvents', (state.overview?.events || []).map(overviewEventRow).join('') || empty('Nothing in the last 24 hours'));
+  if (focused?.overviewAction && !panel.contains(document.activeElement)) {
+    [...panel.querySelectorAll('[data-overview-action]')]
+      .find(button => button.dataset.overviewAccount === focused.overviewAccount
+        && (button.dataset.overviewAction === focused.overviewAction
+          || [button.dataset.overviewAction, focused.overviewAction].every(action => ['start', 'stop'].includes(action))))
+      ?.focus({ preventScroll: true });
+  }
+  if (state.overview) markPanelLoaded('overview');
 }
 
-async function loadOverviewProblems() {
-  if (state.currentUser?.role !== 'admin') return;
-  const payload = await fetchJson('/api/notifications?status=active');
-  state.overviewProblems = payload.notifications || [];
-  renderOverview();
+async function loadOverviewData() {
+  if (!state.currentUser || state.overviewLoading) return;
+  const userId = state.currentUser.id;
+  state.overviewLoading = true;
+  state.overviewRefreshedAt = Date.now();
+  try {
+    const overview = await fetchJson('/api/overview', { signal: null });
+    if (state.currentUser?.id !== userId) return;
+    state.overview = overview;
+    renderOverview();
+  } finally {
+    state.overviewLoading = false;
+  }
 }
 
 async function loadOverview() {
   renderOverview();
-  await Promise.all([loadAccounts(), loadOverviewProblems()]).catch(error => {
+  await Promise.all([loadAccounts(), loadOverviewData()]).catch(error => {
     if (error?.name !== 'AbortError') setBanner(`Could not load the overview: ${error.message}`);
   });
 }
 
-async function openOverviewBot(event) {
-  const button = event.target.closest('[data-overview-open]');
-  if (!button) return;
-  const switching = selectAccount(button.dataset.overviewOpen);
-  setActiveTab('bot', { history: 'push' });
+async function handleOverviewAction(event) {
+  const button = event.target.closest('[data-overview-action]');
+  if (!button || button.disabled) return;
+  const { overviewAction: action, overviewAccount: accountId } = button.dataset;
+  if (action === 'start' || action === 'stop') {
+    if (state.overviewPending.has(accountId)) return;
+    state.overviewPending.set(accountId, { action, until: Date.now() + 30_000 });
+    renderOverview();
+    try {
+      await runAccountAction(accountId, action);
+    } catch (error) {
+      state.overviewPending.delete(accountId);
+      renderOverview();
+      throw error;
+    }
+    return;
+  }
+  const switching = accountId ? selectAccount(accountId) : null;
+  setActiveTab(action, { history: 'push' });
   await switching;
 }
 
@@ -2183,12 +2475,14 @@ function applyCurrentUser(user) {
     resetKillAuraRangeEditor();
   }
   if (String(previousUserId || '') !== String(state.currentUser?.id || '')) state.whisperClaimedPlayers = new Set();
+  if (String(previousUserId || '') !== String(state.currentUser?.id || '')) state.overview = null;
   if (!state.currentUser) state.chatInitialScrollDone = false;
   if (String(previousUserId || '') !== String(state.currentUser?.id || '')) loadChatPreferences();
   loadWhisperLastSeenId();
   if (!state.currentUser) {
     state.loadedPanels.clear();
-    state.overviewProblems = [];
+    state.overview = null;
+    state.overviewPending.clear();
   }
   $$('.admin-only').forEach(element => {
     element.hidden = !roleAllowsElement(element);
@@ -17964,6 +18258,7 @@ async function refreshLiveDashboard() {
   state.liveDashboardLoading = true;
   try {
     if (Date.now() - state.accountsRefreshedAt >= 5_000) loadAccounts().catch(() => {});
+    if (state.activeTab === 'overview' && Date.now() - state.overviewRefreshedAt >= OVERVIEW_REFRESH_MS) loadOverviewData().catch(() => {});
     const obsidianLivePath = `/api/obsidian/live?scope=${encodeURIComponent(
       activeAccountIsPrimary() && canOperateBots() ? state.obsidianStatsScope : 'personal'
     )}`;
@@ -18114,7 +18409,7 @@ function handleRealtimeEvent(event) {
     queueRealtimeRefresh('notifications', async () => {
       await loadNotificationCount();
       if (state.activeTab === 'notifications') await loadNotifications();
-      if (state.activeTab === 'overview') await loadOverviewProblems();
+      if (state.activeTab === 'overview') await loadOverviewData();
     });
   } else if (type === 'resource_request_updated' && state.currentUser?.role === 'admin') {
     queueRealtimeRefresh('resource-requests', loadRequestCount, 100);
@@ -18426,7 +18721,7 @@ document.addEventListener('pointerdown', event => {
   if (!event.target.closest('#accountSwitcher') && !insideMenu) setMobileAccountSwitcherOpen(false);
 });
 $('#adminUsersRefresh')?.addEventListener('click', loadAdminUsers);
-$('#overviewBots')?.addEventListener('click', event => openOverviewBot(event).catch(error => setBanner(error.message)));
+$('#tab-overview')?.addEventListener('click', event => handleOverviewAction(event).catch(error => setBanner(error.message)));
 $('#playerComparisonForm')?.addEventListener('submit', comparePlayers);
 $('#playerComparisonForm')?.addEventListener('input', handleComparisonInput);
 $('#playerComparison')?.addEventListener('click', event => {

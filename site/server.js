@@ -36,6 +36,7 @@ const { whitelistMatchSql } = require('./whitelist-identity');
 const {
   normalizePearlKeyword, pearlKeywordProblem, playerPearlHatches, readPearlHatch, savedPearlHatchObject
 } = require('./pearl-bases');
+const { loadOverview } = require('./overview');
 const { ignoredIdentityMatchSql } = require('./ignored-identity');
 const { MinecraftIconCache, minecraftIconEtag } = require('./minecraft-icon-cache');
 // Generated from minecraft-data (1.21.4): items whose English name doesn't make their id
@@ -106,6 +107,11 @@ let playerPresenceTimer = null;
 let liveDashboardCache = null;
 let liveDashboardCacheAt = 0;
 let liveDashboardRequest = null;
+const OVERVIEW_CACHE_MS = 10_000;
+const OVERVIEW_LAST_SEEN_MS = 60_000;
+const overviewCache = new Map();
+let overviewLastSeen = new Map();
+let overviewLastSeenAt = 0;
 let accountRegistry = null;
 let resourceRequestService = null;
 let areaExplorerService = null;
@@ -4223,6 +4229,58 @@ async function getLiveDashboardStats() {
   return liveDashboardRequest;
 }
 
+/** The accounts a viewer may see, with the primary bot's full status, for the Overview tab. */
+async function overviewAccounts(currentUser) {
+  const accounts = await accountPayloads();
+  const snapshot = await pool.query('SELECT status FROM bot_status_snapshots WHERE id=1').catch(() => ({ rows:[] }));
+  const primaryStatus = snapshot.rows[0]?.status || {};
+  const all = accounts.map(account => account.isDefault && account.statusPayload?.connected === true
+    ? { ...account, statusPayload:{ ...primaryStatus, ...account.statusPayload } }
+    : account);
+  return { all, visible:canOperateBots(currentUser) ? all : all.filter(account => account.isDefault) };
+}
+
+async function getOverview(currentUser) {
+  assertDatabase();
+  const timezone = await getAccountTimezone(currentUser.id);
+  const role = ['admin', 'operator'].includes(currentUser.role) ? currentUser.role : 'user';
+  const key = `${role}:${timezone}`;
+  const now = Date.now();
+  for (const [name, entry] of overviewCache) if (!entry.request && now - entry.at >= OVERVIEW_CACHE_MS) overviewCache.delete(name);
+  const cached = overviewCache.get(key);
+  // Viewers with the same rights and time zone share one answer, also while it is being read
+  if (cached) return cached.request || cached.payload;
+  const request = (async () => {
+    const { all, visible } = await overviewAccounts(currentUser);
+    if (now - overviewLastSeenAt >= OVERVIEW_LAST_SEEN_MS) {
+      overviewLastSeen = new Map();
+      overviewLastSeenAt = now;
+    }
+    for (const account of all) {
+      if (account.status === 'connected' && account.statusPayload?.connected === true) overviewLastSeen.delete(account.id);
+    }
+    // One connection for the whole tab, as for the live dashboard
+    const client = await pool.connect();
+    try {
+      return await loadOverview(client, {
+        accounts:visible, ownUsernames:all.map(account => account.username), role, timezone,
+        primaryId:DEFAULT_MINECRAFT_ACCOUNT_ID, compactFarmState, normalizeSupplySnapshot, lastSeen:overviewLastSeen
+      });
+    } finally {
+      client.release();
+    }
+  })();
+  overviewCache.set(key, { at:now, request });
+  try {
+    const payload = await request;
+    overviewCache.set(key, { at:Date.now(), payload });
+    return payload;
+  } catch (error) {
+    overviewCache.delete(key);
+    throw error;
+  }
+}
+
 async function queueSiteWhisperClaim(currentUser, body) {
   assertDatabase();
   const username = cleanMinecraftUsername(body.username);
@@ -7183,6 +7241,10 @@ async function handleApi(req, res, url) {
       sendJson(res, response.statusCode, response.payload);
       return;
     }
+    if (url.pathname === '/api/overview' && req.method === 'GET') {
+      sendJson(res, 200, await getOverview(currentUser));
+      return;
+    }
     if (url.pathname === '/api/pearl-loader' && req.method === 'GET') {
       sendJson(res, 200, await getPearlLoaderState(currentUser));
       return;
@@ -8089,4 +8151,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, tagAdminPlayers, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
+module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, compactFarmState, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, normalizeSupplySnapshot, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, tagAdminPlayers, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
