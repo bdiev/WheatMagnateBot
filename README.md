@@ -36,7 +36,7 @@ Minecraft bot with Discord integration, PostgreSQL-backed stats, and a local web
 ## Features
 
 - Minecraft bot powered by Mineflayer.
-- Discord chat bridge for Minecraft messages.
+- Discord chat bridge for Minecraft messages. Marks after a name: 🤖 bot, ⭐ whitelisted, 🌱 new player. A message written in the Discord chat channel stays there and gets ✅ when it was sent to the game or ❌ when it was not; the bot needs the Add Reactions permission for this.
 - Local web dashboard with chat, bot stats, server stats, obsidian farm stats, player profiles, and admin tools.
 - Player activity tracking: online status, last seen, playtime, chat stats, and nearby sightings.
 - Any bot can watch the server: one bot at a time (the primary while it is in game, otherwise the first other bot in game in account order, never the Pearl Loader) collects player joins and leaves, playtime, ping, TPS and public chat and feeds the Discord status. The primary takes the watch back about 5 seconds after it rejoins. A handover keeps players' sessions open; they are closed only when no bot is left in game.

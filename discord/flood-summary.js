@@ -1,8 +1,7 @@
 'use strict';
 
+const { escapeMarkdown, smallChatLine } = require('./chat-message-format');
 const { playerProfileUrl } = require('./player-profile-link');
-
-const FLOOD_SUMMARY_COLOR = 0xFFA500;
 
 // Viewer-facing wording for each summary reason from the forward queue.
 const FLOOD_REASON_LABELS = {
@@ -41,30 +40,22 @@ function formatFloodSummaryDescription(reasons) {
   const details = present.length === 1
     ? FLOOD_REASON_LABELS[present[0]]
     : present.map(key => `${FLOOD_REASON_LABELS[key]} ×${reasons[key]}`).join(', ');
-  return `🛡️ **${total} ${total === 1 ? 'message' : 'messages'} skipped** — ${details}`;
+  return `**${total} ${total === 1 ? 'message' : 'messages'} skipped** — ${details}`;
 }
 
-function buildFloodSummaryEmbed({ username, reasons, createdAt = Date.now(), avatar }) {
-  const encodedName = encodeURIComponent(username);
-  return {
-    author: {
-      name: username,
-      url: playerProfileUrl(username),
-      icon_url: avatar?.thumbnail?.url || `https://minotar.net/helm/${encodedName}/40.png`
-    },
-    description: formatFloodSummaryDescription(reasons),
-    color: FLOOD_SUMMARY_COLOR,
-    timestamp: new Date(createdAt)
-  };
+function buildFloodSummaryMessage({ username, reasons }) {
+  return smallChatLine(
+    `-# 🛡️ [${escapeMarkdown(String(username))}](<${playerProfileUrl(username)}>): ${formatFloodSummaryDescription(reasons)}`
+  );
 }
 
 // Posts one compact summary per player and, while that player keeps flooding
 // within the edit window, updates its counters in place instead of posting a
 // new Discord message each time.
-function createFloodSummaryPublisher({ editWindowMs = 60_000, maxEntries = 200, now = () => Date.now(), loadAvatar } = {}) {
+function createFloodSummaryPublisher({ editWindowMs = 60_000, maxEntries = 200, now = () => Date.now() } = {}) {
   const recent = new Map();
 
-  return async function publishFloodSummary(channel, { username, createdAt = now(), summaryCount, summaryReasons, attachFiles = true }) {
+  return async function publishFloodSummary(channel, { username, summaryCount, summaryReasons }) {
     const key = `${channel?.id || ''}:${String(username).toLowerCase()}`;
     const reasons = normalizeFloodSummaryReasons(summaryReasons, summaryCount);
     const current = now();
@@ -77,20 +68,17 @@ function createFloodSummaryPublisher({ editWindowMs = 60_000, maxEntries = 200, 
     if (previous) {
       const merged = mergeFloodSummaryReasons(previous.reasons, reasons);
       try {
-        await previous.message.edit({ embeds: [buildFloodSummaryEmbed({ username, reasons: merged, createdAt, avatar: previous.avatar })] });
-        recent.set(key, { message: previous.message, reasons: merged, updatedAt: current, avatar: previous.avatar });
+        await previous.message.edit(buildFloodSummaryMessage({ username, reasons: merged }));
+        recent.set(key, { message: previous.message, reasons: merged, updatedAt: current });
         return true;
       } catch {
         // The earlier summary was deleted or is no longer editable; post anew.
       }
     }
 
-    const avatar = loadAvatar ? await loadAvatar(username, { attachFiles }) : undefined;
-    const options = { embeds: [buildFloodSummaryEmbed({ username, reasons, createdAt, avatar })] };
-    if (avatar?.files) options.files = avatar.files;
-    const message = await channel.send(options);
+    const message = await channel.send(buildFloodSummaryMessage({ username, reasons }));
     if (message && typeof message.edit === 'function') {
-      recent.set(key, { message, reasons, updatedAt: current, avatar });
+      recent.set(key, { message, reasons, updatedAt: current });
       while (recent.size > maxEntries) recent.delete(recent.keys().next().value);
     }
     return true;
@@ -98,8 +86,7 @@ function createFloodSummaryPublisher({ editWindowMs = 60_000, maxEntries = 200, 
 }
 
 module.exports = {
-  FLOOD_SUMMARY_COLOR,
-  buildFloodSummaryEmbed,
+  buildFloodSummaryMessage,
   countFloodSummaryReasons,
   createFloodSummaryPublisher,
   formatFloodSummaryDescription,

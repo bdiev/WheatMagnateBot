@@ -2,9 +2,13 @@
 
 const assert = require('node:assert/strict');
 const { DiscordChatForwardQueue } = require('../discord/chat-forward-queue');
-const { buildDiscordToGameEmbed, CHAT_FROM_DISCORD_COLOR, formatDiscordBridgeMessage } = require('../discord/chat-message-format');
+const { MessageFlags } = require('discord.js');
 const {
-  buildFloodSummaryEmbed,
+  buildDiscordToGameEmbed, buildServerChatMessage, CHAT_FROM_DISCORD_COLOR, formatChatPlayerName, formatDiscordBridgeMessage,
+  formatPlayerChatBody, GREEN_CHAT_SOURCE, matchMentionKeywords
+} = require('../discord/chat-message-format');
+const {
+  buildFloodSummaryMessage,
   createFloodSummaryPublisher,
   formatFloodSummaryDescription,
   normalizeFloodSummaryReasons
@@ -348,14 +352,15 @@ async function testSummaryReasonsAndDuplicateThreshold() {
 async function testFloodSummaryEmbedAndEditInPlace() {
   const reasons = normalizeFloodSummaryReasons({ duplicate: 3, rate: 2 });
   assert.equal(formatFloodSummaryDescription(reasons),
-    '🛡️ **5 messages skipped** — repeated the same message ×3, sent too fast ×2');
+    '**5 messages skipped** — repeated the same message ×3, sent too fast ×2');
   assert.equal(formatFloodSummaryDescription(normalizeFloodSummaryReasons({ stale: 1 })),
-    '🛡️ **1 message skipped** — chat backlog');
+    '**1 message skipped** — chat backlog');
   assert.deepEqual(normalizeFloodSummaryReasons(undefined, 4), { duplicate: 0, rate: 4, stale: 0 },
     'legacy totals without reasons count as a rate flood');
-  const embed = buildFloodSummaryEmbed({ username: 'Spammer', reasons, createdAt: 0 });
-  assert.equal(embed.author.name, 'Spammer');
-  assert.equal(embed.title, undefined);
+  const notice = buildFloodSummaryMessage({ username: '_Spam_', reasons });
+  assert.match(notice.content, /^-# 🛡️ \[\\_Spam\\_\]\(<https?:\S+\/player\/_Spam_>\): \*\*5 messages skipped/u);
+  assert.equal(notice.embeds, undefined, 'a flood notice is one small line of text');
+  assert.deepEqual(notice.allowedMentions, { parse: [] });
 
   let currentTime = 0;
   const posts = [];
@@ -379,7 +384,7 @@ async function testFloodSummaryEmbedAndEditInPlace() {
   currentTime = 30_000;
   await publish(channel, { username: 'spammer', summaryReasons: { duplicate: 3 } });
   assert.equal(posts.length, 1, 'a repeat flood within the window must edit the earlier summary');
-  assert.match(posts[0].options.embeds[0].description, /\*\*5 messages skipped\*\*/);
+  assert.match(posts[0].options.content, /\*\*5 messages skipped\*\*/);
 
   await publish(channel, { username: 'Other', summaryReasons: { rate: 1 } });
   assert.equal(posts.length, 2, 'each player gets their own summary');
@@ -392,7 +397,7 @@ async function testFloodSummaryEmbedAndEditInPlace() {
   currentTime = 92_000;
   await publish(channel, { username: 'Spammer', summaryReasons: { rate: 1 } });
   assert.equal(posts.length, 4, 'a deleted summary must be replaced by a new post');
-  assert.match(posts[3].options.embeds[0].description, /\*\*1 message skipped\*\*/);
+  assert.match(posts[3].options.content, /\*\*1 message skipped\*\*/);
 }
 
 function testDiscordToGameEmbed() {
@@ -416,7 +421,38 @@ function testDiscordToGameEmbed() {
   assert.equal(command.author.icon_url, undefined);
 }
 
+function testPlayerLineFormatting() {
+  const rows = [
+    { discord_id: '1', keyword: 'Obsidian' }, { discord_id: '1', keyword: 'discord' },
+    { discord_id: '2', keyword: 'bdiev_' }, { discord_id: '3', keyword: 'obs' }
+  ];
+  assert.deepEqual(matchMentionKeywords('OBSIDIAN for bdiev_', rows), { userIds: ['1', '2'], keywords: ['obsidian', 'bdiev_'] });
+  assert.equal(formatPlayerChatBody('OBSIDIAN *for* bdiev_', { keywords: ['obsidian', 'bdiev_'] }),
+    '**OBSIDIAN** \\*for\\* **bdiev\\_**', 'keywords are bold as they were typed');
+  assert.equal(formatPlayerChatBody('map https://map.net/map', { keywords: ['map'] }), '**map** https://map.net/map',
+    'a link must not be broken by the highlight');
+  assert.ok(!formatPlayerChatBody('discord.gg/abc', { keywords: ['discord'] }).includes('discord.gg'),
+    'the highlight must not bring an invite back to life');
+
+  const green = '```ansi\n\u001b[0;32m> be me\u001b[0m\n```';
+  assert.equal(formatPlayerChatBody('be me', { source: GREEN_CHAT_SOURCE }), green, 'the parser has removed the marker');
+  assert.equal(formatPlayerChatBody('> be me'), green);
+  assert.equal(formatPlayerChatBody('```x', { source: GREEN_CHAT_SOURCE }).match(/`/g).length, 6, 'a line cannot close the block');
+  assert.equal(formatPlayerChatBody('see https://a.net', { source: GREEN_CHAT_SOURCE }), 'see https://a.net', 'links stay clickable');
+
+  assert.equal(formatChatPlayerName('Alex'), 'Alex');
+  assert.equal(formatChatPlayerName('Alex', { isBot: true, isWhitelisted: true, isNewPlayer: true }), 'Alex 🤖 ⭐ 🌱');
+
+  const notice = buildServerChatMessage('Vote now @everyone\nThanks');
+  assert.equal(notice.content, '-# 📢 Vote now @everyone\n-# Thanks');
+  assert.deepEqual(notice.allowedMentions, { parse: [] }, 'plain text must not ping');
+  assert.equal(notice.flags, MessageFlags.SuppressEmbeds);
+  assert.equal(buildServerChatMessage('Server restarts in 5 minutes').content, '📢 **Server restarts in 5 minutes**');
+  assert.ok(buildServerChatMessage('_'.repeat(5000)).content.length <= 2000);
+}
+
 (async () => {
+  testPlayerLineFormatting();
   testDiscordInviteFormatting();
   testDiscordToGameEmbed();
   await testSummaryReasonsAndDuplicateThreshold();

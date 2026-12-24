@@ -88,13 +88,15 @@ assert.match(appSource, /const isNewPlayer = Boolean\(message\.isNewPlayer\);[\s
   'new players must be marked on regular and activity chat rows');
 assert.match(stylesSource, /\.chat-message\.chat-message-bot:not\(\.chat-activity\)[\s\S]*--bot-accent/,
   'bot chat messages must have a distinct visual treatment');
-assert.match(botSource, /resolvePlayerChatTags\(username\)[\s\S]*isNewPlayer \? 'New Player'[\s\S]*\.join\(' • '\)/,
-  'Discord bridge messages must append BOT and New Player labels to the player name');
-assert.match(botSource, /if \(allowMentions && !isBridgeMessage && !isBotPlayer && !isSystemMessage\)/,
-  'Minecraft bots and server notices must never trigger mention keywords');
+assert.match(botSource, /resolvePlayerChatTags\(username\)[\s\S]*formatChatPlayerName\(username, playerStatus\)/,
+  'Discord bridge messages must append the status marks to the player name');
+assert.match(botSource, /if \(allowMentions && !isBridgeMessage && !isBotPlayer\)/,
+  'Minecraft bots must never trigger mention keywords');
+assert.match(botSource, /if \(isSystemMessage\) \{\s*await channel\.send\(buildServerChatMessage\(message\)\);\s*return true;[\s\S]*matchMentionKeywords\(/,
+  'server notices must be sent before mention keywords are looked up');
 assert.doesNotMatch(botSource, /Automated player/,
   'tagged bot messages must not add an Automated player caption');
-assert.match(botSource, /if \(isSummary\) \{\s*return await publishFloodSummary\(channel, \{\s*username, createdAt, summaryCount, summaryReasons,\s*attachFiles: [^\n]*PermissionsBitField\.Flags\.AttachFiles[^\n]*\s*\}\);/,
+assert.match(botSource, /if \(isSummary\) \{\s*return await publishFloodSummary\(channel, \{ username, summaryCount, summaryReasons \}\);/,
   'flood summaries must go through the compact, edit-in-place summary publisher');
 assert.doesNotMatch(botSource, /Flood protection activated/,
   'the old large flood-summary title must not remain');

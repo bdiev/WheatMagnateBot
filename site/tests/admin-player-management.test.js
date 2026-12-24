@@ -267,6 +267,7 @@ function testArchitectureAndUiContracts() {
   assert.match(appSource, /Object\.keys\(patch\)\.length/, 'the frontend must build a partial patch');
   assert.match(appSource, /state\.adminPlayers = state\.adminPlayers\.filter/, 'delete must remove the card without reloading the page');
   assert.match(appSource, /classList\.toggle\('menu-open', menu\.open\)/, 'an open actions menu must elevate its entire card');
+  assert.match(appSource, /<div popover="manual">[\s\S]*popover\.togglePopover\(menu\.open\)/, 'the actions menu must open in the top layer, where the short scrolling list cannot cut it off');
   assert.match(appSource, /document\.addEventListener\('pointerdown', closeAdminPlayerMenus, true\)/, 'clicking or tapping outside a player menu must close it');
   assert.match(appSource, /menu\.contains\(event\.target\)[\s\S]*menu\.removeAttribute\('open'\)/, 'interactions inside the active player menu must not close it');
   assert.match(appSource, /new URLSearchParams\(\{[\s\S]*sort: state\.adminPlayersSort,[\s\S]*direction: state\.adminPlayersDirection,[\s\S]*limit: String\(state\.adminPlayersLimit\),[\s\S]*params\.set\('cursor', state\.adminPlayersCursor\)/, 'sorting and pagination must happen on the server');

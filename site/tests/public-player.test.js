@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { Pool } = require('pg');
 const { playerProfileUrl } = require('../../discord/player-profile-link');
-const { buildFloodSummaryEmbed } = require('../../discord/flood-summary');
+const { buildFloodSummaryMessage } = require('../../discord/flood-summary');
 
 // Exercise the real HTTP handler without touching a live database.
 process.env.DATABASE_URL = 'postgresql://test:test@localhost/public_player_test';
@@ -29,7 +29,7 @@ const { server } = require('../server');
 async function run() {
   assert.equal(playerProfileUrl('bdiev_', {}), 'https://bdiev.org/player/bdiev_');
   assert.equal(playerProfileUrl('OldName', { SITE_PUBLIC_URL: 'https://example.org/' }), 'https://example.org/player/OldName');
-  assert.equal(buildFloodSummaryEmbed({ username: 'bdiev_', reasons: { rate: 2 } }).author.url, playerProfileUrl('bdiev_'));
+  assert.ok(buildFloodSummaryMessage({ username: 'bdiev_', reasons: { rate: 2 } }).content.includes(`(<${playerProfileUrl('bdiev_')}>)`));
   assert.throws(() => playerProfileUrl('bdiev_', { SITE_PUBLIC_URL: 'javascript:alert(1)' }));
 
   await new Promise(resolve => server.listen(process.argv.includes('--preview') ? 3087 : 0, '127.0.0.1', resolve));

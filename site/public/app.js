@@ -14310,7 +14310,7 @@ function adminPlayerCardMarkup(player) {
         <div class="admin-player-card-actions" role="cell">
           <details class="admin-player-card-menu">
             <summary aria-label="Actions for ${username}">&hellip;</summary>
-            <div>
+            <div popover="manual">
               <button type="button" data-admin-player-action="view" data-player-key="${identityKey}">View details</button>
               <button type="button" data-admin-player-action="edit" data-player-key="${identityKey}">Edit</button>
               <hr>
@@ -14382,7 +14382,30 @@ function handleAdminPlayerMenuToggle(event) {
     });
   }
   menu.closest('.admin-player-card')?.classList.toggle('menu-open', menu.open);
-  if (menu.open) requestAnimationFrame(() => menu.querySelector(':scope > div')?.scrollIntoView({ block: 'nearest' }));
+  const popover = menu.querySelector(':scope > div');
+  if (!popover?.isConnected || popover.matches(':popover-open') === menu.open) return;
+  popover.togglePopover(menu.open);
+  if (menu.open) placeAdminPlayerMenu();
+}
+
+// The drop-down is a popover, so the scrolling list cannot cut it off. It stays
+// at its button, above it when there is no room below, and closes once the
+// button is scrolled out of the list.
+function placeAdminPlayerMenu() {
+  const menu = $('#adminPlayersList .admin-player-card-menu[open]');
+  const popover = menu?.querySelector(':scope > div');
+  if (!popover?.matches(':popover-open')) return;
+  const button = menu.querySelector('summary').getBoundingClientRect();
+  const list = $('#adminPlayersScroller').getBoundingClientRect();
+  if (!button.width || button.bottom <= list.top || button.top >= list.bottom) {
+    menu.removeAttribute('open');
+    return;
+  }
+  const { offsetWidth: width, offsetHeight: height } = popover;
+  const below = button.bottom + 6;
+  const top = below + height <= innerHeight - 8 ? below : button.top - 6 - height;
+  popover.style.top = `${Math.max(8, top)}px`;
+  popover.style.left = `${Math.max(8, button.right - width)}px`;
 }
 
 function adminPlayersSkeletonMarkup() {
@@ -18782,6 +18805,8 @@ $('#adminPlayersList')?.addEventListener('change', event => {
   }
 });
 document.addEventListener('pointerdown', closeAdminPlayerMenus, true);
+document.addEventListener('scroll', placeAdminPlayerMenu, { capture: true, passive: true });
+window.addEventListener('resize', placeAdminPlayerMenu);
 document.addEventListener('pointerdown', event => {
   for (const details of document.querySelectorAll('.player-ping-details[open]')) {
     if (!details.contains(event.target)) details.open = false;

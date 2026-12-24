@@ -20,7 +20,10 @@ const {
   isServerStatusIdentityHidden
 } = require('./discord/server-status-visibility');
 const { DiscordChatForwardQueue, positiveInteger } = require('./discord/chat-forward-queue');
-const { buildDiscordToGameEmbed, formatDiscordBridgeMessage, getChatPlayerColor } = require('./discord/chat-message-format');
+const {
+  buildDiscordToGameEmbed, buildServerChatMessage, formatChatPlayerName, formatDiscordBridgeMessage,
+  formatPlayerChatBody, getChatPlayerColor, matchMentionKeywords
+} = require('./discord/chat-message-format');
 const { createFloodSummaryPublisher } = require('./discord/flood-summary');
 const { playerProfileUrl } = require('./discord/player-profile-link');
 const { createChatAvatarLoader, createSquareAvatarLoader } = require('./discord/chat-avatar');
@@ -625,7 +628,7 @@ const gameChatDiscordForwardQueue = new DiscordChatForwardQueue({
   },
   onError: error => console.error('[Discord Chat Queue]', error?.message || error)
 });
-const publishFloodSummary = createFloodSummaryPublisher({ editWindowMs: DISCORD_CHAT_FLOOD_SUMMARY_EDIT_WINDOW_MS, loadAvatar: loadChatAvatar });
+const publishFloodSummary = createFloodSummaryPublisher({ editWindowMs: DISCORD_CHAT_FLOOD_SUMMARY_EDIT_WINDOW_MS });
 
 let loadedSession = null;
 if (process.env.MINECRAFT_SESSION) {
@@ -5901,6 +5904,7 @@ async function deliverGameChatMessageToDiscord({
   message,
   allowMentions = true,
   createdAt = Date.now(),
+  source = 'unspecified',
   isSummary = false,
   summaryCount = 0,
   summaryReasons = null
@@ -5923,73 +5927,48 @@ async function deliverGameChatMessageToDiscord({
       return true;
     }
 
-    const playerTags = !isSummary && !isSystemMessage
-      ? await resolvePlayerChatTags(username)
-      : { isBot: false, isNewPlayer: false };
-    const isBotPlayer = playerTags.isBot;
-    const isNewPlayer = playerTags.isNewPlayer;
     const channel = await discordClient.channels.fetch(DISCORD_CHAT_CHANNEL_ID);
     if (!channel?.isTextBased?.()) return false;
     if (isSummary) {
-      return await publishFloodSummary(channel, {
-        username, createdAt, summaryCount, summaryReasons,
-        attachFiles: !channel.guild || Boolean(channel.permissionsFor(discordClient.user)?.has(PermissionsBitField.Flags.AttachFiles))
-      });
+      return await publishFloodSummary(channel, { username, summaryCount, summaryReasons });
+    }
+    if (isSystemMessage) {
+      await channel.send(buildServerChatMessage(message));
+      return true;
     }
 
-    const avatar = !isSystemMessage
-      ? await loadChatAvatar(username, {
-          attachFiles: !channel.guild || Boolean(channel.permissionsFor(discordClient.user)?.has(PermissionsBitField.Flags.AttachFiles))
-        })
-      : {};
-    const displayMessage = formatDiscordBridgeMessage(message, { allowDiscordInvites: isBotPlayer });
+    const { isBot: isBotPlayer, isNewPlayer } = await resolvePlayerChatTags(username);
+    const playerStatus = { isBot: isBotPlayer, isWhitelisted: isWhitelistedPlayer(username), isNewPlayer };
+    const avatar = await loadChatAvatar(username, {
+      attachFiles: !channel.guild || Boolean(channel.permissionsFor(discordClient.user)?.has(PermissionsBitField.Flags.AttachFiles))
+    });
 
-    const sendOptions = {
-      embeds: [isSystemMessage
-        ? {
-            title: 'Server message',
-            description: displayMessage,
-            color: 8421504,
-            timestamp: new Date(createdAt)
-          }
-        : {
-            // Compact layout: a small head beside the name. The embed
-            // timestamp is rendered by Discord in each viewer's own time zone.
-            author: {
-              name: [username, isBotPlayer ? 'BOT' : '', isNewPlayer ? 'New Player' : '']
-                .filter(Boolean)
-                .join(' • '),
-              url: playerProfileUrl(username),
-              ...(avatar.thumbnail?.url ? { icon_url: avatar.thumbnail.url } : {})
-            },
-            description: displayMessage,
-            color: getChatPlayerColor({ isBot: isBotPlayer, isWhitelisted: isWhitelistedPlayer(username), isNewPlayer }),
-            timestamp: new Date(createdAt)
-          }]
-    };
-
-    if (avatar.files) sendOptions.files = avatar.files;
-
+    let mentions = { userIds: [], keywords: [] };
     const isBridgeMessage = /^\[[^\]]+\]\s/.test(message);
     // Messages from Minecraft accounts carrying the admin `Bot` tag remain
     // visible in Discord, but automated chat must never trigger user keyword
     // mentions (for example messages relayed by moooomoooo).
-    if (allowMentions && !isBridgeMessage && !isBotPlayer && !isSystemMessage) {
-      const lowerMessage = message.toLowerCase();
-      const usersToMention = new Set();
-      const mentionKeywords = await getMentionKeywords();
-      for (const { discord_id, keyword } of mentionKeywords) {
-        const normalizedKeyword = keyword.toLowerCase().trim();
-        if (!normalizedKeyword) continue;
+    if (allowMentions && !isBridgeMessage && !isBotPlayer) {
+      mentions = matchMentionKeywords(message, await getMentionKeywords());
+    }
 
-        const regex = new RegExp(`\\b${escapeRegExp(normalizedKeyword)}\\b`);
-        if (regex.test(lowerMessage)) {
-          usersToMention.add(discord_id);
-        }
-      }
-      if (usersToMention.size > 0) {
-        sendOptions.content = Array.from(usersToMention).map(id => `<@${id}>`).join(' ');
-      }
+    const sendOptions = {
+      embeds: [{
+        // Compact layout: a small head beside the name. The embed
+        // timestamp is rendered by Discord in each viewer's own time zone.
+        author: {
+          name: formatChatPlayerName(username, playerStatus),
+          url: playerProfileUrl(username),
+          ...(avatar.thumbnail?.url ? { icon_url: avatar.thumbnail.url } : {})
+        },
+        description: formatPlayerChatBody(message, { allowDiscordInvites: isBotPlayer, keywords: mentions.keywords, source }),
+        color: getChatPlayerColor(playerStatus),
+        timestamp: new Date(createdAt)
+      }]
+    };
+    if (avatar.files) sendOptions.files = avatar.files;
+    if (mentions.userIds.length > 0) {
+      sendOptions.content = mentions.userIds.map(id => `<@${id}>`).join(' ');
     }
 
     await channel.send(sendOptions);
@@ -7814,10 +7793,14 @@ async function handleWmCommand(username, question) {
 function extractMinecraftUsernameFromDiscordMessage(message) {
   if (!message) return null;
 
+  // A flood notice is plain text that starts with a link to the player
+  const floodMatch = String(message.content || '').match(/^-# 🛡️ \[[^\]]+\]\(<\S+\/player\/([A-Za-z0-9_]{1,16})>\)/u);
+  if (floodMatch) return floodMatch[1];
+
   for (const embed of message.embeds?.values?.() || message.embeds || []) {
     const authorName = embed.author?.name?.trim();
     const authorUrl = embed.author?.url || '';
-    const urlMatch = authorUrl.match(/namemc\.com\/profile\/([A-Za-z0-9_]{1,16})/i);
+    const urlMatch = authorUrl.match(/(?:namemc\.com\/profile|\/player)\/([A-Za-z0-9_]{1,16})(?:[/?#]|$)/i);
 
     if (urlMatch) return urlMatch[1];
     if (/^[A-Za-z0-9_]{1,16}$/.test(authorName)) return authorName;
@@ -12342,9 +12325,15 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
 
     // Handle chat channel messages
     if (message.channel.id === DISCORD_CHAT_CHANNEL_ID) {
-      if (!bot) return;
       const text = message.content.trim();
       if (text) {
+        // The sender's own message stays; a reaction tells whether it reached the game
+        const markSent = sent => message.react(sent ? '✅' : '❌')
+          .catch(e => console.error('[Chat] Failed to react to message:', e.message));
+        if (!bot?.entity) {
+          await markSent(false);
+          return;
+        }
         let username = message.author.username;
         // Escape @ symbols with zero-width space to prevent mentions
         username = username.replace(/@/g, '@\u200B');
@@ -12366,45 +12355,24 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         const gameText = replyUsername && !isGameCommandText(text)
           ? `${replyUsername} ${text}`
           : text;
+        let sentToGame = false;
         // Don't add username prefix for commands (starting with / or !)
         if (gameText.startsWith('/') || gameText.startsWith('!')) {
-          const sentToGame = sendMinecraftChat(gameText);
+          sentToGame = sendMinecraftChat(gameText);
           if (sentToGame) {
             recordGameChatMessage(username, gameText).catch(() => {});
           }
           console.log(`[Chat] Sent "${gameText}" by ${message.author.tag}`);
         } else {
           // Send without zero-width space so Minecraft chat is clean
-          const sentToGame = sendMinecraftChat(`[${username}] ${gameText}`);
+          sentToGame = sendMinecraftChat(`[${username}] ${gameText}`);
           if (sentToGame) {
             recordGameChatMessage(bot.username || 'WheatMagnate', `[${username}] ${gameText}`).catch(() => {});
           }
           console.log(`[Chat] Sent "[${username}] ${gameText}" by ${message.author.tag}`);
         }
         
-        // Delete original message and send confirmation
-        try {
-          await message.delete();
-        } catch (e) {
-          console.error('[Chat] Failed to delete message:', e.message);
-        }
-        
-        // Send confirmation showing what was sent to game
-        try {
-          await message.channel.send({
-            embeds: [buildDiscordToGameEmbed({
-              senderName: message.author.username,
-              senderIconUrl: message.author.displayAvatarURL({ size: 64 }),
-              text: gameText,
-              isCommand: isGameCommandText(gameText),
-              botName: bot?.username,
-              botIconUrl: discordClient.user?.displayAvatarURL({ size: 64 })
-            })],
-            allowedMentions: { parse: [] }
-          });
-        } catch (e) {
-          console.error('[Chat] Failed to send confirmation:', e.message);
-        }
+        await markSent(sentToGame);
       }
       return;
     }

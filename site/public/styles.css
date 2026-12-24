@@ -7326,9 +7326,10 @@ button.player-activity-cell.is-selected:active:not(:disabled) {
 .admin-player-card-menu summary:hover { border-color:var(--line); color:var(--text); }
 .admin-player-card-menu summary::-webkit-details-marker { display:none; }
 .admin-player-card-menu[open] summary { border-color:var(--accent); color:var(--text); }
-.admin-player-card-menu > div { position:absolute; z-index:80; top:calc(100% + 6px); right:0; width:190px; display:grid; gap:3px; padding:7px; border:2px solid var(--line); border-radius:var(--button-radius); background:var(--panel); box-shadow:var(--shadow); }
+.admin-player-card-menu > div { position:fixed; inset:auto; width:190px; margin:0; color:var(--text); gap:3px; padding:7px; border:2px solid var(--line); border-radius:var(--button-radius); background:var(--panel); box-shadow:var(--shadow); }
 #tab-admin .admin-player-card-menu button { width:100%; min-height:38px; border-color:transparent; text-align:left; background:transparent; }
 #tab-admin .admin-player-card-menu button:hover { border-color:var(--line); background:var(--panel-soft); }
+.admin-player-card-menu > div:popover-open { display:grid; }
 .admin-player-card-menu hr { width:100%; margin:3px 0; border:0; border-top:1px solid var(--line); }
 #tab-admin .admin-player-card-menu .danger-text { color:#ef7373; }
 .admin-player-actions-dialog { position:fixed; inset:auto 12px calc(12px + env(safe-area-inset-bottom,0px)); width:calc(100% - 24px); max-width:480px; max-height:calc(100svh - 32px - env(safe-area-inset-bottom,0px)); margin:0 auto; padding:16px; overflow-y:auto; overscroll-behavior:contain; border:2px solid var(--line); border-radius:4px; color:var(--text); background:var(--panel); box-shadow:var(--shadow); }
