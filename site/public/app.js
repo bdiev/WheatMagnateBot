@@ -21,10 +21,6 @@ const state = {
   sseNeedsFullSync: false,
   realtimeRefreshTimers: {},
   pollingMode: null,
-  headerStatus: null,
-  headerStatusRefreshedAt: 0,
-  navCounts: { notifications: 0, requests: 0 },
-  searchTargets: [],
   realtimeStatusTimer: null,
   realtimeHideTimer: null,
   lastRealtimeChartRefreshAt: 0,
@@ -322,25 +318,44 @@ function roleAllowsElement(element) {
 }
 
 const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
-let topbarScrollFrame = null;
+let dashboardBrandLastScrollY = Math.max(0, window.scrollY);
+let dashboardBrandScrollFrame = null;
 
-function updateTopbarStuck() {
-  topbarScrollFrame = null;
-  $('.topbar')?.classList.toggle('topbar-stuck', window.scrollY > 20);
+function updateDashboardBrandVisibility() {
+  dashboardBrandScrollFrame = null;
+  if (document.documentElement.classList.contains('admin-player-actions-open')) return;
+  const brand = $('.dashboard-brand');
+  if (!brand) return;
+
+  const scrollY = Math.max(0, window.scrollY);
+  const delta = scrollY - dashboardBrandLastScrollY;
+  const topbar = brand.closest('.topbar');
+  topbar?.classList.toggle('topbar-stuck', scrollY > 20);
+  if (scrollY <= 64) {
+    brand.classList.remove('dashboard-brand-hidden');
+  } else if (delta > 2 && scrollY > 96) {
+    brand.classList.add('dashboard-brand-hidden');
+  } else if (delta < -2 && scrollY < 88) {
+    brand.classList.remove('dashboard-brand-hidden');
+  }
+  topbar?.classList.toggle('topbar-compact', brand.classList.contains('dashboard-brand-hidden'));
+  dashboardBrandLastScrollY = scrollY;
 }
 
-function scheduleTopbarStuck() {
-  if (topbarScrollFrame == null) topbarScrollFrame = requestAnimationFrame(updateTopbarStuck);
+function scheduleDashboardBrandVisibility() {
+  if (dashboardBrandScrollFrame != null) return;
+  dashboardBrandScrollFrame = requestAnimationFrame(updateDashboardBrandVisibility);
 }
 
 /**
- * How far down the stuck header covers the page (below the status bar), as --topbar-cover:
- * bars that stick under it and the stops sections scroll to keep clear of it.
+ * How far down the stuck header covers the page once it is compact (below the status bar), as
+ * --topbar-cover: bars that stick under it and the stops sections scroll to keep clear of it.
  */
 function updateTopbarCover() {
   const topbar = $('.topbar');
   if (!topbar) return;
-  document.documentElement.style.setProperty('--topbar-cover', `${topbar.offsetHeight}px`);
+  const shift = parseFloat(getComputedStyle(topbar).getPropertyValue('--dashboard-brand-collapse-shift')) || 0;
+  document.documentElement.style.setProperty('--topbar-cover', `${Math.max(0, Math.round(topbar.offsetHeight - shift))}px`);
 }
 
 function initializeTopbarCover() {
@@ -351,12 +366,16 @@ function initializeTopbarCover() {
   else window.addEventListener('resize', updateTopbarCover, { passive: true });
 }
 
-function initializeTopbar() {
+function initializeDashboardBrandVisibility() {
   initializeTopbarCover();
-  updateTopbarStuck();
-  window.addEventListener('scroll', scheduleTopbarStuck, { passive: true });
-  const pins = $('#navPins');
-  if (pins && 'ResizeObserver' in window) new ResizeObserver(layoutNavPins).observe(pins);
+  const brand = $('.dashboard-brand');
+  if (!brand) return;
+  const scrollY = Math.max(0, window.scrollY);
+  const hidden = scrollY > 96;
+  brand.classList.toggle('dashboard-brand-hidden', hidden);
+  brand.closest('.topbar')?.classList.toggle('topbar-stuck', scrollY > 20);
+  brand.closest('.topbar')?.classList.toggle('topbar-compact', hidden);
+  window.addEventListener('scroll', scheduleDashboardBrandVisibility, { passive: true });
 }
 
 function fallbackTimezones() {
@@ -1558,12 +1577,6 @@ function accountStatusClass(account) {
   return 'offline';
 }
 
-/** One or two words for the header: what a bot in the game does, or why it is not there. */
-function accountStatusLabel(account) {
-  if (!['online', 'mining'].includes(accountStatusClass(account))) return overviewLabel(OVERVIEW_STATUS_LABELS, account.status);
-  return !account.task || account.task === 'idle' ? 'Online' : overviewLabel(OVERVIEW_TASK_LABELS, account.task);
-}
-
 function randomUniqueAccountColor() {
   const used = new Set(state.accounts.map(account => String(account.color || '').toLowerCase()));
   const previous = String(state.lastSuggestedAccountColor || '').toLowerCase();
@@ -1629,7 +1642,7 @@ function renderAccountSwitcher() {
     const reorderable = !pinned && state.currentUser?.role === 'admin';
     const orderHint = pinned ? 'Primary account is pinned first'
       : reorderable ? 'Drag to reorder; open menu for Move left/right' : 'Open menu for Start/Stop';
-    return `<button class="account-avatar${active ? ' active' : ''}${pinned ? ' account-avatar-pinned' : ' account-avatar-reorderable'}" type="button" role="listitem" data-account-id="${escapeHtml(account.id)}" data-account-primary="${pinned}" draggable="${reorderable}" data-initial="${escapeHtml(String(account.displayName || avatarUsername || '?').charAt(0))}" style="--account-color:${escapeHtml(account.color || '#f1c232')};--i:${index}" aria-label="Switch to ${escapeHtml(account.displayName)}, ${escapeHtml(accountStatusLabel(account))}" aria-pressed="${active}" title="${escapeHtml(`${tooltip} · ${orderHint}`)}"><img src="${accountHeadUrl(avatarUsername)}" draggable="false" data-account-avatar-username="${escapeHtml(avatarUsername)}" alt=""><span class="account-status-dot ${accountStatusClass(account)}" aria-hidden="true"></span>${active ? `<span class="account-avatar-copy" aria-hidden="true"><strong>${escapeHtml(account.displayName || avatarUsername)}</strong><small>${escapeHtml(accountStatusLabel(account))}</small></span>` : ''}</button>`;
+    return `<button class="account-avatar${active ? ' active' : ''}${pinned ? ' account-avatar-pinned' : ' account-avatar-reorderable'}" type="button" role="listitem" data-account-id="${escapeHtml(account.id)}" data-account-primary="${pinned}" draggable="${reorderable}" data-initial="${escapeHtml(String(account.displayName || avatarUsername || '?').charAt(0))}" style="--account-color:${escapeHtml(account.color || '#f1c232')};--i:${index}" aria-label="Switch to ${escapeHtml(account.displayName)}" aria-pressed="${active}" title="${escapeHtml(`${tooltip} · ${orderHint}`)}"><img src="${accountHeadUrl(avatarUsername)}" draggable="false" data-account-avatar-username="${escapeHtml(avatarUsername)}" alt=""><span class="account-status-dot ${accountStatusClass(account)}" aria-hidden="true"></span></button>`;
   }).join('');
   const addButton = state.currentUser?.role === 'admin'
     ? '<button id="accountAddButton" class="account-avatar account-add admin-only" type="button" aria-label="Add Minecraft account">+</button>'
@@ -1640,7 +1653,6 @@ function renderAccountSwitcher() {
   const current = state.accounts.find(account => account.id === state.activeAccountId);
   renderCurrentAccountButton(current);
   applyAccountTabScope(current);
-  renderHeaderStatus();
 }
 
 // Phones show the selected head on its own; it stays in the header while the
@@ -1661,83 +1673,7 @@ function renderCurrentAccountButton(account) {
     return;
   }
   slot.dataset.signature = signature;
-  slot.innerHTML = `<button class="account-avatar active account-switcher-toggle" type="button" data-account-id="${escapeHtml(account.id)}" data-account-current="true" data-initial="${escapeHtml(String(account.displayName || avatarUsername || '?').charAt(0))}" style="--account-color:${escapeHtml(account.color || '#f1c232')}" aria-haspopup="true" aria-expanded="${expanded}" aria-controls="accountSwitcherList" aria-label="${escapeHtml(account.displayName)}, ${escapeHtml(accountStatusLabel(account))}: choose another account" title="${escapeHtml(account.displayName)}"><img src="${accountHeadUrl(avatarUsername)}" draggable="false" data-account-avatar-username="${escapeHtml(avatarUsername)}" alt=""><span class="account-status-dot ${accountStatusClass(account)}" aria-hidden="true"></span></button>`;
-}
-
-/** The bot module the header shows: one in trouble first, then the chosen bot's, then any other. */
-function headerFarmEntries() {
-  const entries = [];
-  for (const account of state.accounts) {
-    const modules = account.statusPayload?.modules || {};
-    for (const [key, tab, name, item] of [
-      ['obsidianFarm', 'obsidian', 'Obsidian', 'Obsidian'],
-      ['stoneMiner', 'stone-miner', 'Stone', 'Stone_Pickaxe']
-    ]) {
-      const module = modules[key];
-      if (!module?.enabled) continue;
-      const online = ['online', 'mining'].includes(accountStatusClass(account));
-      const problem = !online ? 'Bot is offline' : module.lastErrorMessage || (module.hopperFull ? 'Hopper is full' : '');
-      let rate = null;
-      if (key === 'obsidianFarm') rate = Number(state.headerStatus?.obsidianPerHour?.[account.id]) || null;
-      else if (module.sessionStartedAt) {
-        const hours = (Date.now() - new Date(module.sessionStartedAt).getTime()) / 3_600_000;
-        // A rate from the first minutes jumps wildly
-        if (hours >= 1 / 12) rate = Math.round((Number(module.sessionMined) || 0) / hours);
-      }
-      entries.push({ account, tab, name, item, problem: String(problem), rate });
-    }
-  }
-  const rank = entry => (entry.problem ? 0 : entry.account.id === state.activeAccountId ? 1 : 2);
-  return entries.sort((a, b) => rank(a) - rank(b));
-}
-
-function headerChipHtml(item, value, note) {
-  return `<img src="/items/${item}.png" width="20" height="20" alt=""><span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></span>`;
-}
-
-function renderHeaderStatus() {
-  const server = $('#headerServerStatus');
-  const farm = $('#headerFarmStatus');
-  if (!server || !farm) return;
-  const primary = state.accounts.find(account => account.isDefault);
-  const live = primary && ['online', 'mining'].includes(accountStatusClass(primary)) ? primary.statusPayload : null;
-  const serverTab = $('.tab-button[data-tab="server"]');
-  const hasTps = state.headerStatus?.tps != null;
-  server.hidden = !state.currentUser || (!live && !hasTps) || Boolean(serverTab?.hidden || serverTab?.classList.contains('account-tab-restricted'));
-  if (!server.hidden) {
-    const online = live?.playerCount == null ? 'Server' : `${formatNumber(live.playerCount)} online`;
-    const details = [hasTps ? `${formatTps(state.headerStatus.tps)} TPS` : '', live?.ping == null ? '' : formatPing(live.ping)].filter(Boolean).join(' · ');
-    server.classList.toggle('is-problem', hasTps && state.headerStatus.tps < 10);
-    server.title = `${[online, details].filter(Boolean).join(' · ')}. Open Server Stats`;
-    renderStable('#headerServerStatus', headerChipHtml('Beacon', online, details || 'Online now'), [online, details]);
-  }
-  const entries = headerFarmEntries();
-  const entry = entries[0];
-  farm.hidden = !state.currentUser || !canOperateBots() || !entry;
-  if (farm.hidden) return;
-  const value = entry.problem ? `${entry.name}: problem` : entry.rate == null ? 'Running' : `${formatNumber(entry.rate)}/h`;
-  const note = entry.problem || `${entry.name}${entries.length > 1 ? ` · +${entries.length - 1} more` : ''}`;
-  farm.classList.toggle('is-problem', Boolean(entry.problem));
-  farm.dataset.accountId = entry.account.id;
-  farm.dataset.farmTab = entry.tab;
-  farm.title = entries.map(item => `${item.account.displayName}, ${item.name}: ${item.problem || (item.rate == null ? 'running' : `${formatNumber(item.rate)}/h`)}`).join('\n');
-  renderStable('#headerFarmStatus', headerChipHtml(entry.item, value, note), [entry.item, value, note]);
-}
-
-const HEADER_STATUS_REFRESH_MS = 15_000;
-
-async function loadHeaderStatus() {
-  if (!state.currentUser || Date.now() - state.headerStatusRefreshedAt < HEADER_STATUS_REFRESH_MS) return;
-  state.headerStatusRefreshedAt = Date.now();
-  state.headerStatus = await fetchJson('/api/header-status', { signal: null });
-  renderHeaderStatus();
-}
-
-async function openHeaderFarm(event) {
-  const { accountId, farmTab } = event.currentTarget.dataset;
-  const switching = selectAccount(accountId);
-  setActiveTab(farmTab, { history: 'push' });
-  await switching;
+  slot.innerHTML = `<button class="account-avatar active account-switcher-toggle" type="button" data-account-id="${escapeHtml(account.id)}" data-account-current="true" data-initial="${escapeHtml(String(account.displayName || avatarUsername || '?').charAt(0))}" style="--account-color:${escapeHtml(account.color || '#f1c232')}" aria-haspopup="true" aria-expanded="${expanded}" aria-controls="accountSwitcherList" aria-label="${escapeHtml(account.displayName)}: choose another account" title="${escapeHtml(account.displayName)}"><img src="${accountHeadUrl(avatarUsername)}" draggable="false" data-account-avatar-username="${escapeHtml(avatarUsername)}" alt=""><span class="account-status-dot ${accountStatusClass(account)}" aria-hidden="true"></span></button>`;
 }
 
 async function loadAccounts() {
@@ -1752,7 +1688,6 @@ async function loadAccounts() {
   rerenderChat(); // the bots' names decide what is a mention
   state.accountsRefreshedAt = Date.now();
   renderOverview();
-  loadHeaderStatus().catch(() => {}); // the header keeps the last numbers
   const active = state.accounts.find(account => account.id === state.activeAccountId);
   if (active?.statusPayload?.authState === 'waiting' && active.statusPayload.deviceCode) {
     setBanner(`Authorize ${active.displayName}: open ${active.statusPayload.verificationUri || 'https://microsoft.com/link'} and enter code ${active.statusPayload.deviceCode}.`);
@@ -2264,41 +2199,9 @@ function applyCurrentUser(user) {
   applyNavigationVisibility();
   const logoutButton = $('#logoutButton');
   if (logoutButton) logoutButton.hidden = !state.currentUser;
-  renderProfileMenu();
   if (!tabAllowedForRole(state.activeTab)) setActiveTab('chat');
   if (state.currentUser) startRealtimeUpdates();
   else stopRealtimeUpdates();
-}
-
-function renderProfileMenu() {
-  const toggle = $('#profileMenuToggle');
-  if (!toggle) return;
-  const username = String(state.currentUser?.username || '');
-  toggle.hidden = !state.currentUser;
-  if (!state.currentUser) {
-    setProfileMenuOpen(false);
-    state.headerStatus = null;
-    state.headerStatusRefreshedAt = 0;
-  }
-  $('#profileMenuInitial').textContent = username.charAt(0).toUpperCase() || '?';
-  $('#profileMenuName').textContent = username;
-  $('#profileMenuRole').textContent = { admin: 'Administrator', operator: 'Operator' }[state.currentUser?.role] || 'Member';
-  renderHeaderStatus();
-}
-
-function setProfileMenuOpen(open) {
-  const panel = $('#profileMenuPanel');
-  const toggle = $('#profileMenuToggle');
-  if (!panel || !toggle) return;
-  if (open) {
-    setNavMenuOpen(false);
-    clearSeenSearch({ collapse: true });
-    setWhisperOpen(false);
-    setMobileAccountSwitcherOpen(false);
-  }
-  panel.hidden = !open;
-  toggle.setAttribute('aria-expanded', String(Boolean(open)));
-  toggle.setAttribute('aria-label', open ? 'Close profile menu' : 'Open profile menu');
 }
 
 function setNavMenuOpen(open) {
@@ -2310,7 +2213,6 @@ function setNavMenuOpen(open) {
     clearSeenSearch({ collapse: true });
     setWhisperOpen(false);
     setMobileAccountSwitcherOpen(false);
-    setProfileMenuOpen(false);
   }
   menu.classList.toggle('open', isOpen);
   document.body.classList.toggle('nav-focus-active', isOpen);
@@ -2333,73 +2235,7 @@ function updateNavLabel(tab) {
   label.textContent = clone.textContent.trim();
   // Show the open section's item icon beside its name on the menu button.
   const icon = $('.nav-menu-current-icon');
-  if (icon) icon.style.setProperty('--nav-icon', navigationIcon(activeButton));
-  $('#navMenuToggle').setAttribute('aria-label', `Sections, now ${label.textContent}`);
-  layoutNavPins();
-}
-
-function navigationIcon(button) {
-  return getComputedStyle(button).getPropertyValue('--nav-icon').trim() || 'none';
-}
-
-function renderNavPins() {
-  const container = $('#navPins');
-  if (!container) return;
-  const pinned = loadNavigationPins();
-  const buttons = $$('.tab-button[data-tab]').filter(button =>
-    pinned.includes(button.dataset.tab) && !button.hidden && !button.classList.contains('account-tab-restricted'));
-  const order = loadNavigationOrder();
-  buttons.sort((a, b) => order.indexOf(a.dataset.tab) - order.indexOf(b.dataset.tab));
-  const html = state.currentUser ? buttons.map(button => {
-    const tab = button.dataset.tab;
-    return `<button class="nav-pin" type="button" data-pin-tab="${tab}" style="--nav-icon:${escapeHtml(navigationIcon(button))}">${escapeHtml(NAV_SECTION_INFO[tab][0])}${tab === 'notifications' ? '<span class="notification-badge" data-pin-badge hidden></span>' : ''}</button>`;
-  }).join('') : '';
-  renderStable('#navPins', html, [html]);
-  updateNavMenuBadge();
-  layoutNavPins();
-}
-
-/**
- * Pins that do not fit wrap onto a second line nobody sees; they are taken out of the tab order
- * too. While the open section is among the visible pins, the menu button only says More.
- */
-function layoutNavPins() {
-  const container = $('#navPins');
-  const menu = $('#navMenu');
-  if (!container || !menu) return;
-  const pins = [...container.children];
-  menu.classList.add('is-more');
-  const top = pins[0]?.offsetTop;
-  const fits = pins.map(pin => pin.offsetTop === top && pin.offsetLeft + pin.offsetWidth <= container.offsetLeft + container.clientWidth + 1);
-  let activeShown = false;
-  pins.forEach((pin, index) => {
-    const active = pin.dataset.pinTab === state.activeTab;
-    pin.classList.toggle('active', active);
-    if (active) pin.setAttribute('aria-current', 'page');
-    else pin.removeAttribute('aria-current');
-    if (active && fits[index] && container.clientWidth) activeShown = true;
-  });
-  menu.classList.toggle('is-more', activeShown);
-  // The section's name on the menu button takes more room than More did
-  pins.forEach(pin => { pin.inert = pin.offsetTop !== top || pin.offsetWidth > container.clientWidth; });
-}
-
-/** What waits behind the closed menu, on its button. */
-function updateNavMenuBadge() {
-  const badge = $('#navMenuBadge');
-  if (!badge) return;
-  const shown = selector => { const item = $(selector); return Boolean(item) && !item.hidden && !item.classList.contains('account-tab-restricted'); };
-  const notifications = shown('.tab-button[data-tab="notifications"]') ? state.navCounts.notifications : 0;
-  const requests = shown('.requests-nav-link') ? state.navCounts.requests : 0;
-  const text = value => (value > 99 ? '99+' : String(value));
-  badge.textContent = text(notifications + requests);
-  badge.hidden = notifications + requests === 0;
-  badge.title = [notifications ? `Notifications: ${notifications}` : '', requests ? `Requests: ${requests}` : ''].filter(Boolean).join(', ');
-  const pinBadge = $('[data-pin-badge]');
-  if (pinBadge) {
-    pinBadge.textContent = text(notifications);
-    pinBadge.hidden = notifications === 0;
-  }
+  if (icon) icon.style.setProperty('--nav-icon', getComputedStyle(activeButton).getPropertyValue('--nav-icon').trim() || 'none');
 }
 
 function navigationVisibilityStorageKey() {
@@ -2408,28 +2244,6 @@ function navigationVisibilityStorageKey() {
 
 function navigationOrderStorageKey() {
   return `wm-nav-order:${String(state.currentUser?.id || 'anonymous')}`;
-}
-
-function navigationPinsStorageKey() {
-  return `wm-nav-pins:${String(state.currentUser?.id || 'anonymous')}`;
-}
-
-const NAV_DEFAULT_PINS = Object.freeze(['overview', 'chat', 'obsidian', 'players']);
-const NAV_PIN_LIMIT = 6;
-
-function cleanNavigationPins(pins) {
-  return Array.isArray(pins)
-    ? [...new Set(pins)].filter(tab => NAV_DEFAULT_ORDER.includes(tab)).slice(0, NAV_PIN_LIMIT)
-    : [...NAV_DEFAULT_PINS];
-}
-
-function loadNavigationPins() {
-  if (state.navigationPreferences) return [...state.navigationPreferences.pinned];
-  try {
-    return cleanNavigationPins(JSON.parse(localStorage.getItem(navigationPinsStorageKey()) || 'null'));
-  } catch {
-    return [...NAV_DEFAULT_PINS];
-  }
 }
 
 function loadNavigationVisibility() {
@@ -2468,15 +2282,13 @@ function loadNavigationOrder() {
   }
 }
 
-function cacheNavigationPreferences(visibility, order, pins = loadNavigationPins()) {
+function cacheNavigationPreferences(visibility, order) {
   const safeVisibility = visibility && typeof visibility === 'object' && !Array.isArray(visibility) ? { ...visibility } : {};
   const requestedOrder = Array.isArray(order) ? order : [];
   const safeOrder = completeNavigationOrder(
     requestedOrder.filter((tab, index) => NAV_DEFAULT_ORDER.includes(tab) && requestedOrder.indexOf(tab) === index)
   );
-  const pinned = cleanNavigationPins(pins);
-  state.navigationPreferences = { visibility: safeVisibility, order: safeOrder, pinned };
-  localStorage.setItem(navigationPinsStorageKey(), JSON.stringify(pinned));
+  state.navigationPreferences = { visibility: safeVisibility, order: safeOrder };
   localStorage.setItem(navigationVisibilityStorageKey(), JSON.stringify(safeVisibility));
   localStorage.setItem(navigationOrderStorageKey(), JSON.stringify(safeOrder));
 }
@@ -2498,7 +2310,7 @@ async function loadNavigationSettings({ migrateLocal = false } = {}) {
       payload = await putJson('/api/settings/navigation', { visibility: localVisibility, order: localOrder });
     }
     if (revision !== state.navigationRevision) return;
-    cacheNavigationPreferences(payload.visibility, payload.order, payload.pinned || null);
+    cacheNavigationPreferences(payload.visibility, payload.order);
     applyNavigationOrder();
     applyNavigationVisibility();
     if (state.activeTab === 'settings') renderNavigationSettings();
@@ -2515,8 +2327,7 @@ function queueNavigationSettingsSave() {
   state.navigationRevision += 1;
   const snapshot = {
     visibility: { ...state.navigationPreferences.visibility },
-    order: [...state.navigationPreferences.order],
-    pinned: [...state.navigationPreferences.pinned]
+    order: [...state.navigationPreferences.order]
   };
   state.navigationSavePromise = state.navigationSavePromise.catch(() => {}).then(async () => {
     await putJson('/api/settings/navigation', snapshot);
@@ -2531,12 +2342,11 @@ function applyNavigationOrder() {
   const buttons = new Map($$('.tab-button[data-tab]').map(button => [button.dataset.tab, button]));
   loadNavigationOrder().forEach(tab => {
     const button = buttons.get(tab);
-    // The menu is split into groups; the order counts inside each of them
-    if (button) (button.closest('.nav-group') || panel).append(button);
+    if (button) panel.append(button);
   });
   const requestsLink = panel.querySelector('.requests-nav-link');
   const adminButton = panel.querySelector('.tab-button[data-tab="admin"]');
-  if (requestsLink && adminButton) adminButton.before(requestsLink);
+  if (requestsLink) panel.insertBefore(requestsLink, adminButton || null);
 }
 
 function navigationTabAllowed(button) {
@@ -2553,11 +2363,7 @@ function applyNavigationVisibility() {
     }
     button.hidden = !roleAllowsElement(button) || preferences[tab] === false;
   });
-  $$('.nav-group').forEach(group => {
-    group.hidden = ![...group.querySelectorAll('.tab-button')].some(button => !button.hidden && !button.classList.contains('account-tab-restricted'));
-  });
   ensureActiveTabAvailable();
-  renderNavPins();
 }
 
 function ensureActiveTabAvailable() {
@@ -2574,42 +2380,22 @@ function renderNavigationSettings() {
   if (!container) return;
   const preferences = loadNavigationVisibility();
   const buttons = new Map($$('.tab-button[data-tab]').map(button => [button.dataset.tab, button]));
-  const pinned = loadNavigationPins();
-  const available = loadNavigationOrder().map(tab => buttons.get(tab)).filter(navigationTabAllowed);
-  container.innerHTML = $$('.nav-group').map(group => {
-    const tabs = available.filter(button => button.closest('.nav-group') === group);
-    if (!tabs.length) return '';
-    return `<h3 class="nav-sections-group">${escapeHtml(group.querySelector('.nav-group-title').textContent)}</h3>${tabs.map((button, index) => {
-      const tab = button.dataset.tab;
-      const [title, description] = NAV_SECTION_INFO[tab] || [button.textContent.trim(), 'Dashboard section'];
-      const isSettings = tab === 'settings';
-      const isPinned = pinned.includes(tab);
-      return `<div class="nav-section-toggle${tabs.length % 2 && index === tabs.length - 1 ? ' is-alone' : ''}" data-nav-section-row="${escapeHtml(tab)}">
+  const availableTabs = loadNavigationOrder().map(tab => buttons.get(tab)).filter(navigationTabAllowed);
+  container.innerHTML = availableTabs.map((button, index) => {
+    const tab = button.dataset.tab;
+    const [title, description] = NAV_SECTION_INFO[tab] || [button.textContent.trim(), 'Dashboard section'];
+    const isSettings = tab === 'settings';
+    return `<div class="nav-section-toggle" data-nav-section-row="${escapeHtml(tab)}">
       <label class="nav-section-identity">
         <span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(description)}</small></span>
         <input type="checkbox" data-nav-section="${escapeHtml(tab)}" ${isSettings || preferences[tab] !== false ? 'checked' : ''} ${isSettings ? 'disabled' : ''}>
       </label>
       <div class="nav-order-actions" aria-label="Change ${escapeHtml(title)} position">
-        <button class="ghost-button nav-pin-toggle" type="button" data-nav-pin="${escapeHtml(tab)}" aria-pressed="${isPinned}" title="${isPinned ? 'Remove from the header' : pinned.length >= NAV_PIN_LIMIT ? `Only ${NAV_PIN_LIMIT} sections can be pinned` : 'Keep in the header'}" aria-label="Pin ${escapeHtml(title)} to the header" ${!isPinned && pinned.length >= NAV_PIN_LIMIT ? 'disabled' : ''}>Pin</button>
         <button class="ghost-button" type="button" data-nav-move="up" data-nav-tab="${escapeHtml(tab)}" aria-label="Move ${escapeHtml(title)} up" ${index === 0 ? 'disabled' : ''}>↑</button>
-        <button class="ghost-button" type="button" data-nav-move="down" data-nav-tab="${escapeHtml(tab)}" aria-label="Move ${escapeHtml(title)} down" ${index === tabs.length - 1 ? 'disabled' : ''}>↓</button>
+        <button class="ghost-button" type="button" data-nav-move="down" data-nav-tab="${escapeHtml(tab)}" aria-label="Move ${escapeHtml(title)} down" ${index === availableTabs.length - 1 ? 'disabled' : ''}>↓</button>
       </div>
     </div>`;
-    }).join('')}`;
   }).join('');
-}
-
-function toggleNavigationPin(event) {
-  const button = event.target.closest('[data-nav-pin]');
-  if (!button) return;
-  const tab = button.dataset.navPin;
-  const pins = loadNavigationPins();
-  const next = pins.includes(tab) ? pins.filter(item => item !== tab) : [...pins, tab];
-  cacheNavigationPreferences(loadNavigationVisibility(), loadNavigationOrder(), next);
-  renderNavPins();
-  renderNavigationSettings();
-  $(`[data-nav-pin="${tab}"]`)?.focus();
-  queueNavigationSettingsSave();
 }
 
 function saveNavigationVisibility(event) {
@@ -2627,16 +2413,13 @@ function moveNavigationSection(event) {
   if (!button) return;
   const order = loadNavigationOrder();
   const navButtons = new Map($$('.tab-button[data-tab]').map(item => [item.dataset.tab, item]));
-  // The menu keeps its groups, so a section changes places with a neighbour from its own
-  const group = navButtons.get(button.dataset.navTab)?.closest('.nav-group');
-  const movable = tab => navigationTabAllowed(navButtons.get(tab)) && navButtons.get(tab).closest('.nav-group') === group;
-  const available = order.filter(movable);
+  const available = order.filter(tab => navigationTabAllowed(navButtons.get(tab)));
   const index = available.indexOf(button.dataset.navTab);
   const targetIndex = button.dataset.navMove === 'up' ? index - 1 : index + 1;
   if (index < 0 || targetIndex < 0 || targetIndex >= available.length) return;
   [available[index], available[targetIndex]] = [available[targetIndex], available[index]];
   let availableIndex = 0;
-  const nextOrder = order.map(tab => movable(tab) ? available[availableIndex++] : tab);
+  const nextOrder = order.map(tab => navigationTabAllowed(navButtons.get(tab)) ? available[availableIndex++] : tab);
   cacheNavigationPreferences(loadNavigationVisibility(), nextOrder);
   applyNavigationOrder();
   applyNavigationVisibility();
@@ -2647,8 +2430,7 @@ function moveNavigationSection(event) {
 function resetNavigationVisibility() {
   localStorage.removeItem(navigationVisibilityStorageKey());
   localStorage.removeItem(navigationOrderStorageKey());
-  localStorage.removeItem(navigationPinsStorageKey());
-  cacheNavigationPreferences({}, NAV_DEFAULT_ORDER, NAV_DEFAULT_PINS);
+  cacheNavigationPreferences({}, NAV_DEFAULT_ORDER);
   applyNavigationOrder();
   applyNavigationVisibility();
   renderNavigationSettings();
@@ -5950,7 +5732,6 @@ function setSeenSearchOpen(open) {
     setNavMenuOpen(false);
     setWhisperOpen(false);
     setMobileAccountSwitcherOpen(false);
-    setProfileMenuOpen(false);
     const rect = toggle.getBoundingClientRect();
     const isMobile = window.matchMedia('(max-width: 700px)').matches;
     const targetTop = rect.top;
@@ -5971,7 +5752,7 @@ function setSeenSearchOpen(open) {
   search.classList.toggle('open', open);
   document.body.classList.toggle('search-focus-active', open);
   toggle.setAttribute('aria-expanded', String(open));
-  toggle.setAttribute('aria-label', open ? 'Close search' : 'Open search');
+  toggle.setAttribute('aria-label', open ? 'Close seen search' : 'Open seen search');
   if (open) {
     setTimeout(() => $('#seenSearchInput')?.focus(), 80);
   }
@@ -5987,8 +5768,6 @@ function clearSeenSearch({ collapse = false } = {}) {
   stopSeenOnlineTimer();
   if (suggestions) suggestions.hidden = true;
   state.seenPlayers = [];
-  state.searchTargets = [];
-  $('#seenSearchInput')?.setAttribute('aria-expanded', 'false');
   if (collapse) setSeenSearchOpen(false);
   if (collapse) {
     setTimeout(() => window.scrollTo(window.scrollX, window.scrollY), 80);
@@ -6033,105 +5812,20 @@ function toggleSeenSearch() {
   else setSeenSearchOpen(true);
 }
 
-/** Sections, bots and the chat archive that answer the query, listed above the players. */
-function searchTargetsFor(query) {
-  const words = String(query || '').trim().toLowerCase();
-  if (publicPlayerUsername || !words) return [];
-  const matches = text => { const name = String(text || '').toLowerCase(); return name.startsWith(words) || name.includes(` ${words}`); };
-  const tabs = $$('.tab-nav .tab-button').filter(button => !button.hidden && !button.classList.contains('account-tab-restricted'));
-  const targets = tabs.map(button => {
-    const tab = button.dataset.tab;
-    const title = tab ? NAV_SECTION_INFO[tab][0] : 'Requests';
-    return { kind: 'section', title, note: 'Section', icon: navigationIcon(button), run: () => button.click() };
-  }).filter(target => matches(target.title)).slice(0, 4);
-  if (canOperateBots()) {
-    for (const account of state.accounts) {
-      const username = account.statusPayload?.username || account.username;
-      if (!matches(account.displayName) && !matches(username)) continue;
-      targets.push({ kind: 'bot', title: account.displayName || username, note: `Bot · ${accountStatusLabel(account)}`, image: accountHeadUrl(username),
-        run: () => selectAccount(account.id) });
-    }
-  }
-  const text = String(query).trim();
-  if (text.length > 1) targets.push({ kind: 'chat', title: `Search chat for "${text}"`, note: 'Chat', icon: 'url("/items/Oak_Sign.png")', run: () => openChatSearchFor(text) });
-  return targets;
-}
-
-function searchTargetHtml(target, index) {
-  const picture = target.image
-    ? `<img src="${escapeHtml(target.image)}" width="24" height="24" alt="">`
-    : `<i style="--nav-icon:${escapeHtml(target.icon)}" aria-hidden="true"></i>`;
-  return `<button class="seen-option seen-target" type="button" role="option" tabindex="-1" id="seenTarget${index}" data-target-index="${index}"><span class="seen-target-name">${picture}<span>${escapeHtml(target.title)}</span></span><span class="muted">${escapeHtml(target.note)}</span></button>`;
-}
-
-function openSearchTarget(target) {
-  clearSeenSearch({ collapse: true });
-  target?.run();
-}
-
-function openChatSearchFor(text) {
-  setActiveTab('chat', { history: 'push' });
-  setChatArchiveSearchOpen(true);
-  $('#chatSearchInput').value = text;
-  $('#chatSearchForm').requestSubmit();
-}
-
-/** Arrows walk the results, Enter opens the marked one or the first. */
-function handleSeenSearchKeydown(event) {
-  const suggestions = $('#seenSuggestions');
-  if (event.isComposing || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key) || !suggestions || suggestions.hidden) return;
-  const options = [...suggestions.querySelectorAll('.seen-option')];
-  if (!options.length) return;
-  event.preventDefault();
-  const current = options.findIndex(option => option.classList.contains('is-marked'));
-  if (event.key === 'Enter') {
-    options[Math.max(0, current)].click();
-    return;
-  }
-  const next = event.key === 'ArrowDown' ? (current + 1) % options.length : (current <= 0 ? options.length : current) - 1;
-  options.forEach((option, index) => {
-    option.classList.toggle('is-marked', index === next);
-    option.setAttribute('aria-selected', String(index === next));
-  });
-  options[next].scrollIntoView({ block: 'nearest' });
-  event.currentTarget.setAttribute('aria-activedescendant', options[next].id);
-}
-
-/** Ctrl+K or Cmd+K; the physical key, so it works in every keyboard layout. */
-function handleSearchShortcut(event) {
-  if (event.code !== 'KeyK' || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
-  if (!publicPlayerUsername && !state.currentUser) return;
-  event.preventDefault();
-  if (event.repeat) return;
-  if ($('#seenSearch')?.classList.contains('open')) {
-    clearSeenSearch({ collapse: true });
-    return;
-  }
-  // A window on top keeps the page behind it still
-  if ($$('dialog[open], .account-modal-overlay:not([hidden]), .player-skins-overlay:not([hidden]), .kill-aura-target-modal.is-open').length) return;
-  if (!publicPlayerUsername && !$('#playerProfileOverlay')?.hidden) closePlayerProfile({ restoreSeenSearch: false });
-  setSeenSearchOpen(true);
-}
-
-function renderSeenSuggestions(players, { loading = false } = {}) {
+function renderSeenSuggestions(players) {
   const suggestions = $('#seenSuggestions');
   state.seenPlayers = players || [];
   stopSeenOnlineTimer();
 
   if (!suggestions) return;
-  const input = $('#seenSearchInput');
-  state.searchTargets = searchTargetsFor(input?.value);
-  const targets = state.searchTargets.map(searchTargetHtml).join('');
-  input?.setAttribute?.('aria-expanded', 'true');
-  input?.removeAttribute?.('aria-activedescendant');
   if (state.seenPlayers.length === 0) {
-    suggestions.innerHTML = `${targets}<div class="seen-empty">${loading ? 'Searching players…' : 'No players found.'}</div>`;
+    suggestions.innerHTML = '<div class="seen-empty">No players found.</div>';
     suggestions.hidden = false;
     return;
   }
 
-  suggestions.innerHTML = targets + state.seenPlayers.map((player, index) => `
-    <button class="seen-option" type="button" role="option" tabindex="-1" id="seenPlayer${index}" data-index="${index}">
+  suggestions.innerHTML = state.seenPlayers.map((player, index) => `
+    <button class="seen-option" type="button" data-index="${index}">
       ${playerIdentity(player.username, 24, { status: player.isOnline ? 'online' : 'offline', uuid: player.uuid })}
       <span class="muted"${player.isOnline && player.onlineSince ? ` data-seen-online-since="${escapeHtml(player.onlineSince)}"` : ''}>${escapeHtml(seenPlayerStatusText(player))}</span>
     </button>
@@ -6150,16 +5844,13 @@ async function runSeenSearch(query) {
     return;
   }
 
-  const current = () => $('#seenSearchInput')?.value.trim() === cleanQuery;
   try {
     const payload = await fetchJson(`/api/seen-search?query=${encodeURIComponent(cleanQuery)}`);
-    if (!current()) return; // typed on or closed meanwhile
     renderSeenSuggestions(payload.players || []);
   } catch (err) {
-    if (!current()) return;
     stopSeenOnlineTimer();
     if (suggestions) {
-      suggestions.innerHTML = `${state.searchTargets.map(searchTargetHtml).join('')}<div class="seen-empty">Search failed: ${escapeHtml(err.message)}</div>`;
+      suggestions.innerHTML = `<div class="seen-empty">Search failed: ${escapeHtml(err.message)}</div>`;
       suggestions.hidden = false;
     }
   }
@@ -6168,21 +5859,12 @@ async function runSeenSearch(query) {
 function handleSeenInput(event) {
   clearTimeout(state.seenSearchTimer);
   const query = event.currentTarget.value;
-  const typed = query.trim().toLowerCase();
-  // Sections and bots are known already, players take a request
-  if (!publicPlayerUsername && typed) {
-    renderSeenSuggestions(state.seenPlayers.filter(player => player.username.toLowerCase().includes(typed)), { loading: true });
-  }
   state.seenSearchTimer = setTimeout(() => runSeenSearch(query), 180);
 }
 
 function handleSeenSuggestionClick(event) {
   const option = event.target.closest('.seen-option');
   if (!option) return;
-  if (option.dataset.targetIndex != null) {
-    openSearchTarget(state.searchTargets[Number(option.dataset.targetIndex)]);
-    return;
-  }
   const player = state.seenPlayers[Number(option.dataset.index)];
   if (!player) return;
   if (publicPlayerUsername) {
@@ -17288,8 +16970,6 @@ function updateNotificationBadge(count) {
   const value = Math.max(0, Number(count) || 0);
   badge.textContent = value > 99 ? '99+' : String(value);
   badge.hidden = value === 0;
-  state.navCounts.notifications = value;
-  updateNavMenuBadge();
 }
 
 function updateRequestsBadge(count) {
@@ -17301,8 +16981,6 @@ function updateRequestsBadge(count) {
   badge.closest('.requests-nav-link')?.setAttribute('aria-label', value
     ? `Requests, ${value} active`
     : 'Requests');
-  state.navCounts.requests = value;
-  updateNavMenuBadge();
 }
 
 async function loadRequestCount() {
@@ -18664,27 +18342,6 @@ $('#authPassword').addEventListener('input', event => updatePasswordStrength('#a
 $('#authModeToggle').addEventListener('click', () => transitionAuthMode(state.authMode === 'login' ? 'register' : 'login'));
 $('#authBootstrapToggle').addEventListener('click', () => transitionAuthMode('bootstrap'));
 $('#navMenuToggle')?.addEventListener('click', toggleNavMenu);
-$('#navPins')?.addEventListener('click', event => {
-  const pin = event.target.closest('[data-pin-tab]');
-  if (pin) setActiveTab(pin.dataset.pinTab, { history: 'push' });
-});
-$('#headerServerStatus')?.addEventListener('click', () => setActiveTab('server', { history: 'push' }));
-$('#headerFarmStatus')?.addEventListener('click', event => openHeaderFarm(event).catch(error => setBanner(error.message)));
-$('#profileMenuToggle')?.addEventListener('click', () => setProfileMenuOpen($('#profileMenuPanel').hidden));
-$('#profileMenuSettings')?.addEventListener('click', () => {
-  setProfileMenuOpen(false);
-  setActiveTab('settings', { history: 'push' });
-});
-document.addEventListener('pointerdown', event => {
-  if (!$('#profileMenuPanel')?.hidden && !event.target.closest('#profileMenu')) setProfileMenuOpen(false);
-}, true);
-// The rest of the page listens for Escape too: with the menu open it only closes the menu
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !$('#profileMenuPanel') || $('#profileMenuPanel').hidden) return;
-  event.stopPropagation();
-  setProfileMenuOpen(false);
-  $('#profileMenuToggle').focus();
-}, true);
 $('#logoutButton')?.addEventListener('click', handleLogout);
 $('#accountModalClose')?.addEventListener('click', () => setAccountModalOpen(false));
 $('#accountModalCancel')?.addEventListener('click', () => setAccountModalOpen(false));
@@ -18939,7 +18596,6 @@ $('.settings-tabs')?.addEventListener('click', event => {
 });
 $('#navSectionsList')?.addEventListener('change', saveNavigationVisibility);
 $('#navSectionsList')?.addEventListener('click', moveNavigationSection);
-$('#navSectionsList')?.addEventListener('click', toggleNavigationPin);
 $('#navSectionsReset')?.addEventListener('click', resetNavigationVisibility);
 $('#accountSettingsForm')?.addEventListener('submit', saveAccountSettings);
 $('#accountPasswordForm')?.addEventListener('submit', changeAccountPassword);
@@ -19189,8 +18845,6 @@ $$('.chart').forEach(chart => {
 $('#seenSearchToggle').addEventListener('click', toggleSeenSearch);
 $('#seenSearchClose').addEventListener('click', () => clearSeenSearch({ collapse: true }));
 $('#seenSearchInput').addEventListener('input', handleSeenInput);
-$('#seenSearchInput').addEventListener('keydown', handleSeenSearchKeydown);
-document.addEventListener('keydown', handleSearchShortcut);
 $('#seenSuggestions').addEventListener('click', handleSeenSuggestionClick);
 $('#whisperToggle')?.addEventListener('click', toggleWhisperPanel);
 $('#whisperSearchInput')?.addEventListener('input', handleWhisperSearchInput);
@@ -19437,10 +19091,6 @@ async function initPublicPlayer() {
   heading.innerHTML = `
     <a class="public-player-logo" href="/"><img src="/items/Wheat.png" width="32" height="32" alt=""><span>WheatMagnateBot<small>Minecraft community</small></span></a>
     <div class="public-player-toolbar topbar-actions"></div>`;
-  // Sections and bots need the dashboard; here the search knows players only
-  $('#seenSearch label').textContent = 'Nickname';
-  $('#seenSearchInput').placeholder = 'Start typing a player name...';
-  $('#seenSearchToggle').title = 'Search players (Ctrl+K)';
   heading.querySelector('.public-player-toolbar').append($('#seenSearch'));
   const themeButton = $('#themeToggle');
   heading.querySelector('.public-player-toolbar').append(themeButton);
@@ -19458,7 +19108,7 @@ if (publicPlayerUsername) {
 } else {
   setupAreaExplorer();
   updateNavLabel('chat');
-  initializeTopbar();
+  initializeDashboardBrandVisibility();
   initLoopingCarousels();
   initAuth();
 }
