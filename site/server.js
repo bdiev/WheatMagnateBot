@@ -53,6 +53,9 @@ const ITEMS_DIR = path.join(__dirname, 'items');
 const FOOD_DIR = path.join(__dirname, 'food');
 const LOGOS_DIR = path.join(__dirname, 'logos');
 const SKINVIEW3D_BUNDLES_DIR = path.join(__dirname, 'node_modules', 'skinview3d', 'bundles');
+// The bot writes its logs under the repository root. The site's own container has no bot
+// next to it, so there the folder the site runs in is used.
+const BOT_ROOT = fs.existsSync(path.join(__dirname, '..', 'bot.js')) ? path.resolve(__dirname, '..') : process.cwd();
 const MINECRAFT_ICON_CACHE_DIR = path.join(__dirname, 'data', 'minecraft-icons');
 const DATABASE_URL = process.env.DATABASE_URL;
 const SITE_ADMIN_USERNAME = String(process.env.SITE_ADMIN_USERNAME || '').trim();
@@ -274,7 +277,8 @@ function resolveObsidianDebugLogPath({ accountId, createdAt } = {}) {
     throw Object.assign(new Error('Invalid system log date.'), { statusCode: 400 });
   }
   const dateKey = occurredAt.toISOString().slice(0, 10);
-  const accountScopedFilePath = path.resolve(
+  const accountScopedFilePath = path.join(
+    BOT_ROOT,
     'data',
     'bots',
     safeAccountId,
@@ -285,7 +289,7 @@ function resolveObsidianDebugLogPath({ accountId, createdAt } = {}) {
     // The legacy primary runtime wrote logs in the project root. Keep that
     // location as a fallback while preferring the account-scoped location
     // used by the current multi-account runtime.
-    candidatePaths.push(path.resolve(`obsidian_farm_debug-${dateKey}.log`));
+    candidatePaths.push(path.join(BOT_ROOT, `obsidian_farm_debug-${dateKey}.log`));
   }
   return {
     accountId: safeAccountId,
