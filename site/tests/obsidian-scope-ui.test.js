@@ -10,8 +10,8 @@ const serverSource = fs.readFileSync(path.resolve(__dirname, '..', 'server.js'),
 
 assert.match(htmlSource, /id="obsidianStatsScope"[\s\S]*?data-obsidian-scope="personal"[\s\S]*?data-obsidian-scope="all"/,
   'the primary Obsidian page exposes Personal and All Bots choices');
-assert.match(htmlSource, /id="accountSwitcher"[\s\S]*?id="logoutButton"[\s\S]*?id="themeToggle"/,
-  'Log out occupies the former scope-switch position between profiles and the theme switch');
+assert.match(htmlSource, /id="accountSwitcher"[\s\S]*?id="profileMenuPanel"[\s\S]*?id="themeToggle"[\s\S]*?id="logoutButton"/,
+  'the theme switch and Log out sit in the profile menu after the bots');
 assert.match(htmlSource, /id="tab-obsidian"[\s\S]*?id="obsidianStatsScope"[\s\S]*?id="obsidianStatsCarousel"[\s\S]*?Total Mined/,
   'the Obsidian scope switch is placed immediately above the statistics beginning with Total Mined');
 assert.doesNotMatch(htmlSource, /id="obsidianStatsScope"[^>]*>[\s\S]*?<span>Statistics<\/span>/,

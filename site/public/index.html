@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=370">
+  <link rel="stylesheet" href="/styles.css?v=371">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -93,11 +93,11 @@
     </aside>
 
     <main class="shell app-locked">
-      <header class="topbar">
-        <div class="dashboard-brand">
-          <p class="eyebrow">Minecraft bot control</p>
-          <h1>WheatMagnateBot <span class="minedings-mark" aria-hidden="true">W</span></h1>
-        </div>
+      <header class="topbar dashboard-topbar">
+        <a class="dashboard-brand" href="#overview" title="Open Overview">
+          <span class="minedings-mark" aria-hidden="true">W</span>
+          <h1>WheatMagnateBot</h1>
+        </a>
         <div class="topbar-actions">
           <nav id="navMenu" class="nav-menu" aria-label="Dashboard sections">
             <button id="navMenuToggle" class="nav-menu-toggle" type="button" aria-expanded="false" aria-controls="navMenuPanel">
@@ -108,26 +108,65 @@
               </span>
               <span class="nav-menu-current-icon" aria-hidden="true"></span>
               <span class="nav-menu-label">Chat</span>
+              <span id="navMenuBadge" class="notification-badge nav-menu-badge" hidden>0</span>
             </button>
             <div id="navMenuPanel" class="tab-nav" role="menu">
-              <button class="tab-button" type="button" data-tab="overview" role="menuitem">Overview</button>
-              <button class="tab-button active" type="button" data-tab="chat" role="menuitem">Chat</button>
-              <button class="tab-button" type="button" data-tab="bot" role="menuitem">Bot Stats</button>
-              <button class="tab-button" type="button" data-tab="kill-aura" role="menuitem">Kill Aura</button>
-              <button class="tab-button" type="button" data-tab="obsidian" role="menuitem">Obsidian Farm</button>
-              <button class="tab-button" type="button" data-tab="stone-miner" role="menuitem">Stone Miner</button>
-              <button class="tab-button admin-only" type="button" data-tab="trader" data-operator-ok role="menuitem" hidden>Trader</button>
-              <button class="tab-button admin-only" type="button" data-tab="pearl-loader" role="menuitem" hidden>Pearl Loader</button>
-              <button class="tab-button" type="button" data-tab="server" role="menuitem">Server Stats</button>
-              <button class="tab-button" type="button" data-tab="players" role="menuitem">Player Stats</button>
-              <button class="tab-button" type="button" data-tab="area-explorer" role="menuitem">Area Explorer</button>
-              <a class="tab-button requests-nav-link admin-only" href="/request" role="menuitem" hidden>Requests <span id="requestsBadge" class="notification-badge" hidden>0</span></a>
-              <button class="tab-button" type="button" data-tab="settings" role="menuitem">Settings</button>
-              <button class="tab-button notification-nav-button admin-only" type="button" data-tab="notifications" role="menuitem" hidden>Notifications <span id="notificationBadge" class="notification-badge" hidden>0</span></button>
-              <button class="tab-button admin-only" type="button" data-tab="child-ai" role="menuitem" hidden>Child AI</button>
-              <button class="tab-button admin-only" type="button" data-tab="admin" role="menuitem" hidden>Admin</button>
+              <div class="nav-group" data-nav-group="main" role="group" aria-labelledby="navGroup-main">
+                <p id="navGroup-main" class="nav-group-title">Main</p>
+                <button class="tab-button" type="button" data-tab="overview" role="menuitem">Overview</button>
+                <button class="tab-button active" type="button" data-tab="chat" role="menuitem">Chat</button>
+                <button class="tab-button" type="button" data-tab="bot" role="menuitem">Bot Stats</button>
+              </div>
+              <div class="nav-group" data-nav-group="bots" role="group" aria-labelledby="navGroup-bots">
+                <p id="navGroup-bots" class="nav-group-title">Bot modules</p>
+                <button class="tab-button" type="button" data-tab="kill-aura" role="menuitem">Kill Aura</button>
+                <button class="tab-button" type="button" data-tab="obsidian" role="menuitem">Obsidian Farm</button>
+                <button class="tab-button" type="button" data-tab="stone-miner" role="menuitem">Stone Miner</button>
+                <button class="tab-button admin-only" type="button" data-tab="trader" data-operator-ok role="menuitem" hidden>Trader</button>
+                <button class="tab-button admin-only" type="button" data-tab="pearl-loader" role="menuitem" hidden>Pearl Loader</button>
+              </div>
+              <div class="nav-group" data-nav-group="server" role="group" aria-labelledby="navGroup-server">
+                <p id="navGroup-server" class="nav-group-title">Server</p>
+                <button class="tab-button" type="button" data-tab="server" role="menuitem">Server Stats</button>
+                <button class="tab-button" type="button" data-tab="players" role="menuitem">Player Stats</button>
+                <button class="tab-button" type="button" data-tab="area-explorer" role="menuitem">Area Explorer</button>
+              </div>
+              <div class="nav-group" data-nav-group="system" role="group" aria-labelledby="navGroup-system">
+                <p id="navGroup-system" class="nav-group-title">System</p>
+                <a class="tab-button requests-nav-link admin-only" href="/request" role="menuitem" hidden>Requests <span id="requestsBadge" class="notification-badge" hidden>0</span></a>
+                <button class="tab-button" type="button" data-tab="settings" role="menuitem">Settings</button>
+                <button class="tab-button notification-nav-button admin-only" type="button" data-tab="notifications" role="menuitem" hidden>Notifications <span id="notificationBadge" class="notification-badge" hidden>0</span></button>
+                <button class="tab-button admin-only" type="button" data-tab="child-ai" role="menuitem" hidden>Child AI</button>
+                <button class="tab-button admin-only" type="button" data-tab="admin" role="menuitem" hidden>Admin</button>
+              </div>
             </div>
           </nav>
+          <div id="navPins" class="nav-pins" role="group" aria-label="Pinned sections"></div>
+          <div id="headerStatus" class="header-status" role="group" aria-label="Live status">
+            <button id="headerServerStatus" class="header-chip" type="button" hidden></button>
+            <button id="headerFarmStatus" class="header-chip" type="button" hidden></button>
+          </div>
+          <span id="realtimeStatus" class="realtime-status" role="status" aria-live="polite" hidden><span aria-hidden="true"></span>Reconnecting live updates…</span>
+          <section id="seenSearch" class="seen-search" aria-label="Search players, sections and bots">
+            <button id="seenSearchToggle" class="seen-search-toggle" type="button" aria-label="Open search" title="Search players, sections and bots (Ctrl+K)" aria-expanded="false" aria-keyshortcuts="Control+K Meta+K">
+              <img class="search-icon" src="/items/Icon_Search.png" alt="" aria-hidden="true">
+            </button>
+            <div class="seen-search-box">
+              <label for="seenSearchInput">Search</label>
+              <input
+                id="seenSearchInput"
+                type="text"
+                role="combobox"
+                aria-expanded="false"
+                aria-controls="seenSuggestions"
+                aria-autocomplete="list"
+                autocomplete="off"
+                placeholder="Player, section or bot..."
+              >
+              <button id="seenSearchClose" class="seen-search-close" type="button" aria-label="Close search">&times;</button>
+              <div id="seenSuggestions" class="seen-suggestions" role="listbox" aria-label="Search results" hidden></div>
+            </div>
+          </section>
           <section id="whisperPanel" class="whisper-panel" aria-label="Private Minecraft messages">
             <button id="whisperToggle" class="whisper-toggle" type="button" aria-label="Open private messages" aria-expanded="false">
               <img class="mail-icon" src="/items/Writable_Book.png" alt="" aria-hidden="true">
@@ -161,33 +200,28 @@
               </article>
             </div>
           </section>
-          <section id="seenSearch" class="seen-search" aria-label="Seen player search">
-            <button id="seenSearchToggle" class="seen-search-toggle" type="button" aria-label="Open seen search" aria-expanded="false">
-              <img class="search-icon" src="/items/Icon_Search.png" alt="" aria-hidden="true">
-            </button>
-            <div class="seen-search-box">
-              <label for="seenSearchInput">Nickname</label>
-              <input
-                id="seenSearchInput"
-                type="text"
-                autocomplete="off"
-                placeholder="Start typing a player name..."
-              >
-              <button id="seenSearchClose" class="seen-search-close" type="button" aria-label="Close seen search">&times;</button>
-              <div id="seenSuggestions" class="seen-suggestions" hidden></div>
-            </div>
-          </section>
           <section id="accountSwitcher" class="account-switcher" aria-label="Minecraft accounts" aria-expanded="false">
             <div id="accountSwitcherCurrent" class="account-switcher-current"></div>
             <div id="accountSwitcherList" class="account-switcher-list" role="list"></div>
           </section>
-          <button id="logoutButton" class="ghost-button logout-button" type="button" hidden>Log out</button>
-          <button id="themeToggle" class="theme-switch" type="button" aria-label="Switch to dark theme" aria-pressed="false">
-            <span class="theme-icon sun" aria-hidden="true"></span>
-            <span class="theme-icon moon" aria-hidden="true"></span>
-            <span class="theme-thumb" aria-hidden="true"></span>
-          </button>
-          <span id="realtimeStatus" class="realtime-status" role="status" aria-live="polite" hidden><span aria-hidden="true"></span>Reconnecting live updates…</span>
+          <div id="profileMenu" class="profile-menu">
+            <button id="profileMenuToggle" class="profile-menu-toggle" type="button" aria-label="Open profile menu" title="Profile" aria-expanded="false" aria-controls="profileMenuPanel" hidden>
+              <span id="profileMenuInitial" aria-hidden="true"></span>
+            </button>
+            <div id="profileMenuPanel" class="profile-menu-panel" hidden>
+              <div class="profile-menu-user"><strong id="profileMenuName"></strong><small id="profileMenuRole"></small></div>
+              <div class="profile-menu-theme">
+                <span>Theme</span>
+              <button id="themeToggle" class="theme-switch" type="button" aria-label="Switch to dark theme" aria-pressed="false">
+                <span class="theme-icon sun" aria-hidden="true"></span>
+                <span class="theme-icon moon" aria-hidden="true"></span>
+                <span class="theme-thumb" aria-hidden="true"></span>
+              </button>
+              </div>
+              <button id="profileMenuSettings" class="ghost-button" type="button">Settings</button>
+              <button id="logoutButton" class="ghost-button logout-button" type="button" hidden>Log out</button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -359,7 +393,7 @@
               <div class="chat-panel-actions">
                 <button id="chatReturnLive" class="ghost-button" type="button" hidden>Return to live chat</button>
                 <section id="chatArchiveSearch" class="chat-archive-search" aria-label="Search game chat archive">
-                  <button id="chatSearchToggle" class="chat-search-toggle" type="button" aria-label="Open chat search" aria-expanded="false">
+                  <button id="chatSearchToggle" class="chat-search-toggle" type="button" aria-label="Search chat messages" title="Search chat messages" aria-expanded="false">
                     <img class="search-icon" src="/items/Icon_Search.png" alt="" aria-hidden="true">
                   </button>
                   <form id="chatSearchForm" class="chat-archive-search-box" role="search">
@@ -1746,10 +1780,10 @@
         </section>
         <section class="panel navigation-settings-panel" data-settings-panel="navigation" hidden>
           <div class="panel-head">
-            <div><h2 class="heading-icon" style="--heading-icon: url('/items/Compass.png')">Navigation</h2><p>Choose, show, and reorder dashboard sections.</p></div>
+            <div><h2 class="heading-icon" style="--heading-icon: url('/items/Compass.png')">Navigation</h2><p>Choose, reorder and pin dashboard sections.</p></div>
             <button id="navSectionsReset" class="ghost-button" type="button">Reset</button>
           </div>
-          <div class="push-privacy-note">Visibility and order are synchronized across your signed-in devices. Permissions and access control are not affected, and Settings always remains available.</div>
+          <div class="push-privacy-note">Pinned sections stay in the header beside the menu, as many as fit your screen. Visibility, order and pins are synchronized across your signed-in devices. Permissions and access control are not affected, and Settings always remains available.</div>
           <div id="navSectionsList" class="nav-sections-list"></div>
         </section>
         <section class="panel account-settings-panel" data-settings-panel="account" hidden>
@@ -2166,6 +2200,6 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=432" defer></script>
+    <script src="/app.js?v=433" defer></script>
   </body>
 </html>

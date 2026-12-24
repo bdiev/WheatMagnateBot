@@ -6,6 +6,9 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
 const sharedSearch = source.slice(source.indexOf('function seenPlayerStatusText('), source.indexOf('\nfunction setWhisperOpen('));
 
+const publicInit = source.slice(source.indexOf('function initPublicPlayer('));
+assert.ok(publicInit.indexOf("$('#seenSearch label')") < publicInit.indexOf("append($('#seenSearch'))"), 'the search must be relabelled while it is still in the document');
+
 async function run() {
   let pathRequested;
   let destination;

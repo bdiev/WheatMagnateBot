@@ -11,8 +11,8 @@ assert.doesNotMatch(source, /dataset\.accountLabel/, 'the header does not render
 assert.doesNotMatch(styles, /data-account-label/, 'the selected-account header badge styling is removed');
 assert.match(source, /const accountId=avatar\.dataset\.accountId;[\s\S]*?selectAccount\(accountId\);[\s\S]*?setMobileAccountSwitcherOpen\(false\);/,
   'mobile profile taps capture and select the account before collapsing the switcher');
-assert.match(styles, /\.topbar-actions\s*\{[\s\S]*?display:\s*flex;[\s\S]*?flex-wrap:\s*wrap;[\s\S]*?\.topbar-actions #themeToggle\s*\{[\s\S]*?flex:\s*0 0 74px;[\s\S]*?\.topbar-actions #logoutButton\s*\{[\s\S]*?flex:\s*1 1 0;/,
-  'the phone header lets Log out grow before the fixed-width theme toggle');
+assert.match(source, /class="account-avatar-copy"[\s\S]*?accountStatusLabel\(account\)/, 'the chosen bot shows its name and status in words');
+assert.match(styles, /\.account-status-dot\.online \{ border-radius: 50%; \}[\s\S]*?\.account-status-dot\.offline::after/, 'bot states differ by shape, not by colour alone');
 assert.match(source, /const whispersHidden = account\?\.role === 'pearl_loader';[\s\S]*?whisperPanel\.classList\.toggle\('account-scope-hidden', whispersHidden\)/,
   'only the Pearl Loader account, which has no private messages, collapses the dialogs control');
 assert.match(styles, /\.whisper-panel\.account-scope-hidden\s*\{[\s\S]*?flex-basis:\s*0;[\s\S]*?margin-right:\s*-10px;[\s\S]*?opacity:\s*0;/,

@@ -4223,6 +4223,45 @@ async function getLiveDashboardStats() {
   return liveDashboardRequest;
 }
 
+const HEADER_STATUS_CACHE_MS = 10_000;
+let headerStatusCache = null;
+let headerStatusCacheAt = 0;
+let headerStatusRequest = null;
+
+// The few numbers the header shows on every section: the latest TPS and each
+// obsidian farm's rate. The pages behind them load far heavier answers.
+async function loadHeaderStatus(database = pool) {
+  const [tps, farms] = await Promise.all([
+    database.query(`SELECT tps FROM bot_tps_samples
+      WHERE sampled_at>=NOW()-INTERVAL '10 minutes' ORDER BY sampled_at DESC LIMIT 1`),
+    database.query(`
+      SELECT $1::uuid AS account_id,session_mined,session_started_at
+      FROM obsidian_farm_state WHERE id=1 AND desired_enabled=TRUE
+      UNION ALL
+      SELECT stats.account_id,stats.session_mined,stats.session_started_at
+      FROM obsidian_account_farm_state stats
+      JOIN bot_accounts a ON a.id=stats.account_id
+      WHERE a.is_default=FALSE AND a.deleted_at IS NULL AND stats.desired_enabled=TRUE
+    `, [DEFAULT_MINECRAFT_ACCOUNT_ID])
+  ]);
+  return {
+    tps: tps.rows[0]?.tps == null ? null : Number(tps.rows[0].tps),
+    obsidianPerHour: Object.fromEntries(farms.rows.map(row => [row.account_id, compactFarmState(row).sessionPerHour]))
+  };
+}
+
+async function getHeaderStatus() {
+  if (headerStatusCache && Date.now() - headerStatusCacheAt < HEADER_STATUS_CACHE_MS) return headerStatusCache;
+  headerStatusRequest ||= loadHeaderStatus()
+    .then(payload => {
+      headerStatusCache = payload;
+      headerStatusCacheAt = Date.now();
+      return payload;
+    })
+    .finally(() => { headerStatusRequest = null; });
+  return headerStatusRequest;
+}
+
 async function queueSiteWhisperClaim(currentUser, body) {
   assertDatabase();
   const username = cleanMinecraftUsername(body.username);
@@ -6853,6 +6892,7 @@ async function getPushSettings(currentUser) {
 
 const NAVIGATION_SECTION_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
 
+const NAVIGATION_PIN_LIMIT = 6;
 const NAVIGATION_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader' });
 
 function normalizeNavigationPreferences(input = {}) {
@@ -6871,13 +6911,17 @@ function normalizeNavigationPreferences(input = {}) {
     else if (section === 'overview') order.unshift(section);
     else order.push(section);
   }
-  return { visibility, order };
+  // Not sent at all (an older page): null, and what is saved stays
+  const pinned = Array.isArray(input.pinned)
+    ? [...new Set(input.pinned.map(String))].filter(section => NAVIGATION_SECTION_ORDER.includes(section)).slice(0, NAVIGATION_PIN_LIMIT)
+    : null;
+  return { visibility, order, pinned };
 }
 
 async function getNavigationPreferences(currentUser) {
-  const result = await pool.query('SELECT visibility,section_order,updated_at FROM site_navigation_preferences WHERE user_id=$1', [currentUser.id]);
+  const result = await pool.query('SELECT visibility,section_order,pinned,updated_at FROM site_navigation_preferences WHERE user_id=$1', [currentUser.id]);
   const row = result.rows[0];
-  const preferences = normalizeNavigationPreferences({ visibility: row?.visibility, order: row?.section_order });
+  const preferences = normalizeNavigationPreferences({ visibility: row?.visibility, order: row?.section_order, pinned: row?.pinned });
   return { ...preferences, exists: Boolean(row), updatedAt: row?.updated_at || null };
 }
 
@@ -6909,16 +6953,17 @@ async function updateAccountSettings(currentUser, body) {
 
 async function updateNavigationPreferences(currentUser, body) {
   const preferences = normalizeNavigationPreferences(body);
-  const result = await pool.query(`INSERT INTO site_navigation_preferences(user_id,visibility,section_order,updated_at)
-    VALUES($1,$2::jsonb,$3::text[],NOW()) ON CONFLICT(user_id) DO UPDATE SET
-    visibility=EXCLUDED.visibility,section_order=EXCLUDED.section_order,updated_at=NOW() RETURNING updated_at`,
-  [currentUser.id, JSON.stringify(preferences.visibility), preferences.order]);
+  const result = await pool.query(`INSERT INTO site_navigation_preferences(user_id,visibility,section_order,pinned,updated_at)
+    VALUES($1,$2::jsonb,$3::text[],$4::text[],NOW()) ON CONFLICT(user_id) DO UPDATE SET
+    visibility=EXCLUDED.visibility,section_order=EXCLUDED.section_order,
+    pinned=COALESCE(EXCLUDED.pinned,site_navigation_preferences.pinned),updated_at=NOW() RETURNING pinned,updated_at`,
+  [currentUser.id, JSON.stringify(preferences.visibility), preferences.order, preferences.pinned]);
   await recordSystemLog({
     level: 'audit', category: 'user_settings', actor: currentUser.username,
-    message: 'Updated navigation preferences.', details: { visibleSections: preferences.visibility, sectionOrder: preferences.order }
+    message: 'Updated navigation preferences.', details: { visibleSections: preferences.visibility, sectionOrder: preferences.order, pinnedSections: preferences.pinned }
   });
   sseHub.publish('navigation_settings_updated', { updatedAt: result.rows[0]?.updated_at || null }, { usernames: [currentUser.username] });
-  return { ...preferences, exists: true, updatedAt: result.rows[0]?.updated_at || null };
+  return { ...preferences, pinned: result.rows[0]?.pinned || null, exists: true, updatedAt: result.rows[0]?.updated_at || null };
 }
 
 async function createPushSubscription(currentUser, body) {
@@ -7371,6 +7416,10 @@ async function handleApi(req, res, url) {
       const scoped = await scopedAccountRuntime(url,currentUser);
       if (scoped) { sendJson(res,200,{bot:scoped.bot,observedAt:scoped.observedAt}); return; }
       sendJson(res, 200, await getBotStats());
+      return;
+    }
+    if (url.pathname === '/api/header-status' && req.method === 'GET') {
+      sendJson(res, 200, await getHeaderStatus());
       return;
     }
     if (url.pathname === '/api/live-dashboard') {
@@ -8089,4 +8138,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, tagAdminPlayers, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
+module.exports = { ADMIN_PLAYER_EDITABLE_FIELDS, getPearlLoaderState, adminPlayerIdentity, adminReadRateLimitSubject, accountForUser, assertAdminUser, assertBotOperator, buildPlayerGameSessions, canOperateBots, changeSitePassword, cleanAccountInput, csrfTokenForSessionHash, deleteAdminPlayer, expireStalePlayerPresence, freshStoredRuntimePayload, getAdminPlayers, getAdminUsers, getChat, getPlayerInfoCollectionProgress, hashPassword, loadHeaderStatus, normalizeAdminPlayerPatch, normalizeNavigationPreferences, normalizePlayerInfoRefreshRequest, parsePlaytimeSeconds, patchAdminPlayer, playerProfileRuntimePresence, playerPreviewTags, publicUser, queueAdminBotCommand, registrationDefaults, requestHandler, resolveStaleNotifications, resolveObsidianDebugLogPath, serializeObsidianDebugLogFallback, server, setAdminPlaytime, shouldRecordStaticSecurityEvent, sortSeenPlayers, startSiteServer, tagAdminPlayers, touchSiteSessionActivity, validateCredentials, validatePasswordChange, verifyPassword, withBotPresence };
