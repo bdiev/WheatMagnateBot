@@ -12,7 +12,8 @@ const {
   isDiscordApplicationMessage,
   isTrustedPlaytimeBot
 } = require('./discord/playtime-import');
-const { summarizeAggregateObsidianRows, getTpsIndicator } = require('./discord/aggregate-obsidian-status');
+const { summarizeAggregateObsidianRows } = require('./discord/aggregate-obsidian-status');
+const { buildServerStatusMessage, isServerStatusMessage, serverStatusBlocks } = require('./discord/server-status-card');
 const {
   SERVER_STATUS_HIDDEN_TAG_KEYS,
   createServerStatusHiddenIndex,
@@ -1755,6 +1756,14 @@ const {
 loadWhisperChannels();
 loadQueuedWhispers();
 
+async function sendStatusMessage(channel) {
+  statusMessage = await channel.send(getServerStatusMessage());
+  saveStatusMessageId(statusMessage.id);
+  if (!excludedMessageIds.includes(statusMessage.id)) excludedMessageIds.push(statusMessage.id);
+  // Try to pin for persistence across file resets
+  try { await statusMessage.pin(); } catch {}
+}
+
 // Ensure we reuse a single persistent Server Status message.
 async function ensureStatusMessage() {
   if (!DISCORD_CHANNEL_ID || !discordClient || !discordClient.isReady()) return;
@@ -1775,12 +1784,12 @@ async function ensureStatusMessage() {
       }
     }
 
-    // If still not set, scan recent messages for the dynamic Server Status title.
+    // If still not set, scan recent messages for the Server Status buttons.
     if (!statusMessage) {
       try {
         const recent = await channel.messages.fetch({ limit: 50 });
         const found = [...recent.values()].find(m =>
-          String(m.embeds[0]?.title || '').endsWith('Server Status')
+          m.author?.id === discordClient.user.id && isServerStatusMessage(m, 'seen_button')
         );
         if (found) {
           statusMessage = found;
@@ -1793,22 +1802,8 @@ async function ensureStatusMessage() {
     // If still not found, create a new one
     if (!statusMessage) {
       await refreshWheatMagnatePlaytimeDisplay();
-      await refreshAggregateObsidianStatus({ force: true });
       await refreshServerStatusHiddenPlayers({ force: true });
-      statusMessage = await channel.send({
-        embeds: [{
-          title: getServerStatusTitle(),
-          description: `${getStatusDescription()}\n\n${getLastBotPublicChatStatusLine()}`,
-          color: bot?.entity ? 65280 : 16711680,
-          timestamp: new Date(),
-          footer: getServerStatusFooter()
-        }],
-        components: createStatusButtons()
-      });
-      saveStatusMessageId(statusMessage.id);
-      if (!excludedMessageIds.includes(statusMessage.id)) excludedMessageIds.push(statusMessage.id);
-      // Try to pin for persistence across file resets
-      try { await statusMessage.pin(); } catch {}
+      await sendStatusMessage(channel);
     }
   } catch (e) {
     console.error('[Discord] ensureStatusMessage failed:', e.message);
@@ -6495,7 +6490,6 @@ function rememberBotPublicChatPhrase(message) {
   lastBotPublicChatEmoji = pickNextBotStatusEmoji();
   lastBotPublicChatAt = Date.now();
   saveLastBotPublicChatStatus();
-  updateStatusMessage().catch(() => {});
 }
 
 // Sends as WheatMagnate, or as options.bot
@@ -9459,23 +9453,6 @@ function escapeStatusDescriptionText(value) {
     .replace(/@/g, '@\u200b');
 }
 
-function escapeStatusInlineCodeText(value) {
-  return String(value || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\\/g, '\\\\')
-    .replace(/`/g, '\\`')
-    .replace(/@/g, '@\u200b');
-}
-
-function getLastBotPublicChatStatusLine() {
-  const phrase = lastBotPublicChatPhrase
-    ? escapeStatusInlineCodeText(lastBotPublicChatPhrase)
-    : 'No bot chat yet';
-  const said = lastBotPublicChatAt ? ` <t:${Math.floor(lastBotPublicChatAt / 1000)}:R>` : '';
-  return `${lastBotPublicChatEmoji || STATUS_EMOJIS.axolotlBucket} Last chat${said}: \`${phrase}\``;
-}
-
 function formatStatusSpan(milliseconds) {
   const totalMinutes = Math.max(0, Math.floor(milliseconds / 60_000));
   const days = Math.floor(totalMinutes / 1440);
@@ -9597,85 +9574,47 @@ async function refreshAggregateObsidianStatus({ force = false } = {}) {
   return aggregateObsidianStatusRefresh;
 }
 
-function getStatusDescription() {
+function getServerStatusView() {
   const primaryInGame = Boolean(bot?.entity);
-  // WheatMagnate's own line while it is out of the game
-  const primaryOfflineLines = () => shouldReconnect
-    ? [`${STATUS_EMOJIS.update} Primary bot is trying to reconnect.`, getWheatMagnateStatusLine()]
-    : [lastDisconnectReason ? `${STATUS_EMOJIS.pause} ${lastDisconnectReason}` : `${STATUS_EMOJIS.pause} Bot paused`, getWheatMagnateStatusLine()];
-
-  if (!observerBot?.entity) {
-    return [
-      ...primaryOfflineLines(),
-      '',
-      ...getObsidianStatusLines()
-    ].join('\n');
-  }
-
-  const playerCount = Object.keys(observerBot.players || {}).length;
-  const onlinePlayers = getVisibleServerStatusOnlinePlayers();
-  const whitelistOnline = [...new Set(onlinePlayers
+  const watching = Boolean(observerBot?.entity);
+  const whitelistOnline = watching ? [...new Set(getVisibleServerStatusOnlinePlayers()
     .filter(username => username.toLowerCase() !== String(bot?.username || '').toLowerCase())
     .map(getCanonicalWhitelistUsername)
-    .filter(Boolean))];
-  const nearbyPlayers = getVisibleServerStatusNearbyPlayers();
-  const avgTps = getCurrentTpsDisplay();
-
-  const nearbyNames = nearbyPlayers
-    .map(player => getCanonicalWhitelistUsername(player.username) || player.username)
-    .map(username => formatPlayerHeadName(username));
-  const whitelistOnlineNames = whitelistOnline.map(username => formatPlayerHeadName(username));
-  const botUptime = formatDurationShort(Math.max(0, Date.now() - startTime));
-  const tpsIndicator = getTpsIndicator(getCurrentTpsNumber());
-
-  return [
-    '**Server**',
-    `${STATUS_EMOJIS.players} Players: **${playerCount}** · ${STATUS_EMOJIS.tps} TPS: **${avgTps}**${tpsIndicator ? ` ${tpsIndicator}` : ''} · ${STATUS_EMOJIS.serverPing} Ping: **${getBotPingDisplay()}**`,
-    ...(primaryInGame ? formatStatusPlayerList(`${STATUS_EMOJIS.nearby} Nearby`, nearbyNames) : []),
-    ...formatStatusPlayerList(`${STATUS_EMOJIS.whitelist} Whitelist online`, whitelistOnlineNames),
-    ...(primaryInGame ? [] : [`-# Watched by ${escapeStatusDescriptionText(observerBot.username)}`]),
-    '',
-    '**Bot**',
-    ...(primaryInGame
-      ? [
-          `${getPlayerHeadEmoji(ADMIN_PANEL_BOT_NAME)} **${bot.username}** · ${STATUS_EMOJIS.playtime} Uptime: **${botUptime}** · Playtime: **${wheatMagnatePlaytimeDisplay}**`,
-          ...getBotVitalsStatusLines()
-        ]
-      : primaryOfflineLines()),
-    '',
-    ...getObsidianStatusLines()
-  ].join('\n');
+    .filter(Boolean))] : [];
+  const playerLine = username => `${getPlayerHeadEmoji(username)} ${escapeStatusDescriptionText(username)}`;
+  return {
+    host: config.host,
+    server: watching ? {
+      players: Object.keys(observerBot.players || {}).length,
+      tps: getCurrentTpsNumber(),
+      ping: getBotPingDisplay(),
+      whitelist: whitelistOnline.map(playerLine),
+      nearby: getVisibleServerStatusNearbyPlayers().map(player =>
+        `${playerLine(getCanonicalWhitelistUsername(player.username) || player.username)}, ${player.distance} blocks`)
+    } : null,
+    bot: {
+      name: escapeStatusDescriptionText(bot?.username || ADMIN_PANEL_BOT_NAME),
+      inGame: primaryInGame,
+      uptime: formatStatusSpan(Date.now() - startTime),
+      // Days and hours are enough here
+      playtime: String(wheatMagnatePlaytimeDisplay).split(' ').slice(0, 2).join(' '),
+      health: bot?.health ?? 20,
+      food: bot?.food ?? 20,
+      notice: shouldReconnect ? 'Trying to reconnect' : lastDisconnectReason || 'Paused'
+    },
+    watchedBy: watching && !primaryInGame ? escapeStatusDescriptionText(observerBot.username) : null
+  };
 }
 
-// Discord wraps right after a custom emoji image even across a no-break
-// space, so each player gets a line of its own to keep the head beside the name.
-function formatStatusPlayerList(label, entries, maxVisible = 10) {
-  if (entries.length === 0) return [`-# ${label}: None`];
-  const visible = entries.slice(0, maxVisible).map(entry => ` ${entry}`);
-  const remaining = entries.length - maxVisible;
-  if (remaining > 0) visible.push(` +${remaining} more`);
-  return [`${label} · **${entries.length}**`, ...visible];
-}
-
-// Full health and food carry no information, so the line only appears once
-// either value drops.
-function getBotVitalsStatusLines() {
-  const health = Math.round(bot.health * 2) / 2;
-  const food = Math.round(bot.food * 2) / 2;
-  if (health >= 20 && food >= 20) return [];
-  const healthText = health <= 10 ? `**${health}/20** ⚠️` : `**${health}/20**`;
-  const foodText = food <= 10 ? `**${food}/20** ⚠️` : `**${food}/20**`;
-  return [`${STATUS_EMOJIS.health} Health: ${healthText} · ${STATUS_EMOJIS.food} Food: ${foodText}`];
-}
-
-function getServerStatusFooter() {
-  return { text: `${config.host} · Last updated` };
-}
-
-function getServerStatusTitle() {
-  return bot?.entity
-    ? `${STATUS_EMOJIS.connected} Server Status`
-    : `${STATUS_EMOJIS.serverUnreachable} Server Status`;
+function getServerStatusMessage({ notice = null } = {}) {
+  const view = getServerStatusView();
+  if (notice) view.bot = { ...view.bot, inGame: false, notice };
+  return buildServerStatusMessage({
+    ...view,
+    busy: Boolean(notice),
+    headUrl: `https://minotar.net/helm/${encodeURIComponent(ADMIN_PANEL_BOT_NAME)}/128.png`,
+    buttons: createStatusButtons().map(row => row.toJSON().components)
+  });
 }
 
 function formatCompactInlineList(entries, maxVisible = 8) {
@@ -9840,35 +9779,9 @@ async function buildOnlinePlayersMessage() {
   };
 }
 
+// The admin panel while the primary bot is out of the game: the same status as text, and the farms
 function buildAdminServerStatusValue() {
-  if (!bot || !bot.entity) {
-    return getStatusDescription();
-  }
-
-  const playerCount = Object.keys(bot.players || {}).length;
-  const onlinePlayers = getVisibleServerStatusOnlinePlayers();
-  const whitelistOnline = [...new Set(onlinePlayers
-    .filter(username => username.toLowerCase() !== bot.username.toLowerCase())
-    .map(getCanonicalWhitelistUsername)
-    .filter(Boolean))];
-  const nearbyPlayers = getVisibleServerStatusNearbyPlayers();
-  const nearbyNameEntries = nearbyPlayers
-    .map(player => getCanonicalWhitelistUsername(player.username) || player.username)
-    .map(username => formatPlayerHeadName(username));
-  const nearbyNames = formatCompactInlineList(nearbyNameEntries);
-  const whitelistOnlineDisplay = formatCompactInlineList(
-    whitelistOnline.map(u => formatPlayerHeadName(u))
-  );
-  return [
-    `${getPlayerHeadEmoji(ADMIN_PANEL_BOT_NAME)} **${bot.username}** · Uptime: **${formatDurationShort(Math.max(0, Date.now() - startTime))}** · Playtime: **${wheatMagnatePlaytimeDisplay}**`,
-    `${STATUS_EMOJIS.players} Players: **${playerCount}** · ${STATUS_EMOJIS.tps} TPS: **${getCurrentTpsDisplay()}** · ${STATUS_EMOJIS.serverPing} Ping: **${getBotPingDisplay()}**`,
-    `${STATUS_EMOJIS.health} Health: **${Math.round(bot.health * 2) / 2}/20** · ${STATUS_EMOJIS.food} Food: **${Math.round(bot.food * 2) / 2}/20**`,
-    `${STATUS_EMOJIS.nearby} Nearby: ${nearbyNames}`,
-    `${STATUS_EMOJIS.whitelist} Whitelist online: ${whitelistOnlineDisplay}`,
-    `${STATUS_EMOJIS.nearby} Following: ${followFeature.getStatus().targetUsername || 'None'}`,
-    '',
-    ...getObsidianStatusLines()
-  ].join('\n');
+  return [...serverStatusBlocks(getServerStatusView()), getObsidianStatusLines().join('\n')].join('\n');
 }
 
 function createServerStatusButtons() {
@@ -10512,6 +10425,7 @@ async function buildAdminPanelEmbed() {
     getRecentNearbyPlayerSightings(5)
   ]);
   const status = getAdminPanelStatusSnapshot();
+  if (!status) await refreshAggregateObsidianStatus();
   const fields = status
     ? [
         {
@@ -10714,22 +10628,10 @@ async function updateStatusMessage() {
       console.error('[Discord] Failed to update presence:', presenceErr.message);
     }
     await refreshWheatMagnatePlaytimeDisplay();
-    await refreshAggregateObsidianStatus();
     await refreshServerStatusHiddenPlayers();
 
-    // Allow status updates even if bot is not connected to show offline state
-    const description = `${getStatusDescription()}\n\n${getLastBotPublicChatStatusLine()}`;
-
-    await statusMessage.edit({
-      embeds: [{
-        title: getServerStatusTitle(),
-        description,
-        color: bot?.entity ? 65280 : 16711680,
-        timestamp: new Date(),
-        footer: getServerStatusFooter()
-      }],
-      components: createStatusButtons()
-    });
+    // The bot being out of the game is shown too
+    await statusMessage.edit(getServerStatusMessage());
   } catch (e) {
     // Handle specific Discord API errors
     if (e.code === 10008 || e.message.includes('Unknown Message')) {
@@ -10739,6 +10641,15 @@ async function updateStatusMessage() {
         await ensureStatusMessage();
       } catch (err) {
         console.error('[Discord] Failed to recreate status message:', err.message);
+      }
+    } else if (e.code === 50035 && !statusMessage.flags?.has(MessageFlags.IsComponentsV2)) {
+      // An old embed message Discord would not turn into a card is replaced by a new one
+      const old = statusMessage;
+      try {
+        await sendStatusMessage(old.channel);
+        await old.delete();
+      } catch (err) {
+        console.error('[Discord] Failed to replace the old status message:', err.message);
       }
     } else if (e.code === 50013) {
       console.error('[Discord] Missing permissions to edit status message');
@@ -13803,15 +13714,8 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         return;
       }
       if (statusMessage) {
-        statusMessage.edit({
-          embeds: [{
-            title: getServerStatusTitle(),
-            description: `${STATUS_EMOJIS.update} Restarting... Requested by ${lastCommandUser}`,
-            color: 16776960,
-            timestamp: new Date()
-          }],
-          components: createStatusButtons()
-        }).catch(console.error);
+        statusMessage.edit(getServerStatusMessage({ notice: `Restarting, requested by ${escapeStatusDescriptionText(lastCommandUser)}` }))
+          .catch(console.error);
       }
       pauseMinecraftConnection('Restart command');
       shouldReconnect = true;
