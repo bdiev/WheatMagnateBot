@@ -9,7 +9,7 @@ const { PermissionsBitField } = require('discord.js');
 const { createChatAvatarLoader } = require('../discord/chat-avatar');
 const { createFloodSummaryPublisher } = require('../discord/flood-summary');
 const { playerProfileUrl } = require('../discord/player-profile-link');
-const { buildServerChatMessage, formatChatPlayerName, formatPlayerChatBody, matchMentionKeywords, getChatPlayerColor, CHAT_BOT_COLOR, CHAT_NEW_PLAYER_COLOR, CHAT_PLAYER_COLOR, CHAT_WHITELISTED_COLOR } = require('../discord/chat-message-format');
+const { buildServerChatMessage, formatChatPlayerName, formatDiscordBridgeMessage, matchMentionKeywords, getChatPlayerColor, CHAT_BOT_COLOR, CHAT_NEW_PLAYER_COLOR, CHAT_PLAYER_COLOR, CHAT_WHITELISTED_COLOR } = require('../discord/chat-message-format');
 
 async function run() {
   const png = await sharp({ create: {
@@ -140,7 +140,7 @@ async function run() {
     resolvePlayerChatTags: async () => ({ isBot: false, isNewPlayer: false }),
     buildServerChatMessage,
     formatChatPlayerName,
-    formatPlayerChatBody,
+    formatDiscordBridgeMessage,
     matchMentionKeywords,
     getMentionKeywords: async () => [{ discord_id: '7', keyword: 'pearl' }],
     getChatPlayerColor,

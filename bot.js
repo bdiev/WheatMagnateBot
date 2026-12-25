@@ -22,7 +22,7 @@ const {
 const { DiscordChatForwardQueue, positiveInteger } = require('./discord/chat-forward-queue');
 const {
   buildDiscordToGameEmbed, buildServerChatMessage, formatChatPlayerName, formatDiscordBridgeMessage,
-  formatPlayerChatBody, getChatPlayerColor, matchMentionKeywords
+  getChatPlayerColor, matchMentionKeywords
 } = require('./discord/chat-message-format');
 const { createFloodSummaryPublisher } = require('./discord/flood-summary');
 const { playerProfileUrl } = require('./discord/player-profile-link');
@@ -5904,7 +5904,6 @@ async function deliverGameChatMessageToDiscord({
   message,
   allowMentions = true,
   createdAt = Date.now(),
-  source = 'unspecified',
   isSummary = false,
   summaryCount = 0,
   summaryReasons = null
@@ -5961,7 +5960,7 @@ async function deliverGameChatMessageToDiscord({
           url: playerProfileUrl(username),
           ...(avatar.thumbnail?.url ? { icon_url: avatar.thumbnail.url } : {})
         },
-        description: formatPlayerChatBody(message, { allowDiscordInvites: isBotPlayer, keywords: mentions.keywords, source }),
+        description: formatDiscordBridgeMessage(message, { allowDiscordInvites: isBotPlayer, keywords: mentions.keywords }),
         color: getChatPlayerColor(playerStatus),
         timestamp: new Date(createdAt)
       }]
@@ -12327,11 +12326,11 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
     if (message.channel.id === DISCORD_CHAT_CHANNEL_ID) {
       const text = message.content.trim();
       if (text) {
-        // The sender's own message stays; a reaction tells whether it reached the game
-        const markSent = sent => message.react(sent ? '✅' : '❌')
+        // A line that did not reach the game stays as it was typed, marked with a cross
+        const markFailed = () => message.react('❌')
           .catch(e => console.error('[Chat] Failed to react to message:', e.message));
         if (!bot?.entity) {
-          await markSent(false);
+          await markFailed();
           return;
         }
         let username = message.author.username;
@@ -12372,7 +12371,28 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
           console.log(`[Chat] Sent "[${username}] ${gameText}" by ${message.author.tag}`);
         }
         
-        await markSent(sentToGame);
+        if (!sentToGame) {
+          await markFailed();
+          return;
+        }
+
+        // The card takes the place of the typed line, which goes only once the card is there
+        try {
+          await message.channel.send({
+            embeds: [buildDiscordToGameEmbed({
+              senderName: message.author.username,
+              senderIconUrl: message.author.displayAvatarURL({ size: 64 }),
+              text: gameText,
+              isCommand: isGameCommandText(gameText),
+              botName: bot?.username,
+              botIconUrl: discordClient.user?.displayAvatarURL({ size: 64 })
+            })],
+            allowedMentions: { parse: [] }
+          });
+          await message.delete();
+        } catch (e) {
+          console.error('[Chat] Failed to replace message with its card:', e.message);
+        }
       }
       return;
     }

@@ -49,15 +49,15 @@ const ownerCheck = chatBody.indexOf('isGameCommandText(text) && message.author.i
 assert.ok(ownerCheck > 0, 'the chat bridge must refuse / and ! lines from anyone but the owner');
 assert.ok(ownerCheck < chatBody.indexOf('sendMinecraftChat('), 'the owner check must run before anything reaches the game');
 
-assert.match(chatBody, /await markSent\(sentToGame\);/, 'a reaction must tell whether the line reached the game');
-assert.doesNotMatch(chatBody.slice(chatBody.indexOf('sendMinecraftChat(')), /message\.delete\(|channel\.send\(/,
-  'a line sent to the game stays in the channel without a second copy');
+assert.match(chatBody, /if \(!sentToGame\) \{\s*await markFailed\(\);\s*return;/, 'a line that did not reach the game must stay, marked');
+assert.match(chatBody, /if \(!sentToGame\)[\s\S]*channel\.send\([\s\S]*buildDiscordToGameEmbed\([\s\S]*await message\.delete\(\);/,
+  'the typed line must go only after its card was posted');
 
 // Replying to a relayed line addresses its player, whatever marks follow the name
 const replyTarget = vm.runInNewContext(
   `${extractFunction('extractMinecraftUsernameFromDiscordMessage')} extractMinecraftUsernameFromDiscordMessage;`
 );
-assert.equal(replyTarget({ embeds: [{ author: { name: 'bdiev_ ⭐ 🌱', url: 'https://bdiev.org/player/bdiev_' } }] }), 'bdiev_');
+assert.equal(replyTarget({ embeds: [{ author: { name: 'bdiev_ • New Player', url: 'https://bdiev.org/player/bdiev_' } }] }), 'bdiev_');
 assert.equal(replyTarget({ content: '-# 🛡️ [bdiev\\_](<https://bdiev.org/player/bdiev_>): **2 messages skipped**', embeds: [] }), 'bdiev_');
 assert.equal(replyTarget({ content: '-# 📢 Vote now', embeds: [] }), null);
 

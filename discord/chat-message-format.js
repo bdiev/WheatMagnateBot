@@ -83,30 +83,9 @@ function matchMentionKeywords(message, mentionKeywords) {
   return { userIds: [...userIds], keywords: [...keywords] };
 }
 
-// The parser drops the leading `>` of a green line, so its source tells too.
-const GREEN_CHAT_SOURCE = 'mineflayer-message-greenchat';
-const ANSI_GREEN = '\u001b[0;32m';
-const ANSI_BOLD_GREEN = '\u001b[1;32m';
-const ANSI_RESET = '\u001b[0m';
-
-// The body of a player's line. Green text is drawn green in a code block,
-// unless it has a link: links in a code block cannot be clicked.
-function formatPlayerChatBody(message, { allowDiscordInvites = false, keywords = [], source } = {}) {
-  const line = String(message || '');
-  const isGreen = source === GREEN_CHAT_SOURCE || line.startsWith('>');
-  if (!isGreen || /https?:\/\//i.test(line)) {
-    return formatDiscordBridgeMessage(line, { allowDiscordInvites, keywords });
-  }
-  const body = splitByKeywords(makeLinksSafe(line.replace(/^>\s*/, ''), allowDiscordInvites), keywords)
-    .map(part => part.isKeyword ? `${ANSI_BOLD_GREEN}${part.text}${ANSI_GREEN}` : part.text)
-    .join('')
-    .replace(/`/g, 'ˋ');
-  return `\`\`\`ansi\n${ANSI_GREEN}> ${body}${ANSI_RESET}\n\`\`\``;
-}
-
-// Status marks after a player's name.
-function formatChatPlayerName(username, { isBot = false, isWhitelisted = false, isNewPlayer = false } = {}) {
-  return [username, isBot && '🤖', isWhitelisted && '⭐', isNewPlayer && '🌱'].filter(Boolean).join(' ');
+// Status labels after a player's name; whitelisted players have an edge colour of their own.
+function formatChatPlayerName(username, { isBot = false, isNewPlayer = false } = {}) {
+  return [username, isBot && 'BOT', isNewPlayer && 'New Player'].filter(Boolean).join(' • ');
 }
 
 // A plain small line instead of an embed. It never pings and shows no link preview.
@@ -150,7 +129,7 @@ function getChatPlayerColor({ isBot = false, isWhitelisted = false, isNewPlayer 
 // Discord blurple marks lines that came from Discord rather than from a player.
 const CHAT_FROM_DISCORD_COLOR = 0x5865F2;
 
-// Status channel note about a line sent with the Say button, laid out like
+// Note about a line sent to the game from the chat channel or with the Say button, laid out like
 // the relayed player messages: sender in the author line, the plain text as
 // the body. Commands keep a code span since they run as the bot itself.
 function buildDiscordToGameEmbed({ senderName, senderIconUrl, text, isCommand = false, botName, botIconUrl }) {
@@ -179,8 +158,6 @@ module.exports = {
   buildServerChatMessage,
   escapeMarkdown,
   formatChatPlayerName,
-  formatPlayerChatBody,
-  GREEN_CHAT_SOURCE,
   matchMentionKeywords,
   smallChatLine,
   CHAT_BOT_COLOR,

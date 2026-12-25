@@ -5,7 +5,7 @@ const { DiscordChatForwardQueue } = require('../discord/chat-forward-queue');
 const { MessageFlags } = require('discord.js');
 const {
   buildDiscordToGameEmbed, buildServerChatMessage, CHAT_FROM_DISCORD_COLOR, formatChatPlayerName, formatDiscordBridgeMessage,
-  formatPlayerChatBody, GREEN_CHAT_SOURCE, matchMentionKeywords
+  matchMentionKeywords
 } = require('../discord/chat-message-format');
 const {
   buildFloodSummaryMessage,
@@ -427,21 +427,17 @@ function testPlayerLineFormatting() {
     { discord_id: '2', keyword: 'bdiev_' }, { discord_id: '3', keyword: 'obs' }
   ];
   assert.deepEqual(matchMentionKeywords('OBSIDIAN for bdiev_', rows), { userIds: ['1', '2'], keywords: ['obsidian', 'bdiev_'] });
-  assert.equal(formatPlayerChatBody('OBSIDIAN *for* bdiev_', { keywords: ['obsidian', 'bdiev_'] }),
+  assert.equal(formatDiscordBridgeMessage('OBSIDIAN *for* bdiev_', { keywords: ['obsidian', 'bdiev_'] }),
     '**OBSIDIAN** \\*for\\* **bdiev\\_**', 'keywords are bold as they were typed');
-  assert.equal(formatPlayerChatBody('map https://map.net/map', { keywords: ['map'] }), '**map** https://map.net/map',
+  assert.equal(formatDiscordBridgeMessage('map https://map.net/map', { keywords: ['map'] }), '**map** https://map.net/map',
     'a link must not be broken by the highlight');
-  assert.ok(!formatPlayerChatBody('discord.gg/abc', { keywords: ['discord'] }).includes('discord.gg'),
+  assert.ok(!formatDiscordBridgeMessage('discord.gg/abc', { keywords: ['discord'] }).includes('discord.gg'),
     'the highlight must not bring an invite back to life');
 
-  const green = '```ansi\n\u001b[0;32m> be me\u001b[0m\n```';
-  assert.equal(formatPlayerChatBody('be me', { source: GREEN_CHAT_SOURCE }), green, 'the parser has removed the marker');
-  assert.equal(formatPlayerChatBody('> be me'), green);
-  assert.equal(formatPlayerChatBody('```x', { source: GREEN_CHAT_SOURCE }).match(/`/g).length, 6, 'a line cannot close the block');
-  assert.equal(formatPlayerChatBody('see https://a.net', { source: GREEN_CHAT_SOURCE }), 'see https://a.net', 'links stay clickable');
+  assert.equal(formatDiscordBridgeMessage('> be me'), '\\> be me', 'green chat is plain text, without a code block');
 
   assert.equal(formatChatPlayerName('Alex'), 'Alex');
-  assert.equal(formatChatPlayerName('Alex', { isBot: true, isWhitelisted: true, isNewPlayer: true }), 'Alex 🤖 ⭐ 🌱');
+  assert.equal(formatChatPlayerName('Alex', { isBot: true, isWhitelisted: true, isNewPlayer: true }), 'Alex • BOT • New Player');
 
   const notice = buildServerChatMessage('Vote now @everyone\nThanks');
   assert.equal(notice.content, '-# 📢 Vote now @everyone\n-# Thanks');
