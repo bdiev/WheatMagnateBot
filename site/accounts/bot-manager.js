@@ -92,8 +92,7 @@ class BotManager {
     this.lastStartAt = Math.max(this.lastStartAt, Number(startedAt) || Date.now());
   }
 
-  async start(accountId) {
-    if (this.startPromises.has(accountId)) return this.startPromises.get(accountId);
+  ensureRuntime(accountId) {
     const account = this.registry.get(accountId);
     if (!account) throw Object.assign(new Error('Minecraft account not found.'), { statusCode: 404 });
     let runtime = this.runtimes.get(accountId);
@@ -106,6 +105,12 @@ class BotManager {
       this.runtimes.set(accountId, runtime);
       this.registerContext(runtime);
     }
+    return runtime;
+  }
+
+  async start(accountId) {
+    if (this.startPromises.has(accountId)) return this.startPromises.get(accountId);
+    const runtime = this.ensureRuntime(accountId);
     const promise = runtime.start().finally(() => this.startPromises.delete(accountId));
     this.startPromises.set(accountId, promise);
     return promise;
@@ -124,6 +129,14 @@ class BotManager {
   disconnect(accountId) { return this.stop(accountId); }
   reconnect(accountId) { return this.restart(accountId); }
   async reauthorize(accountId) { const runtime=this.get(accountId); if(runtime) return runtime.reauthorize(); return this.start(accountId); }
+  // Microsoft sign-in only, the account stays out of the game. Returns at once:
+  // the code can wait for the user for many minutes.
+  async signIn(accountId, { fresh = false } = {}) {
+    const runtime = this.ensureRuntime(accountId);
+    if (fresh) return runtime.reauthorize({ signInOnly:true });
+    void runtime.signIn();
+    return runtime.getStatus();
+  }
   pause(accountId) { const runtime=this.get(accountId); if (!runtime) throw Object.assign(new Error('Account runtime is not running.'),{statusCode:409}); return runtime.pause(); }
   resume(accountId) { const runtime=this.get(accountId); if (!runtime) throw Object.assign(new Error('Account runtime is not running.'),{statusCode:409}); return runtime.resume(); }
   async remove(accountId, { force = false } = {}) { const runtime=this.get(accountId); if (runtime?.isCritical() && !force) throw Object.assign(new Error('Account has a critical operation in progress.'),{statusCode:409}); if(runtime) await runtime.destroy(); this.runtimes.delete(accountId); this.contexts.delete(accountId); return this.registry.remove(accountId); }

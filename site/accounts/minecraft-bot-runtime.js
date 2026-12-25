@@ -19,6 +19,15 @@ const {
 const TASKS = new Set(['obsidian','observe','follow','kill_aura','stone_miner','trader','pearl_loader','chat','idle','paused']);
 const STABLE_CONNECTION_RESET_MS = 60_000;
 
+// The same Microsoft flow and cache files as minecraft-protocol, so a later
+// connection finds these tokens and asks for no code.
+function createMicrosoftAuthflow({ username, profilesFolder, onMsaCode }) {
+  const { Authflow, Titles } = require('prismarine-auth');
+  return new Authflow(username, profilesFolder, {
+    authTitle: Titles.MinecraftNintendoSwitch, deviceType: 'Nintendo', flow: 'live'
+  }, onMsaCode);
+}
+
 function compactInventoryItem(item) {
   if (!item) return null;
   const maxDurability = Number(item.maxDurability);
@@ -34,11 +43,13 @@ function compactInventoryItem(item) {
 }
 
 class MinecraftBotRuntime extends BotContext {
-  constructor({ account, botFactory, moduleFactory = createModulesForBot, moduleOptions = {}, killAuraFactory = null, authCacheRoot = path.join('data', 'auth-cache'), authCacheStore = null, reconnectBackoffMs, obsidianResumeRetryMs = 5000, isWhitelisted = () => false, dangerRadius = 32, now = () => new Date() } = {}) {
+  constructor({ account, botFactory, moduleFactory = createModulesForBot, moduleOptions = {}, killAuraFactory = null, authflowFactory = createMicrosoftAuthflow, authCacheRoot = path.join('data', 'auth-cache'), authCacheStore = null, reconnectBackoffMs, obsidianResumeRetryMs = 5000, isWhitelisted = () => false, dangerRadius = 32, now = () => new Date() } = {}) {
     super({ account });
     if (!account?.id) throw new Error('Runtime requires an account.');
     if (typeof botFactory !== 'function') throw new Error('Runtime requires a Mineflayer factory.');
     this.botFactory = botFactory;
+    this.authflowFactory = authflowFactory;
+    this.pendingSignIn = null;
     this.authCacheRoot = path.resolve(authCacheRoot);
     this.authCachePath = path.resolve(this.authCacheRoot, account.id);
     this.authCacheStore = authCacheStore;
@@ -444,7 +455,64 @@ class MinecraftBotRuntime extends BotContext {
     return this.startPromise;
   }
 
+  get signingIn() { return Boolean(this.pendingSignIn); }
+
+  // Microsoft sign-in without entering the game. It lasts until the code is
+  // entered or expires; stop() calls it off.
+  signIn() {
+    if (this.destroyed) return Promise.reject(new Error('Runtime has been destroyed.'));
+    if (this.pendingSignIn) return this.pendingSignIn.promise;
+    if (this.account.authType !== 'microsoft' || this.bot || this.startPromise) return Promise.resolve(this.getStatus());
+    const attempt = { cancelled:false, authflow:null, promise:null };
+    this.pendingSignIn = attempt;
+    attempt.promise = this.runSignIn(attempt).finally(() => {
+      if (this.pendingSignIn === attempt) this.pendingSignIn = null;
+    });
+    return attempt.promise;
+  }
+
+  async runSignIn(attempt) {
+    const username = this.account.username;
+    try {
+      await this.authCacheStore?.hydrate(this.account.id,this.authCachePath);
+      if (attempt.cancelled) return this.getStatus();
+      attempt.authflow = this.authflowFactory({
+        username,
+        profilesFolder:this.authCachePath,
+        onMsaCode:code => {
+          // Thrown into the flow: a cancelled sign-in must not wait for a new code
+          if (attempt.cancelled) throw new Error('Microsoft sign-in was cancelled.');
+          this.status = 'authorizing';
+          this.emit('device-code', { accountId:this.account.id, ...code });
+        }
+      });
+      const { profile } = await attempt.authflow.getMinecraftJavaToken({ fetchProfile:true });
+      if (attempt.cancelled) return this.getStatus();
+      if (!profile?.name) throw new Error('this Microsoft account has no Minecraft profile');
+      await this.authCacheStore?.persist(this.account.id,this.authCachePath);
+      if (attempt.cancelled) return this.getStatus();
+      this.lastError = null;
+      this.status = 'stopped';
+      this.emit('signed-in', { accountId:this.account.id, username:profile.name, expectedUsername:username });
+    } catch (error) {
+      if (attempt.cancelled) return this.getStatus();
+      this.lastError = `Microsoft sign-in failed: ${error?.message || String(error)}`;
+      this.status = 'error';
+    }
+    this.emit('status', this.getStatus());
+    return this.getStatus();
+  }
+
+  cancelSignIn() {
+    const attempt = this.pendingSignIn;
+    if (!attempt) return;
+    attempt.cancelled = true;
+    this.pendingSignIn = null;
+    if (attempt.authflow?.msa) attempt.authflow.msa.polling = false;
+  }
+
   async stop(reason = 'Account stopped', { finalStatus = 'stopped', finalTask = this.task } = {}) {
+    this.cancelSignIn();
     this.setLifecycle('disconnecting');
     this.intentionalStop = true;
     this.safetyLockout = false;
@@ -501,7 +569,8 @@ class MinecraftBotRuntime extends BotContext {
   }
 
   async restart() { await this.stop('Account restarting'); return this.start(); }
-  async reauthorize() {
+  // signInOnly: a new code without entering the game (Pearl Loader)
+  async reauthorize({ signInOnly = false } = {}) {
     await this.stop('Account reauthorization requested');
     const expectedParent = `${this.authCacheRoot}${path.sep}`;
     if (!this.authCachePath.startsWith(expectedParent) || path.basename(this.authCachePath) !== this.account.id) {
@@ -510,6 +579,10 @@ class MinecraftBotRuntime extends BotContext {
     await fs.promises.rm(this.authCachePath, { recursive:true, force:true });
     await this.authCacheStore?.remove(this.account.id);
     this.lastError = null;
+    if (signInOnly) {
+      void this.signIn();
+      return this.getStatus();
+    }
     return this.start();
   }
   async pause() {

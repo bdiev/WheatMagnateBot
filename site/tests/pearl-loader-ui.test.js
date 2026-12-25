@@ -28,6 +28,9 @@ for (const file of ['101_pearl_loader_bases.sql']) {
     `the bot and site must install the same ${file}`);
 }
 assert.match(fs.readFileSync(path.join(root,'site','migrations','101_pearl_loader_bases.sql'),'utf8'),/DROP INDEX IF EXISTS bot_accounts_one_pearl_loader_idx/);
+assert.match(server,/account\.role === 'pearl_loader' && account\.authType === 'microsoft'\s*\? await queueBotCommand\(currentUser,'account_sign_in'/,
+  'a new Pearl Loader is asked to sign in to Microsoft at once');
+assert.match(bot,/\['account_sign_in','account_reauthorize'\]\.includes\(type\)[\s\S]*?multiBotManager\.signIn\(/);
 assert.match(server,/Pearl Loader can connect only in response to a player Load request/);
 assert.match(bot,/accounts[\s\S]*\.filter\(item => item\.enabled && !item\.isDefault\)[\s\S]*\.filter\(item => item\.role !== PEARL_LOADER_ROLE\)/,
   'Pearl Loader must not auto-start with managed accounts');

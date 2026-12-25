@@ -6970,6 +6970,17 @@ async function initializeMultiAccountManager() {
           ON CONFLICT(account_id) DO UPDATE SET status='authorizing',updated_at=NOW(),status_payload=bot_account_runtime_state.status_payload||EXCLUDED.status_payload`, [account.id,JSON.stringify({authState:'waiting',deviceCode:userCode,verificationUri})]).catch(()=>{});
         sendOwnerDM('Microsoft Login', `Account: **${account.username}**\nAccount ID: \`${account.id}\`\n\nOpen ${verificationUri} and enter code **${userCode || 'shown in the server log'}**.`, 16776960);
       });
+      runtime.on('signed-in', ({ username, expectedUsername }) => {
+        const matches = username.toLowerCase() === String(expectedUsername).toLowerCase();
+        recordSystemLog({
+          level: matches ? 'info' : 'warn',
+          category: 'accounts',
+          message: matches
+            ? `${account.displayName}: signed in to Microsoft as ${username}.`
+            : `${account.displayName}: signed in to Microsoft as ${username}, but the account is set up as ${expectedUsername}.`,
+          accountId: account.id
+        }).catch(() => {});
+      });
       runtime.on('end', reason => {
         refreshObserver();
         const normalizedReason = normalizeStatusReason(reason) || 'Connection closed';
@@ -7069,8 +7080,13 @@ async function executeManagedAccountCommand(command) {
   if (runtime && refreshedAccount) runtime.account = refreshedAccount;
   const type = String(command.command_type || '');
   const payload = command.payload || {};
+  // Signs in to Microsoft without entering the game, so it works for a Pearl
+  // Loader, which is never enabled
+  if (refreshedAccount?.role === PEARL_LOADER_ROLE && ['account_sign_in','account_reauthorize'].includes(type)) {
+    return multiBotManager.signIn(command.account_id, { fresh:type === 'account_reauthorize' });
+  }
   if (refreshedAccount?.role === PEARL_LOADER_ROLE &&
-      ['account_start','account_restart','account_reauthorize','account_resume'].includes(type)) {
+      ['account_start','account_restart','account_resume'].includes(type)) {
     throw new Error('Pearl Loader can start only for a player Load request.');
   }
   // Only Start may connect an account whose "Account enabled" is off.

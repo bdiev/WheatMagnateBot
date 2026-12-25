@@ -1333,6 +1333,8 @@ function createPearlLoaderFeature({
       }
       const hatch = { username:player.username, ...savedHatch };
       const manager = getManager();
+      // Connecting now would call off the sign-in the administrator is doing
+      if (manager.get(account.id)?.signingIn) throw new Error('its Microsoft sign-in is not finished yet.');
       Object.assign(job, {
         username:hatch.username || username,
         usernameKey:String(hatch.username || username).toLowerCase(),

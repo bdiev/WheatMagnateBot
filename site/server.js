@@ -4080,7 +4080,11 @@ async function handleAccountsApi(req, currentUser, url) {
     input.color = pickUniqueAccountColor(registry.list(), input.color);
     const account = await registry.add(input);
     await recordSystemLog({ level:'audit',category:'accounts',actor:currentUser.username,message:`Created Minecraft account ${account.displayName}.`,details:{accountId:account.id} });
-    const startCommand = account.enabled ? await queueBotCommand(currentUser,'account_start',{accountId:account.id},{source:'site',accountId:account.id}) : null;
+    const startCommand = account.enabled ? await queueBotCommand(currentUser,'account_start',{accountId:account.id},{source:'site',accountId:account.id})
+      // Never enabled, so its Microsoft code is asked for on its own
+      : account.role === 'pearl_loader' && account.authType === 'microsoft'
+        ? await queueBotCommand(currentUser,'account_sign_in',{accountId:account.id},{source:'site',accountId:account.id})
+        : null;
     return { statusCode: 201, payload: { account, startCommand:startCommand?.command || null } };
   }
   if (reorder && req.method === 'PATCH') {
@@ -4135,6 +4139,11 @@ async function handleAccountsApi(req, currentUser, url) {
     let runtimeCommand = null;
     if (enabledChanged) runtimeCommand = await queueBotCommand(currentUser,updated.enabled?'account_start':'account_stop',{accountId},{source:'site',accountId});
     else if (connectionChanged && updated.enabled) runtimeCommand = await queueBotCommand(currentUser,'account_restart',{accountId},{source:'site',accountId});
+    // After a possible account_stop; with a saved sign-in no code is asked for
+    if (updated.role === 'pearl_loader' && updated.authType === 'microsoft' &&
+        ['role','username','authType'].some(key => Object.hasOwn(changes,key) && changes[key] !== account[key])) {
+      runtimeCommand = await queueBotCommand(currentUser,'account_sign_in',{accountId},{source:'site',accountId});
+    }
     await recordSystemLog({level:'audit',category:'accounts',actor:currentUser.username,message:`Updated Minecraft account ${updated.displayName}.`,details:{accountId,connectionChanged,enabledChanged,runtimeCommandId:runtimeCommand?.command?.id || null}});
     return { statusCode:200,payload:{account:updated,runtimeCommand:runtimeCommand?.command || null} };
   }
@@ -4156,10 +4165,10 @@ async function handleAccountsApi(req, currentUser, url) {
   if (['start','stop','restart','pause','resume','reauthorize'].includes(action) && req.method === 'POST') {
     if (action === 'reauthorize') assertAdminUser(currentUser);
     else assertBotOperator(currentUser);
-    if (account.role === 'pearl_loader' && ['start','restart','resume','reauthorize'].includes(action)) {
+    if (account.role === 'pearl_loader' && ['start','restart','resume'].includes(action)) {
       throw Object.assign(new Error('Pearl Loader can connect only in response to a player Load request.'), { statusCode:409 });
     }
-    if (!account.enabled && ['restart','resume','reauthorize'].includes(action)) {
+    if (account.role !== 'pearl_loader' && !account.enabled && ['restart','resume','reauthorize'].includes(action)) {
       throw Object.assign(new Error('Account enabled is off; turn it on (Start) to connect.'), { statusCode:409 });
     }
     // `enabled` is the durable desired connection state. Persist it before

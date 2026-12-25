@@ -1819,6 +1819,7 @@ function overviewCondition(account) {
     return { group: 'on', word: ['obsidian', 'stone_miner'].includes(task) ? 'Mining' : task === 'trader' ? 'Trading' : 'In game' };
   }
   if (account.role === 'pearl_loader' && account.status !== 'error') {
+    if (account.statusPayload?.authState === 'waiting') return { group: 'bad', word: 'Needs sign-in' };
     return { group: 'off', word: ['connecting', 'authorizing'].includes(account.status) ? 'Connecting' : 'Waiting' };
   }
   if (!account.enabled) return { group: 'off', word: 'Stopped' };
@@ -1876,13 +1877,14 @@ function overviewProblems() {
       outside.add(account.id);
       const info = overview.bots?.[account.id];
       const signIn = condition.word === 'Needs sign-in';
+      const startable = operates && !signIn && account.role !== 'pearl_loader';
       const reason = String(account.lastError || info?.loss?.reason || account.statusPayload?.lastDisconnectReason || '').replace(/^Disconnected:\s*/, '');
       problems.push({
         tone: 'bad', icon: 'Bell', account: account.id,
         title: signIn ? `${name} needs a Microsoft sign-in`
           : `${name} ${info?.loss?.kicked ? 'was kicked' : info?.loss ? 'lost connection' : 'is not in the game'}${info?.loss ? ' and has not returned' : ''}`,
         detail: [reason, overviewAgo(info?.loss?.at || info?.lastSeen)].filter(Boolean).join(', ') || 'It should be in the game',
-        button: signIn || !operates ? 'Open bot' : 'Start bot', action: signIn || !operates ? 'bot' : 'start'
+        button: startable ? 'Start bot' : 'Open bot', action: startable ? 'start' : 'bot'
       });
     }
     if (!overviewOnline(account)) continue;
@@ -2247,7 +2249,7 @@ function openAccountMenu(accountId, anchor) {
     ...(secondaryIndex > 0 ? ['move-left'] : []),
     ...(secondaryIndex >= 0 && secondaryIndex < secondaryAccounts.length - 1 ? ['move-right'] : [])
   ];
-  const everyAction=[...orderActions,'edit',...(paused?['resume','stop']:running?['stop','restart']:['start']),...(account.enabled?['reauthorize']:[]),...(account.isDefault?[]:['delete'])];
+  const everyAction=[...orderActions,'edit',...(paused?['resume','stop']:running?['stop','restart']:['start']),...(account.enabled || account.role === 'pearl_loader' ? ['reauthorize'] : []),...(account.isDefault?[]:['delete'])];
   const actions=state.currentUser?.role === 'admin' ? everyAction : everyAction.filter(action => ['start','stop','restart','resume'].includes(action));
   if (!actions.length) return;
   const labels={ 'move-left':'Move left', 'move-right':'Move right' };

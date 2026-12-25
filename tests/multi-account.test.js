@@ -68,6 +68,40 @@ async function main(){
   await manager.shutdown(); assert.equal(firstRuntime.status,'stopped');assert.equal(secondRuntime.status,'stopped');
   const publicStatus=firstRuntime.getStatus(); assert.equal(Object.hasOwn(publicStatus,'authCachePath'),true); assert.equal(publicStatus.authCachePath,undefined,'status never exposes auth-cache path');
 
+  // Microsoft sign-in without entering the game
+  {
+    const flows=[]; let connections=0;
+    const loader={...second,role:'pearl_loader',enabled:false};
+    const signInManager=new BotManager({registry:{get:()=>loader},startDelayMs:0,runtimeFactory:account=>new MinecraftBotRuntime({
+      account,botFactory:()=>{connections+=1;return new EventEmitter();},
+      authflowFactory:options=>{
+        const flow={options,msa:{polling:true}};
+        flow.getMinecraftJavaToken=()=>new Promise((resolve,reject)=>{flow.resolve=resolve;flow.reject=reject;options.onMsaCode({user_code:`CODE${flows.length}`});});
+        flows.push(flow); return flow;
+      }
+    })});
+    const runtime=signInManager.ensureRuntime(second.id);
+    const codes=[]; const signedIn=[];
+    runtime.on('device-code',code=>codes.push(code.user_code)); runtime.on('signed-in',event=>signedIn.push(event.username));
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    await signInManager.signIn(second.id); await signInManager.signIn(second.id); await tick();
+    assert.equal(flows.length,1,'a repeated request joins the sign-in in progress');
+    assert.equal(codes.length,1,'the code reaches the administrator'); assert.equal(runtime.status,'authorizing'); assert.equal(runtime.signingIn,true);
+    flows[0].resolve({profile:{name:'SecondBot'}}); await tick(); await tick();
+    assert.deepEqual(signedIn,['SecondBot']); assert.equal(runtime.status,'stopped'); assert.equal(runtime.signingIn,false);
+
+    void runtime.signIn(); await tick(); await runtime.stop();
+    assert.equal(flows[1].msa.polling,false,'stop calls the sign-in off');
+    assert.throws(()=>flows[1].options.onMsaCode({}),/cancelled/,'a cancelled sign-in asks for no new code');
+    flows[1].reject(new Error('late')); await tick();
+    assert.equal(runtime.status,'stopped','a cancelled sign-in leaves no error');
+
+    void runtime.signIn(); await tick(); flows[2].reject(new Error('timed out')); await tick(); await tick();
+    assert.equal(runtime.status,'error'); assert.match(runtime.lastError,/sign-in failed: timed out/);
+    assert.equal(connections,0,'signing in never connects to the server'); assert.equal(runtime.reconnectTimer,null);
+    await signInManager.shutdown();
+  }
+
   let failedStarts=0;
   const retryRuntime=new MinecraftBotRuntime({account:second,reconnectBackoffMs:1000,botFactory:()=>{
     failedStarts += 1;

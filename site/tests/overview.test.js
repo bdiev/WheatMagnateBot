@@ -202,6 +202,10 @@ function testPage() {
   assert.doesNotMatch(context.overviewBotRow(context.state.accounts[2]), /data-overview-action="start"/, 'the server refuses to start a loader by hand');
   assert.match(context.overviewBotRow(context.state.accounts[1]), /data-overview-action="start"/);
 
+  set([bot('pearls', { role: 'pearl_loader', enabled: false, status: 'authorizing', statusPayload: { authState: 'waiting' } })]);
+  assert.equal(context.overviewProblems()[0].title, 'pearls needs a Microsoft sign-in', 'a new loader waiting for its code is shown');
+  assert.equal(context.overviewProblems()[0].action, 'bot');
+
   set([bot('kick', { status: 'connecting', statusPayload: { connected: false } })], { bots: { kick: { loss: { at: ago(14), kicked: true, reason: 'Server <restart>' }, lastSeen: ago(14) } } });
   let [problem] = context.overviewProblems();
   assert.equal(problem.title, 'kick was kicked and has not returned');
