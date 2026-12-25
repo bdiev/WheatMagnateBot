@@ -12627,8 +12627,9 @@ body.kill-aura-modal-open {
   #tab-admin .admin-player-icon-button { width:36px; min-width:36px; height:36px; min-height:36px; margin:0 -5px; }
   .admin-player-card-actions { grid-column:6; grid-row:1; height:22px; margin-top:-16px; }
   .admin-player-card-tags { grid-column:3 / -1; grid-row:3; padding:4px 0 0; }
-  /* Without tags the plus is left out: tags are also set under Edit in the row menu */
-  .admin-player-card-tags:has(> .admin-player-tag-add:only-child) { display:none; }
+  /* Without tags the plus sits beside the menu button and takes no row of its own */
+  .admin-player-card-tags:has(> .admin-player-tag-add:only-child) { z-index:1; grid-column:5; grid-row:1; justify-self:end; height:22px; padding:0; }
+  .admin-player-card:has(.admin-player-tag-add:only-child) .admin-player-card-main { padding-right:42px; }
   .admin-player-card-tags .admin-player-tag,#tab-admin .admin-player-tag-add { min-height:30px; }
   #tab-admin .admin-player-tag-add { width:36px; }
   #tab-admin .admin-player-tag.is-removable button { padding:3px 4px 3px 10px; }
@@ -12657,6 +12658,8 @@ body.kill-aura-modal-open {
   .admin-player-card-menu summary { width:38px; }
   #tab-admin .admin-player-icon-button { width:30px; min-width:30px; margin:0 -4px; }
   .admin-player-stat { font-size:11px; }
+  .admin-player-card-tags:has(> .admin-player-tag-add:only-child) { grid-column:3 / -1; grid-row:3; justify-self:start; height:auto; padding:4px 0 0; }
+  .admin-player-card:has(.admin-player-tag-add:only-child) .admin-player-card-main { padding-right:0; }
   .admin-player-stat.is-messages span::after { content:none; }
 }
 

@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_VERSION = '457';
+const CACHE_VERSION = '458';
 const CACHE_NAME = `wheatmagnatebot-v${CACHE_VERSION}`;
 const APP_SHELL = [
   '/',
