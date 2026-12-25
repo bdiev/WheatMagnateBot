@@ -23,7 +23,7 @@ assert.match(app,/role:data\.get\('role'\)/);
 assert.match(app,/if \(Object\.keys\(pearlHatches\)\.length\) patch\.pearlHatches = pearlHatches;/,'only changed bases are saved');
 assert.doesNotMatch(server,/Only one bot can have the Pearl Loader role/,'there can be a Pearl Loader per base');
 assert.match(server,/already uses the word/,'two loaders cannot share a word');
-for (const file of ['101_pearl_loader_bases.sql']) {
+for (const file of ['101_pearl_loader_bases.sql','104_pearl_loader_ready_time.sql']) {
   assert.equal(fs.readFileSync(path.join(root,'database','migrations',file),'utf8'),fs.readFileSync(path.join(root,'site','migrations',file),'utf8'),
     `the bot and site must install the same ${file}`);
 }

@@ -37,6 +37,10 @@ const READY_CONFIRMATIONS = Object.freeze([
 ]);
 const PEARL_SEARCH_RADIUS = 2;
 const READY_TIMEOUT_MS = 2 * 60_000;
+// The player is asked once more this long before the loader gives up waiting
+const READY_REMINDER_MS = 30_000;
+// Fewer timed requests than this say too little about the usual wait
+const MIN_READY_SAMPLES = 3;
 const MAX_TIMELINE_ENTRIES = 100;
 const PEARL_RELOAD_REMINDERS = Object.freeze([
   'Remember to throw a new ender pearl.',
@@ -292,6 +296,37 @@ function commandFor(account, command) {
   return command === 'load' ? keyword : `${command} ${keyword}`;
 }
 
+// "about 40 seconds" for the usual wait, rounded so it does not look exact
+function waitText(ms) {
+  const seconds = Math.max(5, Math.round(ms / 5_000) * 5);
+  if (seconds < 90) return `about ${seconds} seconds`;
+  return `about ${Math.round(seconds / 60)} minutes`;
+}
+
+// Stages after the player confirmed: the pearl may already be used up
+const PULLING_STAGES = Object.freeze(['closing', 'waiting_visibility', 'opening', 'awaiting_new_pearl']);
+
+// What the player hears about a failed request; the technical error itself
+// stays in the system log
+function playerErrorMessage(error, account, stage = null) {
+  const text = String(error?.message || error || '');
+  const name = loaderName(account);
+  if (/sign-in is not finished/i.test(text)) return `${name} is not signed in yet. Ask an administrator to finish its sign-in.`;
+  if (/not a trapdoor|trapdoor is no longer available/i.test(text)) {
+    return `There is no trapdoor at your saved pearl hatch coordinates${atBase(account)}. Ask an administrator to check them.`;
+  }
+  if (PULLING_STAGES.includes(stage)) {
+    return `Something went wrong while ${name} was pulling you in. If you were not teleported, whisper "${commandFor(account, 'check')}" to see if your pearl is still there.`;
+  }
+  if (/did not join|disconnected|became (?:stopped|paused|error)|connection changed/i.test(text)) {
+    return `${name} could not stay connected to the server. Your pearl was not touched, try again in a minute.`;
+  }
+  if (/could not approach|navigation|pathfinder/i.test(text)) {
+    return `${name} could not reach your pearl chamber${atBase(account)}. Your pearl was not touched. Ask an administrator to check the way to it.`;
+  }
+  return `${name} ran into a problem. Try again in a minute; if it keeps happening, ask an administrator.`;
+}
+
 function createPearlLoaderFeature({
   pool,
   getRegistry,
@@ -300,6 +335,7 @@ function createPearlLoaderFeature({
   log = () => {},
   connectionTimeoutMs = 90_000,
   readyTimeoutMs = READY_TIMEOUT_MS,
+  readyReminderMs = READY_REMINDER_MS,
   visibilityTimeoutMs = 15 * 60_000,
   visibilityDistance = 32,
   visibilityPollMs = 250,
@@ -367,16 +403,39 @@ function createPearlLoaderFeature({
   // Counted separately from the system log, which expires under retention.
   function recordRequest(job, outcome, finishedAt) {
     Promise.resolve().then(() => pool.query(`
-      INSERT INTO pearl_loader_requests (username,account_id,outcome,started_at,finished_at,duration_ms)
-      VALUES ($1,$2,$3,$4,$5,$6)
+      INSERT INTO pearl_loader_requests (username,account_id,outcome,started_at,finished_at,duration_ms,ready_ms)
+      VALUES ($1,$2,$3,$4,$5,$6,$7)
     `, [
       String(job.username || '?').slice(0, 32),
       job.accountId || null,
       outcome,
       job.startedAt,
       finishedAt.toISOString(),
-      finishedAt.getTime() - new Date(job.startedAt).getTime()
+      finishedAt.getTime() - new Date(job.startedAt).getTime(),
+      job.readyMs
     ])).catch(error => console.error('[PearlLoader] Could not record the request:', error.message));
+  }
+
+  // How long this loader usually takes to get ready at a pearl: the median of
+  // its latest requests, or null while there are too few of them
+  async function usualReadyMs(accountId) {
+    try {
+      const result = await pool.query(`
+        SELECT COUNT(*)::int AS ready_samples,
+               PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ready_ms) AS usual_ready_ms
+        FROM (
+          SELECT ready_ms FROM pearl_loader_requests
+          WHERE account_id=$1 AND ready_ms IS NOT NULL
+          ORDER BY finished_at DESC LIMIT 20
+        ) latest
+      `, [accountId]);
+      const row = result?.rows?.[0];
+      const usual = Number(row?.usual_ready_ms);
+      return Number(row?.ready_samples) >= MIN_READY_SAMPLES && usual > 0 ? usual : null;
+    } catch (error) {
+      console.error('[PearlLoader] Could not read the usual wait:', error.message);
+      return null;
+    }
   }
 
   // A player who asked another of our bots hears back from that bot
@@ -1001,6 +1060,7 @@ function createPearlLoaderFeature({
   function clearJobTimers(job) {
     if (!job) return;
     clearTimer(job.readyTimer);
+    clearTimer(job.readyReminderTimer);
     clearTimer(job.visibilityTimer);
     clearTimer(job.visibilityDeadlineTimer);
     clearTimer(job.scanTimer);
@@ -1010,6 +1070,7 @@ function createPearlLoaderFeature({
     job.pearlWaitTimer = null;
     job.pearlWaitDeadlineTimer = null;
     job.readyTimer = null;
+    job.readyReminderTimer = null;
     job.visibilityTimer = null;
     job.visibilityDeadlineTimer = null;
     if (job.runtime && job.onRuntimeEnd) job.runtime.off?.('end', job.onRuntimeEnd);
@@ -1030,7 +1091,7 @@ function createPearlLoaderFeature({
       stage: job.stage,
       error: error?.message || String(error)
     });
-    if (notify) await tellPrimary(job.username, `Pearl Loader unavailable: ${error?.message || String(error)}`).catch(() => {});
+    if (notify) await tellPrimary(job.username, playerErrorMessage(error, laneAccount, job.stage)).catch(() => {});
     advanceQueue();
   }
 
@@ -1148,8 +1209,10 @@ function createPearlLoaderFeature({
       if (!next) return;
       clearTimer(next.timer);
       void tellPrimary(next.username, `Your turn: ${loaderName(laneAccount)} is on its way to your pearl.`).catch(() => {});
-      void begin(next.username, next.mode).catch(error =>
-        tellPrimary(next.username, `Pearl Loader unavailable: ${error?.message || String(error)}`).catch(() => {}));
+      void begin(next.username, next.mode, { announced:true }).catch(error => {
+        console.error('[PearlLoader] Queued request failed:', error?.message || error);
+        return tellPrimary(next.username, playerErrorMessage(error, laneAccount)).catch(() => {});
+      });
     }, 0);
   }
 
@@ -1280,8 +1343,9 @@ function createPearlLoaderFeature({
   }
 
   // account and loaders: as the whisper that asked found them; a queued
-  // request looks them up again when its turn comes
-  async function begin(username, mode = 'load', { account:knownAccount = null, loaders:knownLoaderList = null } = {}) {
+  // request looks them up again when its turn comes. announced: the player has
+  // already been told that the loader is on its way.
+  async function begin(username, mode = 'load', { account:knownAccount = null, loaders:knownLoaderList = null, announced = false } = {}) {
     const key = String(username || '').toLowerCase();
     if (knownAccount) laneAccount = knownAccount;
     if (activeJob) {
@@ -1302,6 +1366,8 @@ function createPearlLoaderFeature({
       timeline: [],
       runtime: null,
       readyTimer: null,
+      readyReminderTimer: null,
+      readyMs: null,
       visibilityTimer: null,
       visibilityDeadlineTimer: null,
       aimPromise: null,
@@ -1344,6 +1410,13 @@ function createPearlLoaderFeature({
       });
       reportingJob = job;
       note(job, 'info', mode === 'check' ? 'Pearl check requested; connecting the loader.' : 'Load requested; connecting the loader.');
+      // Sent before the loader joins, so that "/r" still answers the loader's own whisper
+      if (!announced) {
+        const usual = await usualReadyMs(account.id);
+        await tellPrimary(job.username, `${loaderName(account)} is on its way to your pearl${usual ? `, usually ${waitText(usual)}` : ''}.`).catch(() => {});
+        if (activeJob !== job) return;
+        if (job.cancelRequested) { await cancelJob(job); return; }
+      }
       // Still in game after the previous player in the queue: no reconnect
       const warm = dropWarmLoader({ stop:false });
       const reuse = warm && warm.accountId === account.id && warm.runtime === manager.get(account.id) &&
@@ -1398,6 +1471,20 @@ function createPearlLoaderFeature({
       }
       job.stage = 'aiming';
       sendPrivateWhisper(loaderBot, job.username, pickReadyPrompt());
+      if (!reuse) job.readyMs = Date.now() - new Date(job.startedAt).getTime();
+      if (readyReminderMs > 0 && readyTimeoutMs > readyReminderMs) {
+        job.readyReminderTimer = setTimer(() => {
+          job.readyReminderTimer = null;
+          if (activeJob !== job || !['aiming','awaiting_yes'].includes(job.stage)) return;
+          try {
+            sendPrivateWhisper(job.runtime?.bot, job.username,
+              `Still waiting for you! Reply "/r yes" in the next ${Math.round(readyReminderMs / 1_000)} seconds or I will leave.`);
+          } catch (error) {
+            note(job, 'warn', 'Could not send the confirmation reminder.', { error:error?.message || String(error) });
+          }
+        }, readyTimeoutMs - readyReminderMs);
+        job.readyReminderTimer?.unref?.();
+      }
       job.readyTimer = setTimer(() => {
         if (activeJob !== job || !['aiming','awaiting_yes'].includes(job.stage)) return;
         job.readyTimer = null;
@@ -1439,7 +1526,9 @@ function createPearlLoaderFeature({
     }
     if (!isReadyConfirmation(message)) return false;
     clearTimer(job.readyTimer);
+    clearTimer(job.readyReminderTimer);
     job.readyTimer = null;
+    job.readyReminderTimer = null;
     if (job.stage === 'aiming') {
       try { await job.aimPromise; }
       catch (error) { await failJob(job, error); return true; }
@@ -1619,7 +1708,11 @@ function createPearlLoaderFeature({
     // "cancel" is only taken from someone queued or being served; anyone else's goes on as a whisper
     if (command === 'cancel') return cancelRequests(username, keyword);
     try { await request(username, command, keyword); }
-    catch (error) { await tellPrimary(username, `Pearl Loader unavailable: ${error?.message || String(error)}`).catch(() => {}); }
+    catch (error) {
+      console.error('[PearlLoader] Request failed:', error?.message || error);
+      const account = keyword ? (loaderCache?.list || []).find(item => keywordOf(item) === keyword) : null;
+      await tellPrimary(username, playerErrorMessage(error, account)).catch(() => {});
+    }
     return true;
   }
 
@@ -1670,6 +1763,8 @@ module.exports = {
   READY_CONFIRMATIONS,
   READY_PROMPTS,
   READY_TIMEOUT_MS,
+  playerErrorMessage,
+  waitText,
   cleanWhisperText,
   createPearlLoaderFeature,
   GoalLookAtTrapdoor,

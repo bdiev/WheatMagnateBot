@@ -1,9 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
 const { EventEmitter } = require('node:events');
 const { Vec3 } = require('vec3');
-const { CHAMBER_SCAN_MAX_AGE_MS, createPearlLoaderFeature, GoalLookAtTrapdoor, hasEnderPearlNear, isReadyConfirmation, PEARL_RELOAD_REMINDERS, pickPearlReloadReminder, pickReadyPrompt, READY_PROMPTS, READY_TIMEOUT_MS, trapdoorInteraction } = require('../features/pearlLoader');
+const { CHAMBER_SCAN_MAX_AGE_MS, createPearlLoaderFeature, GoalLookAtTrapdoor, hasEnderPearlNear, isReadyConfirmation, PEARL_RELOAD_REMINDERS, pickPearlReloadReminder, pickReadyPrompt, playerErrorMessage, READY_PROMPTS, READY_TIMEOUT_MS, trapdoorInteraction, waitText } = require('../features/pearlLoader');
 const { createModulesForBot } = require('../site/accounts/module-registry');
 const { MinecraftBotRuntime } = require('../site/accounts/minecraft-bot-runtime');
 
@@ -191,7 +194,8 @@ async function testCompleteCycle() {
   assert.deepEqual(taskStates,['pearl_loader','idle']);
   assert.equal(stopped,1,'the Loader must disconnect after completing the request');
   assert.equal(runtime.stopReason,'Pearl Loader request complete');
-  assert.deepEqual(primaryReplies,[]);
+  assert.deepEqual(primaryReplies,[{username:'bdiev_',message:'Pearl Loader is on its way to your pearl.'}],
+    'the player hears at once that the loader is coming, without a guess at the wait');
   assert.equal(logs.length,1,'a whole Pearl Loader request writes exactly one system log');
   assert.equal(logs[0].level,'info');
   assert.equal(logs[0].message,'Pearl Loader completed the hatch cycle for bdiev_.');
@@ -381,8 +385,9 @@ async function testNavigationTimeout() {
   assert.equal(pathStops,0,'an asynchronous stop must not leak into the following retry');
   assert.equal(runtimeStops,1,'the loader disconnects instead of remaining AFK after navigation failure');
   assert.deepEqual(chats,[],'the ready prompt is never sent before reaching the hatch');
-  assert.match(replies[0].message,/could not approach the trapdoor/i);
-  assert.doesNotMatch(replies[0].message,/3404517|674964/,'navigation errors must not expose hatch coordinates');
+  assert.equal(replies.at(-1).message,
+    'Pearl Loader could not reach your pearl chamber. Your pearl was not touched. Ask an administrator to check the way to it.');
+  assert.doesNotMatch(replies.at(-1).message,/3404517|674964/,'navigation errors must not expose hatch coordinates');
   assert.deepEqual(topStatus(feature),{active:false});
 }
 
@@ -421,7 +426,7 @@ async function testFalseNavigationSuccessIsRejected() {
   await feature.handlePrimaryWhisper('StillFarAway','Load');
   assert.equal(gotos,2,'a false successful goto must be retried');
   assert.equal(pathStops,2);
-  assert.match(replies[0].message,/stopped before reaching an interactable side/i);
+  assert.match(replies.at(-1).message,/could not reach your pearl chamber/);
   assert.deepEqual(topStatus(feature),{active:false});
 }
 
@@ -690,6 +695,118 @@ async function testReadyConfirmationTimeout() {
   assert.equal(runtime.stopReason,'Pearl Loader request ended');
 }
 
+async function testReadyReminder() {
+  async function run(answer) {
+    const chats = [];
+    const bot = {
+      entity:{position:new Vec3(9,64,-20),eyeHeight:1.62},
+      entities:{pearl:{name:'ender_pearl',position:new Vec3(10.5,64.5,-19.5)}},
+      world:{raycast:() => ({position:new Vec3(10,64,-20)})},
+      pathfinder:{setMovements() {},async goto() {}},
+      async waitForChunksToLoad() {},
+      // Already closed: confirming clicks nothing
+      blockAt:() => ({name:'oak_trapdoor',position:new Vec3(10,64,-20),getProperties:() => ({open:false,facing:'west',half:'bottom'})}),
+      canSeeBlock:() => true,
+      async lookAt() {},
+      chat:message => chats.push(message)
+    };
+    const runtime = new EventEmitter();
+    runtime.bot = bot;
+    runtime.assignTask = () => {};
+    runtime.stop = async () => { runtime.bot = null; };
+    const feature = createPearlLoaderFeature({
+      pool:{query:async () => ({rows:[{username:'bdiev_',pearl_hatch_x:10,pearl_hatch_y:64,pearl_hatch_z:-20}]})},
+      getRegistry:() => ({load:async () => {},list:() => [loaderAccount]}),
+      getManager:() => ({get:() => runtime,recreate:async () => {}}),
+      movementsFactory:() => ({}),
+      navigationSettleMs:1,
+      readyTimeoutMs:200,
+      readyReminderMs:100
+    });
+    await feature.handlePrimaryWhisper('bdiev_','Load');
+    if (answer) await feature.handleLoaderWhisper(loaderAccount.id,'bdiev_',answer);
+    await delay(300);
+    feature.dispose();
+    return withReadyPrompt(chats);
+  }
+  const [silent, confirmed, cancelled] = await Promise.all([run(null), run('yes'), run('cancel')]);
+  assert.equal(silent.length,3);
+  assert.match(silent[1],/Still waiting for you! Reply "\/r yes"/,'a silent player is asked once more');
+  assert.match(silent[2],/I did not receive an answer/,'and then the loader leaves');
+  assert.ok(!confirmed.some(line => /Still waiting/.test(line)),'no reminder after the answer');
+  assert.ok(!cancelled.some(line => /Still waiting/.test(line)),'no reminder after cancelling');
+}
+
+function testPlayerErrorMessages() {
+  const vandora = { ...loaderAccount,pearlKeyword:'vandora' };
+  const say = (message, stage) => playerErrorMessage(new Error(message),vandora,stage);
+  assert.match(say('its Microsoft sign-in is not finished yet.','lookup'),/not signed in yet/);
+  assert.match(say('Pearl Loader did not join the server in time.','connecting'),/could not stay connected.*not touched/);
+  assert.match(say('Pearl Loader could not approach the trapdoor after 2 attempts: The configured Pearl Loader block is not a trapdoor.','navigating'),
+    /no trapdoor at your saved pearl hatch coordinates at "vandora"/,'the cause wins over the failed walk');
+  const pulling = say('Pearl Loader disconnected: socketClosed','waiting_visibility');
+  assert.match(pulling,/whisper "check vandora"/);
+  assert.doesNotMatch(pulling,/not touched/,'after "yes" the pearl may be gone');
+  assert.match(say('Something odd: {"code":42}','lookup'),/ran into a problem/);
+  assert.doesNotMatch(say('Something odd: {"code":42}','lookup'),/42/,'unknown errors do not leak to the player');
+  assert.equal(waitText(41_000),'about 40 seconds');
+  assert.equal(waitText(1_000),'about 5 seconds');
+  assert.equal(waitText(118_000),'about 2 minutes');
+}
+
+// The usual wait is worked out by a real Postgres from the recorded requests
+async function testUsualWait() {
+  const db = new PGlite();
+  const migrations = path.join(__dirname,'../database/migrations');
+  for (const file of ['062_pearl_loader_requests.sql','082_pearl_loader_cancelled.sql','104_pearl_loader_ready_time.sql']) {
+    await db.exec(fs.readFileSync(path.join(migrations,file),'utf8'));
+  }
+  const addRequest = (accountId, readyMs) => db.query(
+    "INSERT INTO pearl_loader_requests (username,account_id,outcome,ready_ms) VALUES ('x',$1,'completed',$2)",[accountId,readyMs]);
+  await addRequest(loaderAccount.id,20_000);
+  await addRequest(loaderAccount.id,40_000);
+  await addRequest(loaderAccount.id,null);
+  await addRequest('00000000-0000-4000-8000-000000000009',500_000);
+  const replies = [];
+  const bot = {
+    entity:{position:new Vec3(9,64,-20),eyeHeight:1.62},
+    entities:{pearl:{name:'ender_pearl',position:new Vec3(10.5,64.5,-19.5)}},
+    world:{raycast:() => ({position:new Vec3(10,64,-20)})},
+    pathfinder:{setMovements() {},async goto() {}},
+    async waitForChunksToLoad() {},
+    blockAt:() => ({name:'oak_trapdoor',position:new Vec3(10,64,-20),getProperties:() => ({open:true,facing:'west',half:'bottom'})}),
+    canSeeBlock:() => true,
+    async lookAt() {},
+    chat() {}
+  };
+  const runtime = new EventEmitter();
+  runtime.assignTask = () => {};
+  runtime.stop = async () => { runtime.bot = null; };
+  const feature = createPearlLoaderFeature({
+    pool:{query:async (sql,params) => /pearl_loader_requests/.test(sql) ? db.query(sql,params)
+      : {rows:[{username:'bdiev_',pearl_hatch_x:10,pearl_hatch_y:64,pearl_hatch_z:-20}]}},
+    getRegistry:() => ({load:async () => {},list:() => [loaderAccount]}),
+    getManager:() => ({get:() => runtime,recreate:async () => { runtime.bot = bot; }}),
+    sendPrimaryWhisper:async (username,message) => replies.push(message),
+    movementsFactory:() => ({}),
+    navigationSettleMs:1
+  });
+  await feature.handlePrimaryWhisper('bdiev_','load');
+  assert.equal(replies.at(-1),'Pearl Loader is on its way to your pearl.','two timed requests are too few');
+  await feature.handlePrimaryWhisper('bdiev_','cancel');
+  await delay(50);
+  const saved = await db.query("SELECT ready_ms FROM pearl_loader_requests WHERE outcome='cancelled'");
+  assert.equal(saved.rows.length,1);
+  assert.ok(Number.isInteger(saved.rows[0].ready_ms),'the time to get ready is recorded');
+  await db.query("DELETE FROM pearl_loader_requests WHERE outcome='cancelled'");
+  await addRequest(loaderAccount.id,60_000);
+  await feature.handlePrimaryWhisper('bdiev_','load');
+  assert.equal(replies.at(-1),'Pearl Loader is on its way to your pearl, usually about 40 seconds.',
+    'the median of this loader only');
+  feature.dispose();
+  await db.close();
+}
+
 async function testQueue() {
   const replies = [];
   const chats = [];
@@ -955,7 +1072,7 @@ async function testChamberScanAnswersPearl() {
   await feature.handlePrimaryWhisper('Bob','pearl');
   await feature.handlePrimaryWhisper('alice','PEARL');
   assert.equal(starts,1,'"pearl" is answered from the scan; the loader does not connect');
-  assert.deepEqual(replies,[
+  assert.deepEqual(replies.filter(reply => !/on its way/.test(reply.message)),[
     {username:'Bob',message:'Your ender pearl is not set (checked less than a minute ago). Whisper "check" to have it looked at now.'},
     {username:'alice',message:'Your ender pearl is set (checked less than a minute ago). Whisper "load" when you need it.'}
   ]);
@@ -1178,6 +1295,9 @@ async function testSeveralBases() {
   await testPearlCheckRecheckAndWhisperEcho();
   await testConnectionRetry();
   await testReadyConfirmationTimeout();
+  await testReadyReminder();
+  testPlayerErrorMessages();
+  await testUsualWait();
   await testQueue();
   testEnderPearlRadius();
   await testMissingCoordinates();
