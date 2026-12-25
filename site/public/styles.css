@@ -7298,14 +7298,23 @@ button.player-activity-cell.is-selected:active:not(:disabled) {
 .admin-player-card-tags { display:flex; align-items:center; gap:5px; flex-wrap:wrap; min-width:0; padding:6px 0; }
 .admin-player-tag { display:inline-flex; align-items:center; min-height:22px; padding:3px 7px; border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line)); border-radius:2px; color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--panel)); font-size:11px; font-weight:800; }
 .admin-player-tag.is-new-player { flex:none; color:#27c986; background:color-mix(in srgb,#27c986 15%,var(--panel)); }
-#tab-admin button.admin-player-tag { border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line)); border-radius:2px; padding:3px 7px; min-height:22px; color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--panel)); font-size:11px; }
-#tab-admin button.admin-player-tag,#tab-admin .admin-player-tag-add { min-width:0; box-shadow:none; line-height:1.2; cursor:pointer; transform:none; }
-#tab-admin button.admin-player-tag:hover { border-color:var(--accent); color:var(--accent); background:color-mix(in srgb,var(--accent) 24%,var(--panel)); box-shadow:none; transform:none; }
+/* In the table a tag is two buttons: its name shows the players with it, the cross takes it off */
+.admin-player-tag.is-removable { align-items:stretch; max-width:100%; padding:0; }
+#tab-admin .admin-player-tag.is-removable button { min-width:0; min-height:0; border:0; border-radius:0; padding:3px 3px 3px 7px; color:inherit; background:none; box-shadow:none; font-size:inherit; font-weight:inherit; line-height:1.2; cursor:pointer; transform:none; }
+#tab-admin .admin-player-tag.is-removable button:hover { background:color-mix(in srgb,var(--accent) 24%,transparent); }
+#tab-admin .admin-player-tag.is-removable .admin-player-tag-remove { flex:none; width:20px; padding:0; font-size:14px; opacity:.65; }
+#tab-admin .admin-player-tag.is-removable .admin-player-tag-remove:hover,#tab-admin .admin-player-tag.is-removable .admin-player-tag-remove:focus-visible { color:#ef7373; background:color-mix(in srgb,#ef7373 18%,transparent); opacity:1; }
+#tab-admin .admin-player-tag-add { min-width:0; box-shadow:none; line-height:1.2; cursor:pointer; transform:none; }
 #tab-admin .admin-player-tag-add { width:24px; min-height:22px; border:1px dashed var(--line); border-radius:2px; padding:0; color:var(--muted); background:none; font-size:14px; font-weight:800; }
 #tab-admin .admin-player-tag-add:hover { border-color:var(--accent); color:var(--text); background:none; box-shadow:none; transform:none; }
 #tab-admin .admin-players-filters button,#tab-admin .admin-players-head button,#tab-admin .admin-player-card button { text-shadow:none; }
 .admin-player-tag-form { margin:0; }
-.admin-player-tag-form input { width:120px; min-height:26px; border:1px solid var(--accent); border-radius:2px; padding:0 7px; color:var(--text); background:var(--panel); font:inherit; font-size:12px; outline:none; }
+.admin-player-tag-form input { width:140px; min-height:26px; border:1px solid var(--accent); border-radius:2px; padding:0 7px; color:var(--text); background:var(--panel); font:inherit; font-size:12px; outline:none; }
+.admin-player-tag-list { position:fixed; inset:auto; box-sizing:border-box; width:210px; max-width:calc(100vw - 16px); margin:0; padding:4px; overflow-y:auto; overscroll-behavior:contain; border:2px solid var(--line); border-radius:var(--button-radius); color:var(--text); background:var(--panel); box-shadow:var(--shadow); }
+#tab-admin .admin-player-tag-list button { display:flex; justify-content:space-between; gap:10px; width:100%; min-width:0; min-height:32px; border:0; border-radius:2px; padding:4px 8px; color:var(--text); background:transparent; box-shadow:none; font-size:13px; font-weight:600; text-align:left; transform:none; }
+#tab-admin .admin-player-tag-list button:hover,#tab-admin .admin-player-tag-list button[aria-selected="true"] { background:color-mix(in srgb,var(--accent) 20%,var(--panel)); }
+.admin-player-tag-list span { overflow:hidden; min-width:0; line-height:1.3; text-overflow:ellipsis; }
+.admin-player-tag-list b { flex:none; color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
 .admin-player-stat { min-width:0; font-size:13px; font-weight:500; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .admin-player-stat small { display:none; }
 .admin-player-card.is-online .is-last-seen span { color:#1f9d69; }
@@ -12622,8 +12631,10 @@ body.kill-aura-modal-open {
   .admin-player-card-tags:has(> .admin-player-tag-add:only-child) { display:none; }
   .admin-player-card-tags .admin-player-tag,#tab-admin .admin-player-tag-add { min-height:30px; }
   #tab-admin .admin-player-tag-add { width:36px; }
-  #tab-admin button.admin-player-tag { padding:3px 10px; }
-  .admin-player-tag-form input { min-height:36px; font-size:16px; }
+  #tab-admin .admin-player-tag.is-removable button { padding:3px 4px 3px 10px; }
+  #tab-admin .admin-player-tag.is-removable .admin-player-tag-remove { width:32px; font-size:18px; }
+  .admin-player-tag-form input { width:170px; min-height:36px; font-size:16px; }
+  #tab-admin .admin-player-tag-list button { min-height:44px; font-size:15px; }
   .admin-player-stat { overflow:hidden; grid-row:2; font-size:12px; line-height:18px; text-overflow:ellipsis; }
   .admin-player-stat.is-playtime { grid-column:3; }
   .admin-player-stat.is-messages { grid-column:4; color:var(--muted); }
@@ -14110,12 +14121,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   gap: 10px;
   padding: 12px 18px;
   border-bottom: 2px solid var(--line-soft);
+  container: area-finds / inline-size;
 }
 
 /* The kinds of find as inventory tiles: the kind's item, its name and how many there are */
 .area-explorer-kinds {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 8px;
   scrollbar-width: none;
 }
@@ -14190,6 +14202,19 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 .area-explorer-kind-tab:focus-visible { outline: 2px solid var(--tab-color); outline-offset: 2px; }
+
+/* Less room: a small icon beside the name, and the number gets the whole second line */
+@container area-finds (max-width: 1240px) {
+  .area-explorer-kinds { gap: 6px; }
+  .area-explorer-kind-tab { grid-template-columns: 16px minmax(0, 1fr); gap: 2px 5px; padding: 7px 8px; }
+  .area-explorer-kind-tab img { grid-row: 1; width: 16px; height: 16px; }
+  .area-explorer-kind-tab-label { font-size: 12px; }
+  .area-explorer-kind-tab-count { grid-column: 1 / -1; }
+}
+
+@container area-finds (max-width: 940px) {
+  .area-explorer-kinds { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 
 .area-explorer-filters input[type="search"],
 .area-explorer-token-form input {

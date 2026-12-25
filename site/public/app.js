@@ -14305,7 +14305,7 @@ function adminPlayerCardMarkup(player) {
             ? `<span class="admin-player-icon-button uuid-copy" role="button" tabindex="0" data-copy-uuid="${uuid}" title="Copy UUID ${uuid}" aria-label="Copy UUID of ${username}">${ADMIN_PLAYER_COPY_ICON}</span>`
             : `<span class="admin-player-no-uuid" title="Legacy profile ID ${escapeHtml(player.id)}">No UUID</span>`}
         </div>
-        <div class="admin-player-card-tags" role="cell">${tags.map(tag => `<button class="admin-player-tag" type="button" data-admin-player-action="filter-tag" data-player-key="${identityKey}" data-tag="${escapeHtml(tag)}" title="Show players with this tag">${escapeHtml(tag)}</button>`).join('')}<button class="admin-player-tag-add" type="button" data-admin-player-action="tag" data-player-key="${identityKey}" title="Add a tag" aria-label="Add a tag to ${username}">+</button></div>
+        <div class="admin-player-card-tags" role="cell">${tags.map(tag => `<span class="admin-player-tag is-removable"><button type="button" data-admin-player-action="filter-tag" data-player-key="${identityKey}" data-tag="${escapeHtml(tag)}" title="Show players with this tag">${escapeHtml(tag)}</button><button class="admin-player-tag-remove" type="button" data-admin-player-action="remove-tag" data-player-key="${identityKey}" data-tag="${escapeHtml(tag)}" title="Remove this tag" aria-label="Remove the tag ${escapeHtml(tag)} from ${username}">&times;</button></span>`).join('')}<button class="admin-player-tag-add" type="button" data-admin-player-action="tag" data-player-key="${identityKey}" title="Add a tag" aria-label="Add a tag to ${username}">+</button></div>
         ${Object.entries(stats).map(([name, [text, title]]) => `<div class="admin-player-stat is-${name}" role="cell"><small>${labels[name]}</small><span data-admin-player-stat="${name}" title="${escapeHtml(title)}">${escapeHtml(text)}</span></div>`).join('')}
         <div class="admin-player-card-actions" role="cell">
           <details class="admin-player-card-menu">
@@ -14544,25 +14544,86 @@ async function submitAdminPlayersBulk(event) {
   }
 }
 
-// "+" turns into a small input in the row: Enter adds the tag, Escape closes it
+// The tags in use that the player does not have yet, narrowed by the typed text.
+// A text that is no tag yet is offered as a new one.
+function adminPlayerTagChoices(player, text) {
+  const query = text.trim().toLowerCase();
+  const own = new Set((player.tags || []).map(tag => tag.toLowerCase()));
+  const known = [...(state.adminPlayersSummary?.tags || [])];
+  if (!known.some(item => item.tag.toLowerCase() === 'bot')) known.unshift({ tag: 'bot', players: 0 });
+  const choices = known.filter(item => !own.has(item.tag.toLowerCase()) && item.tag.toLowerCase().includes(query));
+  if (query && !own.has(query) && !known.some(item => item.tag.toLowerCase() === query)) {
+    choices.push({ tag: text.trim(), isNew: true });
+  }
+  return choices;
+}
+
+// "+" turns into a small input in the row with the existing tags listed under it:
+// a click or Enter adds the tag, Escape closes it
 function openAdminPlayerTagInput(button, player) {
   const form = document.createElement('form');
   form.className = 'admin-player-tag-form';
-  form.innerHTML = `<input type="text" maxlength="32" autocomplete="off" list="adminPlayerTagOptions" placeholder="Tag, Enter" aria-label="New tag for ${escapeHtml(player.username)}">`;
+  form.innerHTML = `<input type="text" maxlength="32" autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="adminPlayerTagList" placeholder="New or existing" aria-label="New tag for ${escapeHtml(player.username)}">
+    <div id="adminPlayerTagList" class="admin-player-tag-list" popover="manual" role="listbox" aria-label="Existing tags"></div>`;
   const input = form.firstElementChild;
-  const close = () => { if (form.isConnected) form.replaceWith(button); };
-  input.addEventListener('blur', () => { if (!input.readOnly) close(); });
-  input.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    event.stopPropagation();
-    close();
-    button.focus({ preventScroll: true });
-  });
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const tag = input.value.trim();
-    if (!tag || input.readOnly) return;
+  const list = form.lastElementChild;
+  const listeners = new AbortController();
+  let choices = [];
+  let active = -1;
+
+  const hideList = () => {
+    if (list.isConnected && list.matches(':popover-open')) list.hidePopover();
+    input.setAttribute('aria-expanded', 'false');
+  };
+  const close = () => {
+    listeners.abort();
+    if (form.isConnected) form.replaceWith(button);
+  };
+  // Under the input, or above it when there is more room there (a phone keyboard takes the lower half)
+  const place = () => {
+    if (!form.isConnected) { listeners.abort(); return; }
+    if (!list.matches(':popover-open')) return;
+    const field = input.getBoundingClientRect();
+    const rows = $('#adminPlayersScroller').getBoundingClientRect();
+    const top = window.visualViewport?.offsetTop || 0;
+    const bottom = top + (window.visualViewport?.height || innerHeight);
+    const below = bottom - field.bottom - 12;
+    const above = field.top - top - 12;
+    const wanted = Math.min(260, list.scrollHeight + 4);
+    const under = below >= Math.min(wanted, 180) || below >= above;
+    const height = Math.max(44, Math.min(wanted, under ? below : above));
+    list.style.maxHeight = `${height}px`;
+    list.style.top = `${under ? field.bottom + 4 : field.top - 4 - height}px`;
+    list.style.left = `${Math.max(8, Math.min(field.left, innerWidth - list.offsetWidth - 8))}px`;
+    list.style.visibility = field.bottom <= rows.top || field.top >= rows.bottom ? 'hidden' : '';
+  };
+  const highlight = index => {
+    active = index;
+    [...list.children].forEach((option, position) => option.setAttribute('aria-selected', String(position === active)));
+    const option = list.children[active];
+    if (option) {
+      input.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
+  };
+  const showList = () => {
+    choices = adminPlayerTagChoices(player, input.value);
+    list.innerHTML = choices.map((choice, index) =>
+      `<button id="adminPlayerTagOption${index}" type="button" role="option" tabindex="-1" aria-selected="false" data-tag-choice="${index}"><span>${escapeHtml(choice.isNew ? `New tag "${choice.tag}"` : choice.tag)}</span>${choice.isNew ? '' : `<b>${formatNumber(choice.players)}</b>`}</button>`).join('');
+    highlight(-1);
+    if (!choices.length) { hideList(); return; }
+    if (!list.matches(':popover-open')) list.showPopover();
+    input.setAttribute('aria-expanded', 'true');
+    place();
+  };
+  const addTag = async text => {
+    const typed = text.trim();
+    if (!typed || input.readOnly) return;
+    // The same tag in other letter case is the existing one
+    const tag = state.adminPlayersSummary?.tags.find(item => item.tag.toLowerCase() === typed.toLowerCase())?.tag || typed;
     input.readOnly = true;
+    input.value = tag;
+    hideList();
     try {
       await tagAdminPlayers([String(player.identityKey)], { add: [tag] });
       close();
@@ -14570,9 +14631,55 @@ function openAdminPlayerTagInput(button, player) {
       setAdminPlayersNotice(`Could not add the tag: ${err.message}`, 'error');
       input.readOnly = false;
     }
+  };
+
+  input.addEventListener('blur', () => { if (!input.readOnly) close(); });
+  input.addEventListener('input', showList);
+  input.addEventListener('click', () => { if (!input.readOnly && !list.matches(':popover-open')) showList(); });
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+      button.focus({ preventScroll: true });
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !input.readOnly) {
+      event.preventDefault();
+      if (!list.matches(':popover-open')) showList();
+      if (!choices.length) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      highlight(active < 0 ? (step > 0 ? 0 : choices.length - 1) : (active + step + choices.length) % choices.length);
+    }
   });
+  // The input keeps the focus, so a press on the list does not close it
+  list.addEventListener('mousedown', event => event.preventDefault());
+  list.addEventListener('click', event => {
+    const choice = choices[event.target.closest('[data-tag-choice]')?.dataset.tagChoice];
+    if (choice) addTag(choice.tag);
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    addTag(choices[active]?.tag || input.value);
+  });
+  document.addEventListener('scroll', place, { capture: true, passive: true, signal: listeners.signal });
+  window.addEventListener('resize', place, { signal: listeners.signal });
+  window.visualViewport?.addEventListener('resize', place, { signal: listeners.signal });
   button.replaceWith(form);
   input.focus({ preventScroll: true });
+  // In the last visible row the input may land below the edge of the table
+  input.scrollIntoView({ block: 'nearest' });
+  showList();
+}
+
+// The cross of a tag takes it off at once
+async function removeAdminPlayerTag(button, player) {
+  const { tag } = button.dataset;
+  button.disabled = true;
+  try {
+    await tagAdminPlayers([String(player.identityKey)], { remove: [tag] });
+    showCopyToast(`Removed "${tag}" from ${player.username}.`);
+  } catch (err) {
+    setAdminPlayersNotice(`Could not remove the tag: ${err.message}`, 'error');
+    button.disabled = false;
+  }
 }
 
 // A join or a leave changes one row: the rest of the list stays as it is
@@ -15353,6 +15460,7 @@ async function handleAdminPlayerAction(event) {
   else if (button.dataset.adminPlayerAction === 'delete') openAdminPlayerDelete(player.identityKey);
   else if (button.dataset.adminPlayerAction === 'tag') openAdminPlayerTagInput(button, player);
   else if (button.dataset.adminPlayerAction === 'filter-tag') setAdminPlayersFilter({ tag: button.dataset.tag });
+  else if (button.dataset.adminPlayerAction === 'remove-tag') await removeAdminPlayerTag(button, player);
 }
 
 function renderAdminUsers(users = []) {
