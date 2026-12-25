@@ -8,6 +8,7 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.mixininterface.IVec3d;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.component.DataComponentTypes;
@@ -187,6 +188,14 @@ public class ElytraControl extends Module {
         .build()
     );
 
+    private final Setting<Boolean> setbackRecovery = sgTight.add(new BoolSetting.Builder()
+        .name("setback-recovery")
+        .description("After the server pulls you back, hovers for setback-pause and climbs slower for 10 seconds. Off = the keys keep "
+            + "working right away. Always on while Area Explorer is flying, where a burst of setbacks could end in a kick.")
+        .defaultValue(false)
+        .build()
+    );
+
     private final Setting<Integer> setbackPause = sgTight.add(new IntSetting.Builder()
         .name("setback-pause")
         .description("Ticks to hover still after the server pulls you back, then speed up again from zero. Flying on at once draws "
@@ -194,6 +203,7 @@ public class ElytraControl extends Module {
         .defaultValue(10)
         .range(0, 60)
         .sliderRange(0, 40)
+        .visible(setbackRecovery::get)
         .build()
     );
 
@@ -294,6 +304,9 @@ public class ElytraControl extends Module {
     private int noGlideTicks, airTicks, reopenCooldown;
     /** Ticks since we last sent START_FALL_FLYING: once past the round trip, the glide flag the server echoed back is settled. */
     private int sinceSent = 1000;
+    /** When we last sent it, kept while the module is off, and whether the packet going out now is ours. */
+    private long lastSentMs;
+    private boolean sendingOwn;
     private double velX, velZ;
     /** Auto speed: the speed now, the last speed that drew a setback (0 = none yet), and ticks left holding below it. */
     private double autoSpeedNow, ceiling;
@@ -377,6 +390,8 @@ public class ElytraControl extends Module {
         sinceSent = 1000;
         velX = velZ = 0;
         if (mc.player != null) {
+            // Switched off and on again quickly: the glide flag is still catching up, and a start sent on it would close the elytra
+            if (System.currentTimeMillis() - lastSentMs < 1000) reopenCooldown = roundTripTicks() + ECHO_MARGIN_TICKS;
             Vec3d v = mc.player.getVelocity();
             velX = v.x;
             velZ = v.z;
@@ -433,6 +448,9 @@ public class ElytraControl extends Module {
     @Override
     public void onDeactivate() {
         stopExplorerClimb();
+        // Switched off in the gap of a durability reset: don't leave the elytra closed on the server
+        if (closedFor > 0 && mc.player != null && mc.world != null && canGlideHere()
+            && LivingEntity.canGlideWith(mc.player.getEquippedStack(EquipmentSlot.CHEST), EquipmentSlot.CHEST)) open();
         if (!report.get() || flightTicks < 20) return;
         int seconds = flightTicks / 20;
         info("Flew (highlight)%dm %02ds(default), elytra lost (highlight)%d(default) durability (without the saver: about %d).",
@@ -515,7 +533,8 @@ public class ElytraControl extends Module {
         // Not near the ground: with the elytra closed the server counts fall distance, and a landing in the gap is a fall
         if (durabilitySaver.get() && ++glideTicks >= resetInterval.get()) {
             if (groundNear) stats.resetsSkipped++;
-            else {
+            // Not seen gliding: a "close" could open it instead. Wait for the flag to settle, or for the reopen above
+            else if (mc.player.isGliding()) {
                 close();
                 stats.resets++;
             }
@@ -554,6 +573,26 @@ public class ElytraControl extends Module {
         }
     }
 
+    /**
+     * The game sends its own START_FALL_FLYING when jump is pressed while the glide flag is down, which it is for a moment at
+     * every durability reset. That flips the server's glide out of step with ours: we then fly with the elytra closed there and
+     * get set back. While flying only our own packets go out; otherwise the game's one opens the glide and we take over from it.
+     */
+    @EventHandler
+    private void onSendPacket(PacketEvent.Send event) {
+        if (sendingOwn || mc.player == null || !(event.packet instanceof ClientCommandC2SPacket command)
+            || command.getMode() != ClientCommandC2SPacket.Mode.START_FALL_FLYING) return;
+        if (flying()) {
+            event.cancel();
+            return;
+        }
+        sinceSent = 0;
+        lastSentMs = System.currentTimeMillis();
+        serverGliding = true;
+        glideTicks = noGlideTicks = 0;
+        reopenCooldown = REOPEN_COOLDOWN_TICKS;
+    }
+
     /** The server says what hurt us: a wall (fly_into_wall), a fall, something else. */
     private void onHit(EntityDamageS2CPacket hit) {
         if (!logging.get() || mc.player == null || hit.entityId() != mc.player.getId()) return;
@@ -576,10 +615,11 @@ public class ElytraControl extends Module {
         // Setbacks close together double the pause each time.
         setbackStreak = moduleTicks - lastSetbackTick <= SETBACK_STREAK_TICKS ? Math.min(setbackStreak + 1, 3) : 0;
         lastSetbackTick = moduleTicks;
-        pauseTicks = setbackPause.get() << setbackStreak;
+        boolean recover = setbackRecovery.get() || Modules.get().get(AreaExplorer.class).isActive();
+        pauseTicks = recover ? setbackPause.get() << setbackStreak : 0;
         velX = velZ = 0;
         // Refused while climbing or sinking, not at full horizontal speed: the vertical speed is what's too high here
-        if (!horizontal && Math.abs(velY) > 0.05) {
+        if (recover && !horizontal && Math.abs(velY) > 0.05) {
             verticalScale = Math.max(0.2, verticalScale * 0.7);
             verticalScaleTicks = VERTICAL_SCALE_TICKS;
         }
@@ -616,7 +656,13 @@ public class ElytraControl extends Module {
 
     private void sendFallFlying() {
         sinceSent = 0;
-        mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+        lastSentMs = System.currentTimeMillis();
+        sendingOwn = true;
+        try {
+            mc.player.networkHandler.sendPacket(new ClientCommandC2SPacket(mc.player, ClientCommandC2SPacket.Mode.START_FALL_FLYING));
+        } finally {
+            sendingOwn = false;
+        }
     }
 
     /** What the server's canGlide / checkGliding need besides the elytra. */
