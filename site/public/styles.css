@@ -18755,6 +18755,8 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 .chat-list {
+  /* The script keeps the reader's place itself, the same way in every browser */
+  overflow-anchor: none;
   scrollbar-width: thin;
   scrollbar-color: rgba(233, 233, 225, 0.3) transparent;
 }

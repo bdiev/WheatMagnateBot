@@ -276,6 +276,8 @@ const PLAYER_SKIN_BACKGROUNDS = Object.freeze(
   Array.from({ length:8 }, (_,index) => `/backgrounds/player-skin-scene-${String(index + 1).padStart(2,'0')}.webp`)
 );
 const CHAT_HISTORY_LIMIT = 500;
+// Older messages come in smaller pages: a phone builds them without a visible pause
+const CHAT_OLDER_LIMIT = 200;
 const CHILD_AI_MOBILE_STYLE_BATCH = 40;
 const NEW_PLAYERS_PAGE_SIZE = 24;
 const dateTimeFormatters = new Map();
@@ -1310,11 +1312,14 @@ function handleChatListScroll() {
   // At the bottom it is a new message that moved the feed: the row buttons stay usable.
   if (!state.chatFollowing) list?.classList.add('is-scrolling');
   clearTimeout(state.chatScrollEndTimer);
+  state.chatScrolledAt = performance.now();
   state.chatScrollEndTimer = setTimeout(() => {
     state.chatScrollEndTimer = null;
     list?.classList.remove('is-scrolling');
   }, 120);
-  if (list && list.scrollTop <= 120) {
+  // Asked for well before the top, so the reader seldom gets to wait there
+  if (list && list.scrollTop <= Math.max(120, list.clientHeight * 2)) {
+    if (state.chatOlderLoading && list.scrollTop <= 120) showOlderChatLoading();
     loadOlderChatMessages().catch(err => showChatNotice(`Could not load older chat: ${err.message}`));
   }
 }
@@ -6675,6 +6680,7 @@ const CHAT_MESSAGE_LIMIT = 240;
 const CHAT_COUNTER_FROM = 180;
 const CHAT_SENT_HISTORY = 30;
 const CHAT_CONFIRM_MS = 20_000;
+const CHAT_SCROLL_SETTLE_MS = 150;
 
 function chatStoredList(kind) {
   try {
@@ -7036,6 +7042,28 @@ function markChatDayStarts(list) {
   }
 }
 
+/** The rows in sight and how far each is from the top edge, those that begin in sight first. */
+function visibleChatRows(list) {
+  const top = list.scrollTop;
+  const bottom = top + list.clientHeight;
+  const whole = [];
+  const cut = [];
+  for (let row = firstVisibleChatRow(list, top); row && row.offsetTop < bottom; row = row.nextElementSibling) {
+    const offset = row.offsetTop - top;
+    (offset >= 0 ? whole : cut).push({ id: row.dataset.messageId, offset });
+  }
+  return [...whole, ...cut];
+}
+
+/** Puts the first of these rows that is still in the list back where it was. */
+function restoreChatRows(list, rows, scrollTop) {
+  const present = new Map();
+  const wanted = new Set(rows.map(row => row.id));
+  for (const row of list.children) if (wanted.has(row.dataset.messageId)) present.set(row.dataset.messageId, row);
+  const kept = rows.find(row => present.has(row.id));
+  list.scrollTop = kept ? present.get(kept.id).offsetTop - kept.offset : scrollTop;
+}
+
 function firstVisibleChatRow(list, scrollTop) {
   let low = 0;
   let high = list.children.length - 1;
@@ -7084,13 +7112,11 @@ function renderChatMessages(messages, { scrollMode = 'preserve', animate = false
   if (plan?.type === 'append' && plan.trim === 0 && plan.appendFrom === nextIds.length) return;
 
   const distanceFromBottom = list.scrollHeight - list.clientHeight - list.scrollTop;
-  const keepBottom = list.clientHeight ? distanceFromBottom < 48 : state.chatFollowing;
+  const keepBottom = scrollMode !== 'prepend' && (list.clientHeight ? distanceFromBottom < 48 : state.chatFollowing);
   const previousScrollTop = list.scrollTop;
-  const previousScrollHeight = list.scrollHeight;
   const previousIds = state.chatMessageIds;
-  // The row the reader is looking at stays under their eyes whatever changes above it.
-  const anchor = keepBottom ? null : firstVisibleChatRow(list, previousScrollTop);
-  const anchorTop = anchor?.offsetTop || 0;
+  const keepsPlace = !keepBottom && scrollMode !== 'bottom' && scrollMode !== 'top';
+  const readRows = keepsPlace ? visibleChatRows(list) : [];
   const createRow = (message, index) => createChatMessageElement(message, chatContinuationKey(safeMessages, index), {
     isNew: animate && !message.visits && !previousIds.has(String(message.id)) && !view.ownIds.has(String(message.id))
   });
@@ -7123,15 +7149,15 @@ function renderChatMessages(messages, { scrollMode = 'preserve', animate = false
   state.renderSignatures['#chatList'] = renderKey;
   markChatDayStarts(list);
 
+  // What the reader is looking at stays under their eyes whatever changes above it.
+  // At once, not in the next frame: another update before it would take the
+  // place not yet restored for the reader's own and throw them pages away.
+  if (keepsPlace) restoreChatRows(list, readRows, previousScrollTop);
   requestAnimationFrame(() => {
-    if (scrollMode === 'prepend') {
-      list.scrollTop = previousScrollTop + Math.max(0, list.scrollHeight - previousScrollHeight);
-    } else if (scrollMode === 'bottom' || keepBottom) {
+    if (scrollMode === 'bottom' || keepBottom) {
       list.scrollTop = list.scrollHeight;
     } else if (scrollMode === 'top') {
       list.scrollTop = 0;
-    } else {
-      list.scrollTop = previousScrollTop + (anchor?.isConnected ? anchor.offsetTop - anchorTop : 0);
     }
     updateChatDateIndicator();
     updateChatScrollButton();
@@ -13518,6 +13544,21 @@ function setChatArchiveStatus(message = '') {
   status.hidden = !message;
 }
 
+function showOlderChatLoading() {
+  setChatArchiveStatus(state.chatSearchQuery ? 'Loading older matches…' : 'Loading older messages…');
+}
+
+/**
+ * Resolves once the chat stands still: a finger, its momentum or a bounce at the
+ * edge would override the place the list is put back to.
+ */
+async function chatScrollSettled() {
+  const list = $('#chatList');
+  while (list?.clientHeight && (
+    state.chatTouched || list.scrollTop < 0 || performance.now() - (state.chatScrolledAt || 0) < CHAT_SCROLL_SETTLE_MS
+  )) await new Promise(resolve => setTimeout(resolve, 40));
+}
+
 async function loadOlderChatMessages() {
   if (
     state.chatOlderLoading
@@ -13529,16 +13570,18 @@ async function loadOlderChatMessages() {
   const expectedQuery = state.chatSearchQuery;
   const beforeId = state.chatNextBeforeId;
   const params = new URLSearchParams({
-    limit: String(CHAT_HISTORY_LIMIT),
+    // A filter hides most of a page, so it goes through the larger ones
+    limit: String(state.chatFilter === 'all' ? CHAT_OLDER_LIMIT : CHAT_HISTORY_LIMIT),
     before: String(beforeId)
   });
   if (expectedQuery) params.set('q', expectedQuery);
 
   state.chatOlderLoading = true;
   updateChatLoadOlderButton();
-  setChatArchiveStatus(expectedQuery ? 'Loading older matches…' : 'Loading older messages…');
+  if (($('#chatList')?.scrollTop || 0) <= 120) showOlderChatLoading();
   try {
     const payload = await fetchJson(`/api/chat?${params}`);
+    await chatScrollSettled();
     if (
       state.chatContextMessageId
       || state.chatSearchQuery !== expectedQuery
@@ -19125,6 +19168,9 @@ $('#chatSearchInput')?.addEventListener('keydown', event => {
   closeChatArchiveSearch().catch(err => showChatNotice(`Could not load live chat: ${err.message}`));
 });
 $('#chatList')?.addEventListener('scroll', handleChatListScroll, { passive: true });
+for (const [type, touched] of [['touchstart', true], ['touchend', false], ['touchcancel', false]]) {
+  $('#chatList')?.addEventListener(type, event => { state.chatTouched = touched || event.touches.length > 0; }, { passive: true });
+}
 $('#chatList')?.addEventListener('pointerdown', handleChatMessagePointerDown);
 $('#chatList')?.addEventListener('pointermove', handleChatPlayerPointerMove, { passive: true });
 $('#chatList')?.addEventListener('pointerup', handleChatPlayerPointerEnd);

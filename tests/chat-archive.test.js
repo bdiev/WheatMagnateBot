@@ -206,9 +206,11 @@ assert.match(appSource, /chatContextMessageId/, 'live refreshes must preserve hi
 assert.match(appSource, /searchGameChat/, 'the chat UI must expose archive search');
 assert.match(appSource, /function loadOlderChatMessages\([\s\S]*before: String\(beforeId\)[\s\S]*if \(expectedQuery\) params\.set\('q', expectedQuery\)/,
   'scroll pagination must work for both the live archive and search results');
-assert.match(appSource, /scrollMode === 'prepend'[\s\S]*previousScrollTop \+ Math\.max\(0, list\.scrollHeight - previousScrollHeight\)/,
-  'prepending older chat must preserve the current visible position');
-assert.match(appSource, /list\.scrollTop <= 120[\s\S]*loadOlderChatMessages\(\)/,
+assert.match(appSource, /if \(keepsPlace\) restoreChatRows\(list, readRows, previousScrollTop\);\r?\n  requestAnimationFrame/,
+  'the reading position must be restored before another update can run, not in the next frame');
+assert.match(appSource, /fetchJson\(`\/api\/chat\?\$\{params\}`\);\r?\n    await chatScrollSettled\(\);/,
+  'older messages must wait until the scrolling has stopped');
+assert.match(appSource, /list\.scrollTop <= Math\.max\(120, list\.clientHeight \* 2\)[\s\S]*loadOlderChatMessages\(\)/,
   'scrolling near the top must request the next archive page');
 assert.match(appSource, /function renderLiveChat\([\s\S]*mode: state\.chatInitialized \? 'mergeLatest' : 'replace'/,
   'live refreshes must retain already loaded historical pages');
