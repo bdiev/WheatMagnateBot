@@ -93,8 +93,13 @@ async function testCards(cards) {
   assert.match(onlineText, /Previous visit ended <t:\d+:f>, lasted \*\*3h 0m\*\*/, 'a visit under the old name counts');
   assert.match(onlineText, /1,005 messages · ping 64 ms/, 'messages older than the server total are not added to it');
   assert.doesNotMatch(JSON.stringify(online), /secret note/, 'admin notes stay out of the card');
-  assert.deepEqual(buttons(online).map(button => button.label), ['Open profile', 'Refresh']);
-  assert.equal(buttons(online)[0].style, ButtonStyle.Link);
+  assert.deepEqual(buttons(online).map(button => button.label), ['Skins', 'Names', 'Refresh', 'Open profile']);
+  assert.equal(buttons(online).at(-1).style, ButtonStyle.Link);
+  for (const command of ['player', 'skins', 'names']) {
+    const ids = buttons(await buildMessage('DarkOak', command)).map(button => button.custom_id).filter(Boolean);
+    assert.equal(new Set(ids).size, ids.length, 'Discord refuses a card with the same button id twice');
+    assert.deepEqual(['player', 'skins', 'names'].filter(tab => !ids.includes(`${tab}_card:DarkOak`)), command === 'player' ? [] : [command]);
+  }
 
   assert.match(content(await buildMessage('OldOak')), /### OakRunner[\s\S]*searched as OldOak/, 'an old name finds the player');
 
@@ -119,7 +124,7 @@ async function testCards(cards) {
   const names = content(await buildMessage('oldoak', 'names'));
   assert.match(names, /^### OakRunner\n\*\*3\*\* names seen on the server\n`3` \*\*OakRunner\*\*\n-# Now · since <t:\d+:D> · \d year/);
   assert.match(names, /`2` \*\*OldOak\*\*\n-# <t:\d+:D> → <t:\d+:D> · 1 year 3 months\n`1` \*\*Old\\_Oak\\_\*\*\n/, 'the latest former name comes first');
-  assert.deepEqual(buttons(await buildMessage('OakRunner', 'names')).map(button => button.url), [profileUrl('OakRunner'), `https://namemc.com/profile/${uuid}`]);
+  assert.deepEqual(buttons(await buildMessage('OakRunner', 'names')).map(button => button.url).filter(Boolean), [profileUrl('OakRunner'), `https://namemc.com/profile/${uuid}`]);
   assert.match(content(await buildMessage('DarkOak', 'names')), /No other names were seen/);
 
   const typo = await buildMessage('OakRuner', 'skins');
@@ -192,6 +197,12 @@ async function testInteractions(db) {
   assert.deepEqual(refresh.calls[1][1].attachments, [], 'a redrawn card drops its old picture');
   assert.ok(content(refresh.calls[1][1]).endsWith(`-# Closes <t:${Math.floor(deadline / 1000)}:R>`), 'refreshing keeps the closing time');
   assert.equal(started.length, 1, 'and does not start the timer again');
+
+  const tab = make('button', { customId: 'names_card:OakRunner', message: { id: 'open', flags: MessageFlags.IsComponentsV2 } });
+  await cards.handle(tab);
+  assert.equal(tab.calls[0][0], 'deferUpdate', 'a tab redraws the same card');
+  assert.match(content(tab.calls[1][1]), /names seen on the server/);
+  assert.equal(started.length, 1);
 
   await cards.handle(make('button', { customId: 'player_card:DarkOak', message: { id: 'from before a restart', flags: MessageFlags.IsComponentsV2 } }));
   assert.equal(started.length, 2, 'a card that lost its timer gets a new one');

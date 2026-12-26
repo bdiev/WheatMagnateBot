@@ -87,6 +87,22 @@ function lastVisit(events, { isOnline, onlineSince }) {
 
 const playerHead = player => thumbnail(`https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username);
 
+const linkButton = (label, url) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url).toJSON();
+const cardButton = (label, command, username) =>
+  new ButtonBuilder().setCustomId(`${command}_card:${username}`).setLabel(label).setStyle(ButtonStyle.Secondary).toJSON();
+const TABS = Object.freeze({ player: 'Player', skins: 'Skins', names: 'Names' });
+
+/** The foot of a card: the other cards of this player, which take its place, then the rest. */
+const playerRow = (command, player, profileUrl, ...more) => ({
+  type: ACTION_ROW,
+  components: [
+    ...Object.entries(TABS).filter(([tab]) => tab !== command).map(([tab, label]) => cardButton(label, tab, player.username)),
+    ...(command === 'player' ? [cardButton('Refresh', command, player.username)] : []),
+    linkButton('Open profile', profileUrl(player.username)),
+    ...more
+  ]
+});
+
 /** player: what loadPlayer returns. */
 function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
   const status = player.isOnline
@@ -115,13 +131,7 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
     separator(),
     text([visit, `-# ${extra}`].filter(Boolean).join('\n')),
     separator(),
-    {
-      type: ACTION_ROW,
-      components: [
-        new ButtonBuilder().setLabel('Open profile').setStyle(ButtonStyle.Link).setURL(profileUrl(player.username)).toJSON(),
-        new ButtonBuilder().setCustomId(`player_card:${player.username}`).setLabel('Refresh').setStyle(ButtonStyle.Secondary).toJSON()
-      ]
-    }
+    playerRow('player', player, profileUrl)
   ], player.isOnline ? COLORS.online : COLORS.offline);
 }
 
@@ -130,7 +140,7 @@ function buildUnknownPlayerCard(typed, similar, command) {
     blocks: [`### No player called ${escapeMarkdown(typed)}\nI have never seen this name on the server.${similar.length ? ' Did you mean one of these?' : ''}`],
     rows: similar.length ? [{
       type: ACTION_ROW,
-      components: similar.map(name => new ButtonBuilder().setCustomId(`${command}_card:${name}`).setLabel(name).setStyle(ButtonStyle.Secondary).toJSON())
+      components: similar.map(name => cardButton(name, command, name))
     }] : [],
     color: COLORS.unknown
   });
@@ -142,11 +152,6 @@ const seenSpan = ({ first_seen: first, last_seen: last }) => {
 };
 
 const playerHeading = player => `### ${escapeMarkdown(player.username)}`;
-const linkButton = (label, url) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url).toJSON();
-const profileRow = (player, profileUrl, ...more) => ({
-  type: ACTION_ROW,
-  components: [linkButton('Open profile', profileUrl(player.username)), ...more]
-});
 
 /** How long a name lasted: "12 days", "5 months", "1 year 4 months"; null within a day. */
 function lengthText(from, to) {
@@ -184,7 +189,7 @@ function buildNamesCard(player, names, { profileUrl }) {
       separator(),
       text('-# Dates are when a name was seen here, not when it was changed')
     ] : []),
-    profileRow(player, profileUrl, ...(player.uuid ? [linkButton('NameMC', `https://namemc.com/profile/${player.uuid}`)] : []))
+    playerRow('names', player, profileUrl, ...(player.uuid ? [linkButton('NameMC', `https://namemc.com/profile/${player.uuid}`)] : []))
   ], COLORS.names);
 }
 
@@ -196,7 +201,7 @@ async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderShee
     list('Capes', capes, cape => cape.cape_name)
   ].filter(Boolean);
   if (!texts.length) {
-    return cardMessage([text(`${playerHeading(player)}\nNo skins of this player are saved yet.`), profileRow(player, profileUrl)], COLORS.names);
+    return cardMessage([text(`${playerHeading(player)}\nNo skins of this player are saved yet.`), playerRow('skins', player, profileUrl)], COLORS.names);
   }
   const attachment = await renderSheet({
     skins: skins.map(skin => ({ hash: skin.texture_hash, url: skin.texture_url, model: skin.model })),
@@ -208,7 +213,7 @@ async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderShee
       gallery([{ url: `attachment://${SKINS_FILE}`, description: `Skins${capes.length ? ' and capes' : ''} of ${player.username}` }]),
       text(texts.join('\n\n')),
       text('-# The latest first, with the days they were seen'),
-      profileRow(player, profileUrl)
+      playerRow('skins', player, profileUrl)
     ], COLORS.names),
     files: [{ attachment, name: SKINS_FILE }]
   };
