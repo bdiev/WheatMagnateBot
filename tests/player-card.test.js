@@ -7,7 +7,7 @@ const { ButtonStyle, Client, MessageFlags, MessagePayload } = require('discord.j
 const { PGlite } = require('@electric-sql/pglite');
 const sharp = require('sharp');
 const { createCardCommands } = require('../discord/card-commands');
-const { agoText, createPlayerCards, lastVisit, playerCardCommands, similarNames } = require('../discord/player-card');
+const { agoText, createPlayerCards, lastVisit, lengthText, playerCardCommands, similarNames } = require('../discord/player-card');
 const { loadTexture, renderSkinSheet } = require('../discord/skin-image');
 const { keepCard } = require('../discord/cards');
 const { createPlaytimeFeature } = require('../features/playtime');
@@ -29,6 +29,9 @@ function testPureParts() {
   assert.equal(agoText(now - 72 * hour, now), '3 days ago');
   assert.equal(agoText(now - 65 * 24 * hour, now), '2 months ago');
   assert.deepEqual(similarNames('OakRuner', ['Stranger', 'OakRunners', 'OakRunner']), ['OakRunner', 'OakRunners']);
+
+  assert.deepEqual([0.5, 1, 45, 100, 366, 800].map(days => lengthText(0, days * 24 * hour)),
+    [null, '1 day', '45 days', '3 months', '1 year', '2 years 2 months']);
 
   const joined = ms => ({ event_type: 'player_joined', occurred_at: ago(ms) });
   const left = ms => ({ event_type: 'player_left', occurred_at: ago(ms) });
@@ -114,8 +117,9 @@ async function testCards(cards) {
   assert.equal(body.flags, MessageFlags.IsComponentsV2);
 
   const names = content(await buildMessage('oldoak', 'names'));
-  assert.match(names, /^### OakRunner\nCurrent name, seen since <t:\d+:D>/);
-  assert.match(names, /\*\*OldOak\*\* · <t:\d+:d> to <t:\d+:d>\n\*\*Old\\_Oak\\_\*\*/, 'the latest former name comes first');
+  assert.match(names, /^### OakRunner\n\*\*3\*\* names seen on the server\n`3` \*\*OakRunner\*\*\n-# Now · since <t:\d+:D> · \d year/);
+  assert.match(names, /`2` \*\*OldOak\*\*\n-# <t:\d+:D> → <t:\d+:D> · 1 year 3 months\n`1` \*\*Old\\_Oak\\_\*\*\n/, 'the latest former name comes first');
+  assert.deepEqual(buttons(await buildMessage('OakRunner', 'names')).map(button => button.url), [profileUrl('OakRunner'), `https://namemc.com/profile/${uuid}`]);
   assert.match(content(await buildMessage('DarkOak', 'names')), /No other names were seen/);
 
   const typo = await buildMessage('OakRuner', 'skins');

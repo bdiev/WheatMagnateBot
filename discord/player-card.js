@@ -84,6 +84,8 @@ function lastVisit(events, { isOnline, onlineSince }) {
   return { endedAt: events[end].occurred_at, seconds: start?.event_type === 'player_joined' ? Math.floor((at(events[end]) - at(start)) / 1000) : null };
 }
 
+const playerHead = player => thumbnail(`https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username);
+
 /** player: what loadPlayer returns. */
 function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
   const status = player.isOnline
@@ -105,7 +107,7 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
       `### ${escapeMarkdown(player.username)}`,
       status,
       about && `-# ${about[0].toUpperCase()}${about.slice(1)}`
-    ].filter(Boolean).join('\n'), thumbnail(`https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username)),
+    ].filter(Boolean).join('\n'), playerHead(player)),
     separator(),
     text(`**Playtime**\nTotal **${formatPlaytime(player.totalSeconds)}**${player.rank ? ` · #${player.rank.toLocaleString('en-US')} by playtime` : ''}\n` +
       `Last 7 days **${formatPlaytime(player.weekSeconds)}**, today **${formatPlaytime(player.todaySeconds)}**\n-# Days are counted in UTC`),
@@ -139,23 +141,49 @@ const seenSpan = ({ first_seen: first, last_seen: last }) => {
 };
 
 const playerHeading = player => `### ${escapeMarkdown(player.username)}`;
-const profileRow = (player, profileUrl) => ({
+const linkButton = (label, url) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url).toJSON();
+const profileRow = (player, profileUrl, ...more) => ({
   type: ACTION_ROW,
-  components: [new ButtonBuilder().setLabel('Open profile').setStyle(ButtonStyle.Link).setURL(profileUrl(player.username)).toJSON()]
+  components: [linkButton('Open profile', profileUrl(player.username)), ...more]
 });
+
+/** How long a name lasted: "12 days", "5 months", "1 year 4 months"; null within a day. */
+function lengthText(from, to) {
+  const days = Math.floor((new Date(to).getTime() - new Date(from).getTime()) / 86_400_000);
+  const count = (value, unit) => value ? `${value} ${unit}${value === 1 ? '' : 's'}` : '';
+  if (days < 1) return null;
+  if (days < 60) return count(days, 'day');
+  const months = Math.floor(days / 30.44);
+  return [count(Math.floor(months / 12), 'year'), count(months % 12, 'month')].filter(Boolean).join(' ');
+}
 
 /** names: newest first. Only what the bot saw is known, not the day of the change itself. */
 function buildNamesCard(player, names, { profileUrl }) {
-  const former = names.filter(entry => entry.username.toLowerCase() !== player.username.toLowerCase());
-  const current = names.find(entry => entry.username.toLowerCase() === player.username.toLowerCase());
+  const isCurrent = entry => entry.username.toLowerCase() === player.username.toLowerCase();
+  const current = names.find(isCurrent);
+  const former = names.filter(entry => !isCurrent(entry));
+  // Counted from the oldest, so a name keeps its number when a new one comes
+  const line = (entry, index, dates) => `\`${former.length + 1 - index}\` **${escapeMarkdown(entry.username)}**\n-# ${dates}`;
+  const formerDates = entry => {
+    const length = lengthText(entry.first_seen, entry.last_seen);
+    return length ? `${stamp(entry.first_seen, 'D')} → ${stamp(entry.last_seen, 'D')} · ${length}` : stamp(entry.first_seen, 'D');
+  };
+  const lasts = current && lengthText(current.first_seen, Date.now());
   return cardMessage([
-    text([playerHeading(player), current ? `Current name, seen since ${stamp(current.first_seen, 'D')}` : 'Current name'].join('\n')),
-    separator(),
-    text(former.length
-      ? [`**Former names**`, ...former.map(entry => `**${escapeMarkdown(entry.username)}** · ${seenSpan(entry)}`),
-        '-# Dates are when the name was seen on the server, not when it was changed'].join('\n')
-      : 'No other names were seen on the server.'),
-    profileRow(player, profileUrl)
+    section([
+      playerHeading(player),
+      former.length ? `**${former.length + 1}** names seen on the server` : 'No other names were seen on the server',
+      !former.length && current && `-# Known since ${stamp(current.first_seen, 'D')}`
+    ].filter(Boolean).join('\n'), playerHead(player)),
+    ...(former.length ? [
+      separator(),
+      text(line(player, 0, ['Now', current && `since ${stamp(current.first_seen, 'D')}`, lasts].filter(Boolean).join(' · '))),
+      separator(),
+      text(former.map((entry, index) => line(entry, index + 1, formerDates(entry))).join('\n')),
+      separator(),
+      text('-# Dates are when a name was seen here, not when it was changed')
+    ] : []),
+    profileRow(player, profileUrl, ...(player.uuid ? [linkButton('NameMC', `https://namemc.com/profile/${player.uuid}`)] : []))
   ], COLORS.names);
 }
 
@@ -362,4 +390,4 @@ function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet = ren
   };
 }
 
-module.exports = { agoText, buildPlayerCard, createPlayerCards, lastVisit, playerCardCommands, similarNames };
+module.exports = { agoText, buildPlayerCard, createPlayerCards, lastVisit, lengthText, playerCardCommands, similarNames };
