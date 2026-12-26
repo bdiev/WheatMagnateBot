@@ -1249,6 +1249,34 @@ async function main() {
     trader.dispose();
   });
 
+  await test('off work, trades still open are made once their resources arrive', async () => {
+    const villager = { trades: [
+      rawTrade('stone', 20, 'emerald', 1, { maximumNbTradeUses: 1 }),
+      rawTrade('paper', 20, 'emerald', 1, { maximumNbTradeUses: 5 })
+    ] };
+    const { bot, trader } = await ready({ source: [stack('stone', 64)], villagers: [villager] }, { idleIntervalMs: 60_000 });
+    bot.time = { timeOfDay: 13_000 };
+    trader.start();
+    await until(() => villager.trades[0].nbTradeUses === 1 && trader.getStatus().phase === 'waiting_stock', 'stone sold out, paper missing');
+    bot.contents.get(`${SOURCE.x},${SOURCE.y},${SOURCE.z}`)[5] = stack('paper', 60);
+    await until(() => villager.trades[1].nbTradeUses === 3 && trader.getStatus().phase === 'waiting_stock', 'paper traded at night');
+    bot.contents.get(`${SOURCE.x},${SOURCE.y},${SOURCE.z}`)[5] = stack('paper', 64);
+    await until(() => villager.trades[1].nbTradeUses === 5 && trader.getStatus().phase === 'waiting_work', 'all sold out until morning');
+    trader.dispose();
+  });
+
+  await test('off work, a villager that did not answer at first is asked again', async () => {
+    const villager = { refuses: false, trades: [rawTrade('paper', 1, 'emerald', 1, { maximumNbTradeUses: 2 })] };
+    const { bot, trader } = await ready({ source: [stack('paper', 10)], villagers: [villager] }, { idleIntervalMs: 60, villagerCooldownMs: 5, merchantTimeoutMs: 20 });
+    bot.time = { timeOfDay: 13_000 };
+    villager.refuses = true;
+    trader.start();
+    await until(() => trader.getStatus().phase === 'waiting_work', 'no answer');
+    villager.refuses = false;
+    await until(() => villager.trades[0].nbTradeUses === 2, 'traded the same night');
+    trader.dispose();
+  });
+
   await test('a restock in the last minutes of work is caught by one look after it', async () => {
     const villager = { trades: [rawTrade('stone', 20, 'emerald', 1, { maximumNbTradeUses: 1 })] };
     const { bot, trader } = await ready({ source: [stack('stone', 64)], villagers: [villager] }, { idleIntervalMs: 60_000, villagerWatchGapMs: 30 });

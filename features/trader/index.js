@@ -28,7 +28,8 @@
  *      the sources can pay for. Villagers restock (and prices change) only during
  *      their working hours, and an open window makes one walk towards the bot and
  *      forget where it was going, so they are left alone the rest of the day, and
- *      opened slowly even then. With the sources too empty for any trade it looks
+ *      opened slowly even then. Trades still open after work are made all the same,
+ *      as soon as the sources can pay for them. With the sources too empty for any trade it looks
  *      into them every ten seconds instead, and goes on as soon as they are filled
  *
  * Two kinds of farm, each with a setup of its own that a switch keeps:
@@ -1187,6 +1188,15 @@ function createTrader({
       await readSources(context);
       plan = planTrades(villagers);
     }
+    // Off work nobody is asked in turn, so one that never answered would keep its
+    // open trades until morning
+    if (!plan.length && !villagersMayHaveChanged(current)) {
+      for (const entity of villagers) {
+        if (!context.active()) return false;
+        if (!knownOffers.has(villagerId(entity))) await surveyVillager(context, entity);
+      }
+      plan = planTrades(villagers);
+    }
     await tidyInventory(context);
     if (!context.active()) return false;
     // Past the checks: the site should not show an old problem for a whole round
@@ -1334,6 +1344,17 @@ function createTrader({
       && (!offer.input2 || (stock.get(offer.input2) || 0) >= offer.price2));
   }
 
+  // Trades the villagers in reach would still make, but the bot cannot pay for
+  function countUnpaidOffers(current) {
+    const stock = tradeStock();
+    const plenty = { get: () => Infinity };
+    return reachableVillagers(current)
+      .flatMap(entity => knownOffers.get(villagerId(entity)) || [])
+      .filter(offer => isEnabled(offer.key, offer.outputItem.name) && withinPriceLimit(offer.key, offer.realPrice)
+        && usesFromStock(offer, plenty) > 0 && usesFromStock(offer, stock) === 0)
+      .length;
+  }
+
   function affordableOffers() {
     return enabledOffers({ present: true }).filter(offer => withinPriceLimit(offer.key, offer.price1));
   }
@@ -1370,8 +1391,14 @@ function createTrader({
       }
       const hasEnabled = enabledOffers({ present: true }).length > 0;
       if (hasEnabled && !villagersMayHaveChanged(current)) {
-        phase = 'waiting_work';
-        await pause(workPollMs);
+        // No restocks now, but trades still open need only the resources
+        const unpaid = countUnpaidOffers(current);
+        phase = unpaid ? 'waiting_stock' : 'waiting_work';
+        notifyChange();
+        await pause(unpaid ? stockPollMs : workPollMs);
+        if (!unpaid || !watching()) continue;
+        await readSources(context);
+        if (countUnpaidOffers(current) < unpaid) return 'refill';
         continue;
       }
       // Prices only come down when villagers restock, so they are asked all the same
