@@ -69,4 +69,4 @@ function createCardCommands({ views, startTemporary = async () => {}, temporaryD
   return { handle };
 }
 
-module.exports = { createCardCommands };
+module.exports = { CARD_TTL_MS, createCardCommands, withClosing };

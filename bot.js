@@ -26,7 +26,8 @@ const {
 } = require('./discord/chat-message-format');
 const { createFloodSummaryPublisher } = require('./discord/flood-summary');
 const { playerProfileUrl } = require('./discord/player-profile-link');
-const { createCardCommands } = require('./discord/card-commands');
+const { CARD_TTL_MS, createCardCommands, withClosing } = require('./discord/card-commands');
+const { MAX_KEYWORD_LENGTH, buildMentionKeywordsCard, plate } = require('./discord/mention-keywords-card');
 const { createPlayerCards, playerCardCommands } = require('./discord/player-card');
 const { createServerCard, serverCardCommand } = require('./discord/server-card');
 const { createChatAvatarLoader, createSquareAvatarLoader } = require('./discord/chat-avatar');
@@ -8875,52 +8876,17 @@ function buildFollowManagementPayload(message = '', color = 3447003) {
   };
 }
 
-async function buildMentionKeywordsPayload(discordUserId, notice = '') {
-  const result = await getUserMentionKeywords(discordUserId);
-  if (!result.success) {
-    return {
-      embeds: [{
-        title: '❌ Error',
-        description: `Failed to load keywords: ${result.error}`,
-        color: 16711680,
-        timestamp: new Date()
-      }],
-      components: []
-    };
-  }
-
-  const keywords = result.keywords || [];
-  const description = keywords.length > 0
-    ? `**Your current mention keywords:**\n${keywords.map(k => `• \`${k}\``).join('\n')}\n\nYou will be mentioned in Discord when these words appear in game chat.`
-    : 'You have no mention keywords set.\n\nAdd keywords to get mentioned when they appear in game chat.';
-  const components = [
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId('add_mention_keyword')
-        .setLabel('➕ Add Keyword')
-        .setStyle(ButtonStyle.Success)
-    )
-  ];
-  if (keywords.length > 0) {
-    components.push(new ActionRowBuilder().addComponents(
-      new StringSelectMenuBuilder()
-        .setCustomId('remove_mention_keyword_select')
-        .setPlaceholder('Select keyword to remove')
-        .addOptions(keywords.slice(0, 25).map(keyword =>
-          new StringSelectMenuOptionBuilder().setLabel(keyword).setValue(keyword)
-        ))
-    ));
-  }
-
-  return {
-    embeds: [{
-      title: `${STATUS_EMOJIS.mentions} Mention Keywords`,
-      description: notice ? `${notice}\n\n${description}` : description,
-      color: notice ? 65280 : 3447003,
-      timestamp: new Date()
-    }],
-    components
-  };
+// Shows the user's keywords in the reply or, after a change, in the message it was made from
+async function showMentionKeywords(interaction, { notice, error } = {}) {
+  const result = await getUserMentionKeywords(interaction.user.id);
+  const deadline = temporaryInteractionMessages.get(interaction.message?.id)?.deadline;
+  await interaction.editReply(withClosing(buildMentionKeywordsCard({
+    keywords: result.success ? result.keywords : null,
+    icon: STATUS_EMOJIS.mentions,
+    notice,
+    error: error || (result.success ? '' : 'Could not load your keywords. Try again in a minute.')
+  }), deadline ?? Date.now() + CARD_TTL_MS));
+  if (!deadline) await startTemporaryInteractionMessage(interaction, CARD_TTL_MS);
 }
 
 function createSeenActivityComponents({ showBack = false } = {}) {
@@ -11583,8 +11549,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
       } else if (interaction.customId === 'mentions_button') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         
-        await interaction.editReply(await buildMentionKeywordsPayload(interaction.user.id));
-        await startTemporaryInteractionMessage(interaction);
+        await showMentionKeywords(interaction);
       } else if (interaction.customId.startsWith('reply_')) {
         const parts = interaction.customId.split('_');
         const encodedUsername = parts[1];
@@ -11650,8 +11615,9 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         const keywordInput = new TextInputBuilder()
           .setCustomId('keyword_input')
           .setLabel('Keyword')
-          .setPlaceholder('e.g., bdiev, bdiev_ or whatever you want')
+          .setPlaceholder('A nickname or any other word')
           .setStyle(TextInputStyle.Short)
+          .setMaxLength(MAX_KEYWORD_LENGTH)
           .setRequired(true);
 
         const actionRow = new ActionRowBuilder().addComponents(keywordInput);
@@ -11729,44 +11695,16 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         }
       }
     } else if (interaction.isModalSubmit() && interaction.customId === 'add_keyword_modal') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      
+      await interaction.deferUpdate();
       const keyword = interaction.fields.getTextInputValue('keyword_input').trim().toLowerCase();
-      
       if (!keyword) {
-        await interaction.editReply('❌ Keyword cannot be empty.');
+        await showMentionKeywords(interaction, { error: 'A keyword cannot be empty' });
         return;
       }
-
       const result = await addMentionKeyword(interaction.user.id, keyword);
-      
-      if (result.success) {
-        await interaction.editReply({
-          embeds: [{
-            title: `${STATUS_EMOJIS.connected} Keyword Added`,
-            description: `You will now be mentioned when someone says "\`${keyword}\`" in game chat.`,
-            color: 65280,
-            timestamp: new Date()
-          }]
-        });
-        setTimeout(async () => {
-          try {
-            await interaction.deleteReply();
-          } catch (e) {
-            try {
-              await interaction.editReply({
-                embeds: [{
-                  description: `${STATUS_EMOJIS.connected} Keyword added (hidden).`,
-                  color: 65280,
-                  timestamp: new Date()
-                }]
-              });
-            } catch {}
-          }
-        }, 2 * 60 * 1000);
-      } else {
-        await interaction.editReply(`❌ Failed to add keyword: ${result.error}`);
-      }
+      await showMentionKeywords(interaction, result.success
+        ? { notice: `Added ${plate(keyword)}` }
+        : { error: `Could not add ${plate(keyword)}. Try again in a minute.` });
     } else if (interaction.isModalSubmit() && interaction.customId === 'say_modal') {
       // FIX: ephemeral flags
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -12035,25 +11973,14 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
       }
     } else if (interaction.isStringSelectMenu() && interaction.customId === 'remove_mention_keyword_select') {
       await interaction.deferUpdate();
-      
-      const keyword = interaction.values[0];
-      const result = await removeMentionKeyword(interaction.user.id, keyword);
-      
-      if (result.success && result.removed) {
-        await interaction.editReply(withTemporaryFooter(
-          await buildMentionKeywordsPayload(interaction.user.id, `${STATUS_EMOJIS.connected} Removed keyword "\`${keyword}\`"`),
-          interaction.message.id
-        ));
-      } else {
-        await interaction.editReply({
-          embeds: [{
-            title: '❌ Error',
-            description: result.error || 'Failed to remove keyword',
-            color: 16711680,
-            timestamp: new Date()
-          }]
-        });
+      const failed = [];
+      for (const keyword of interaction.values) {
+        const result = await removeMentionKeyword(interaction.user.id, keyword);
+        if (!result.success) failed.push(keyword);
       }
+      await showMentionKeywords(interaction, failed.length
+        ? { error: `Could not remove ${failed.map(plate).join(', ')}. Try again in a minute.` }
+        : { notice: `Removed ${interaction.values.map(plate).join(', ')}` });
     } else if (interaction.isStringSelectMenu() && interaction.customId === 'ignore_select') {
       await interaction.deferUpdate();
       const encodedUsername = interaction.values[0];
