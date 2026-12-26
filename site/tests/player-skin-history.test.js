@@ -141,6 +141,43 @@ assert.deepEqual(
   assert.equal(statements.length,3,'skin, official cape, and NameMC cape history must all be persisted');
   assert.match(statements[0].sql,/INSERT INTO player_skin_history/);
   assert.match(statements[2].sql,/cape_source/);
+
+  // Every start of the process has empty caches and no pauses
+  const freshNameMc = () => {
+    delete require.cache[require.resolve('../namemc-capes')];
+    return require('../namemc-capes');
+  };
+  const { PGlite } = require('@electric-sql/pglite');
+  const migration = directory => fs.readFileSync(path.resolve(__dirname,directory,'105_namemc_cape_textures.sql'),'utf8');
+  assert.equal(migration('../migrations'),migration('../../database/migrations'),'the bot and site must install the same cape texture table');
+  const db = new PGlite();
+  await db.exec(migration('../migrations'));
+  const capeHash = 'fd7c1a3d5fa7a9f1';
+  const capePng = await require('sharp')({ create:{ width:64,height:32,channels:4,background:'#ff0000' } }).png().toBuffer();
+  const refused = { ok:false,status:429 };
+  const served = { ok:true,text:async () => `nmci({"${capeHash}":"${capePng.toString('base64')}"});` };
+  const requests = [];
+  const fetchFrom = answers => async url => { const { hostname } = new URL(url); requests.push(hostname); return answers[hostname]; };
+
+  let nameMc = freshNameMc();
+  const profilesRefused = fetchFrom({ 'r.jina.ai':refused,'s.namemc.com':served });
+  await assert.rejects(nameMc.resolveNameMcCapes({ username:'TestPlayer',fetchImpl:profilesRefused }),{ code:'NAMEMC_BLOCKED' });
+  await assert.rejects(nameMc.resolveNameMcCapes({ username:'TestPlayer',fetchImpl:profilesRefused }),{ code:'NAMEMC_PAUSED' });
+  assert.deepEqual(requests,['r.jina.ai'],'a refused profile is not asked for again during the pause');
+  assert.deepEqual(await nameMc.loadNameMcCapeTexture(db,capeHash,{ fetchImpl:profilesRefused }),capePng,
+    'refused profiles must not hold back cape pictures');
+
+  nameMc = freshNameMc();
+  const capesRefused = fetchFrom({ 's.namemc.com':refused });
+  await assert.rejects(nameMc.loadNameMcCapeTexture(db,'ff3b90ad33a937ef',{ fetchImpl:capesRefused }),{ code:'NAMEMC_BLOCKED' });
+  requests.length = 0;
+  assert.deepEqual(await nameMc.loadNameMcCapeTexture(db,capeHash,{ fetchImpl:capesRefused }),capePng,'a saved cape needs no NameMC');
+  assert.deepEqual(requests,[]);
+
+  nameMc = freshNameMc();
+  const withoutTable = { query:async () => { throw new Error('relation does not exist'); } };
+  assert.deepEqual(await nameMc.loadNameMcCapeTexture(withoutTable,capeHash,{ fetchImpl:profilesRefused }),capePng);
+  await db.close();
   console.log('Player skin history tests passed.');
 })().catch(error => {
   console.error(error);

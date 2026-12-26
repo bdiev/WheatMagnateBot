@@ -2,7 +2,8 @@
 
 const { ButtonBuilder, ButtonStyle, InteractionContextType, SlashCommandBuilder, escapeMarkdown } = require('discord.js');
 const { ACTION_ROW, blocksCard, cardMessage, gallery, section, separator, text, thumbnail } = require('./cards');
-const { renderSkinSheet } = require('./skin-image');
+const { loadTexture, renderSkinSheet } = require('./skin-image');
+const { loadNameMcCapeTexture } = require('../site/namemc-capes');
 const { whitelistMatchSql } = require('../database/whitelist-identity');
 
 const COLORS = Object.freeze({ online: 0x57c84d, offline: 0xe5534b, unknown: 0xf0b232, names: 0x5cb3ff });
@@ -214,7 +215,10 @@ async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderShee
 }
 
 /** /player, /skins and /names: open to everyone, so they show only what the public profile on the site does. */
-function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet = renderSkinSheet }) {
+function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet }) {
+  const loadCape = hash => loadNameMcCapeTexture(pool, hash);
+  renderSheet ??= sheet => renderSkinSheet(sheet, { load: item => loadTexture(item, { loadCape }) });
+
   async function suggest(typed) {
     const query = String(typed || '').trim();
     if (!pool) return [];

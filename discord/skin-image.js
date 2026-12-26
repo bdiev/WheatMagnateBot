@@ -1,7 +1,6 @@
 'use strict';
 
 const sharp = require('sharp');
-const { fetchNameMcCapeTexture } = require('../site/namemc-capes');
 const { createCanvas } = require('./pixel-canvas');
 
 const TEXTURE_TIMEOUT_MS = 5_000;
@@ -14,13 +13,13 @@ const COLORS = Object.freeze({ background: [30, 31, 34], cell: [49, 51, 56], lab
 
 const cache = new Map();
 
-/** The picture behind a stored texture address as raw pixels; only Mojang and NameMC are asked. */
-async function loadTexture({ hash, url, source }, { fetchImpl = fetch } = {}) {
+/** The picture behind a stored texture address as raw pixels. loadCape(hash) returns the PNG of a NameMC cape. */
+async function loadTexture({ hash, url, source }, { fetchImpl = fetch, loadCape } = {}) {
   const key = `${source || 'mojang'}:${hash}`;
   if (cache.has(key)) return cache.get(key);
   let body;
   if (source === 'namemc') {
-    body = (await fetchNameMcCapeTexture(hash, { fetchImpl })).body;
+    body = await loadCape(hash);
   } else {
     const address = new URL(url);
     if (address.protocol !== 'https:' || address.hostname !== 'textures.minecraft.net') throw new Error('Unexpected texture address.');
@@ -86,9 +85,12 @@ function drawSkin(canvas, texture, model, left, top) {
  * All skins, then all capes, numbered as in the text of the card. A texture that
  * could not be loaded keeps its number over an empty shape.
  */
-async function renderSkinSheet({ skins, capes }, { load = loadTexture } = {}) {
+async function renderSkinSheet({ skins, capes }, { load = loadTexture, warn = message => console.warn(message) } = {}) {
   const [skinTextures, capeTextures] = await Promise.all([skins, capes].map(items =>
-    Promise.all(items.map(item => load(item).catch(() => null)))));
+    Promise.all(items.map(item => load(item).catch(error => {
+      warn(`[Skins] Could not load the ${items === skins ? 'skin' : 'cape'} ${item.hash}: ${error.message}`);
+      return null;
+    })))));
   const rows = count => Math.ceil(count / COLUMNS);
   const columns = Math.min(COLUMNS, Math.max(skins.length, capes.length, 1));
   const gap = 8;

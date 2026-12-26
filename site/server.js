@@ -29,7 +29,7 @@ const { createXaeroRegionMapService } = require('./xaero-region-map');
 const { normalizeGreenChatMessage } = require('./chat-message-normalization');
 const { NEW_PLAYER_WINDOW_DAYS, isNewPlayerRegistration } = require('./player-new-status');
 const { createMinecraftAvatarLoader } = require('./minecraft-avatar');
-const { fetchNameMcCapeTexture } = require('./namemc-capes');
+const { loadNameMcCapeTexture } = require('./namemc-capes');
 const { createPlayerSkinHistoryService } = require('./player-skin-history');
 const { dashedMinecraftUuid,resolveMinecraftProfile } = require('./player-profile-identity');
 const { whitelistMatchSql } = require('./whitelist-identity');
@@ -579,9 +579,9 @@ async function sendMinecraftCape(req, res, capeHash) {
   if (!result.rowCount) { sendError(res,404,'Minecraft cape not found.'); return; }
   if (result.rows[0].cape_source === 'namemc') {
     try {
-      const cape = await fetchNameMcCapeTexture(capeHash);
-      res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'private, max-age=86400','Content-Length':cape.body.length,'X-Content-Type-Options':'nosniff'});
-      res.end(req.method === 'HEAD' ? undefined : cape.body);
+      const cape = await loadNameMcCapeTexture(pool,capeHash);
+      res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'private, max-age=86400','Content-Length':cape.length,'X-Content-Type-Options':'nosniff'});
+      res.end(req.method === 'HEAD' ? undefined : cape);
     } catch {
       sendError(res,502,'NameMC cape is temporarily unavailable.');
     }

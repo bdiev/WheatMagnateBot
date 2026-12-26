@@ -8,25 +8,26 @@ const TEXTURE_CACHE_TTL = 24 * 60 * 60_000;
 const profileCache = new Map();
 const textureCache = new Map();
 // NameMC refuses automated requests with 403 or 429: it is left alone for a
-// while instead of being asked again for every player who joins
+// while instead of being asked again for every player who joins. Profiles and cape
+// pictures come from different hosts, so one refusing says nothing about the other
 const BLOCKED_PAUSE = 6 * 60 * 60_000;
-let blockedUntil = 0;
+const blockedUntil = { profile:0, cape:0 };
 
 function nameMcError(message, code) {
   return Object.assign(new Error(message), { code });
 }
 
-function assertNotBlocked() {
-  if (Date.now() < blockedUntil) throw nameMcError('NameMC requests are paused after NameMC refused them.', 'NAMEMC_PAUSED');
+function assertNotBlocked(what) {
+  if (Date.now() < blockedUntil[what]) throw nameMcError(`NameMC ${what} requests are paused after NameMC refused them.`, 'NAMEMC_PAUSED');
 }
 
 function checkResponse(response, what) {
   if (response.ok) return;
   if (response.status === 403 || response.status === 429) {
     // Requests already on their way when the first refusal came are not news
-    assertNotBlocked();
-    blockedUntil = Date.now() + BLOCKED_PAUSE;
-    throw nameMcError(`NameMC ${what} request was refused (HTTP ${response.status}); NameMC requests are paused for ${BLOCKED_PAUSE / 3_600_000} hours.`, 'NAMEMC_BLOCKED');
+    assertNotBlocked(what);
+    blockedUntil[what] = Date.now() + BLOCKED_PAUSE;
+    throw nameMcError(`NameMC ${what} request was refused (HTTP ${response.status}); NameMC ${what} requests are paused for ${BLOCKED_PAUSE / 3_600_000} hours.`, 'NAMEMC_BLOCKED');
   }
   throw new Error(`NameMC ${what} request failed: HTTP ${response.status}`);
 }
@@ -74,7 +75,7 @@ async function fetchNameMcCapeTexture(capeHash, { fetchImpl = fetch } = {}) {
   if (!/^[a-f0-9]{16}$/.test(capeHash)) throw new Error('Invalid NameMC cape identifier.');
   const cached = textureCache.get(capeHash);
   if (cached && Date.now() - cached.storedAt < TEXTURE_CACHE_TTL) return cached;
-  assertNotBlocked();
+  assertNotBlocked('cape');
   const response = await fetchImpl(`https://s.namemc.com/i/${capeHash}.js`, {
     signal:AbortSignal.timeout(8_000),
     headers:{ Accept:'application/javascript', 'User-Agent':'WheatMagnateBot/1.0' }
@@ -89,12 +90,25 @@ async function fetchNameMcCapeTexture(capeHash, { fetchImpl = fetch } = {}) {
   return result;
 }
 
+/** The picture of a cape from the database, or from NameMC once and then kept there. */
+async function loadNameMcCapeTexture(pool, capeHash, { fetchImpl = fetch } = {}) {
+  if (!/^[a-f0-9]{16}$/.test(capeHash)) throw new Error('Invalid NameMC cape identifier.');
+  // Without the table (an older database) the picture still comes from NameMC
+  const saved = await pool.query('SELECT body FROM namemc_cape_textures WHERE cape_hash=$1', [capeHash]).catch(() => null);
+  if (saved?.rows[0]) return Buffer.from(saved.rows[0].body);
+  const { body } = await fetchNameMcCapeTexture(capeHash,{ fetchImpl });
+  await pool.query(`
+    INSERT INTO namemc_cape_textures(cape_hash,body) VALUES($1,$2) ON CONFLICT(cape_hash) DO NOTHING
+  `, [capeHash,body]).catch(() => {});
+  return body;
+}
+
 async function fetchNameMcProfileCapes(username, { fetchImpl = fetch, forceRefresh = false } = {}) {
   if (!/^[A-Za-z0-9_]{1,16}$/.test(username)) throw new Error('Invalid Minecraft username.');
   const cacheKey = username.toLowerCase();
   const cached = profileCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.storedAt < PROFILE_CACHE_TTL) return cached.capes;
-  assertNotBlocked();
+  assertNotBlocked('profile');
   const response = await fetchImpl(`https://r.jina.ai/http://namemc.com/profile/${encodeURIComponent(username)}`, {
     signal:AbortSignal.timeout(12_000),
     headers:{ Accept:'text/plain', 'User-Agent':'WheatMagnateBot/1.0' }
@@ -140,6 +154,7 @@ async function resolveNameMcCapes({ username, currentCapeUrl = null, fetchImpl =
 module.exports = {
   decodeNameMcCapeScript,
   fetchNameMcCapeTexture,
+  loadNameMcCapeTexture,
   parseNameMcCapes,
   resolveNameMcCapes
 };
