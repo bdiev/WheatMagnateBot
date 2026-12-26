@@ -27,7 +27,9 @@ import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.c2s.play.ChatCommandSignedC2SPacket;
 import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
+import net.minecraft.network.packet.c2s.play.CommandExecutionC2SPacket;
 import net.minecraft.network.packet.s2c.play.BlockEventS2CPacket;
 import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
 import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
@@ -50,12 +52,16 @@ import net.minecraft.world.World;
 import net.minecraft.world.chunk.WorldChunk;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Pearl Loader request driven by one bind. There is a Pearl Loader per base: the bases setting
@@ -63,7 +69,9 @@ import java.util.regex.Pattern;
  * settings or with .pearl-load &lt;word&gt;). The module follows the request's stage from the
  * whispers it gets, even while it is off, so a "/w WheatMagnate base" typed by hand counts too:
  * <ul>
- *   <li>No request: a press whispers the active base's word to the WheatMagnate bot and waits.</li>
+ *   <li>No request: a press opens a menu of the bases (with base-menu, when there are several);
+ *       the picked one becomes the active base, its word is whispered to the WheatMagnate bot and
+ *       the module waits. Without the menu the active base is asked for at once.</li>
  *   <li>Waiting (queued, or the loader is on its way): a press only turns waiting on or off;
  *       "load" is not sent again.</li>
  *   <li>Ready (the loader whispered one of its "/r ..." prompts; a sound plays): a press
@@ -71,6 +79,9 @@ import java.util.regex.Pattern;
  * </ul>
  * The stage is dropped when the loader or WheatMagnate reports that the request ended, on
  * leaving the server, or once the loader can no longer be waiting for the answer.
+ * <p>
+ * A "/r yes" or "/w loader yes" typed by hand counts as the answer too, at any base: the loader is
+ * known by its prompt, whichever base is active and whether or not the bases setting lists it.
  * <p>
  * After the "yes", a listener that runs with the module off waits for the teleport, takes one
  * ender pearl from the nearest chest or barrel that has some, puts it in the hotbar and selects it.
@@ -96,6 +107,21 @@ public class PearlLoad extends Module {
         "^You are #\\d+ in the |is busy with .+ in the queue|^Your turn: |request is already in progress", Pattern.CASE_INSENSITIVE);
     /** The base a WheatMagnate whisper is about: Pearl Loader "farm", coordinates at "farm". */
     private static final Pattern NAMED_BASE = Pattern.compile("(?:Pearl Loader|at) \"([^\"]+)\"");
+
+    /** A whisper typed by hand: "/w name text", or "/r text" to whoever whispered last. */
+    private static final Pattern WHISPER_COMMAND = Pattern.compile("^(?:w|msg|tell|whisper|pm|m)\\s+([A-Za-z0-9_]{1,16})\\s+(.+)$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final Pattern REPLY_COMMAND = Pattern.compile("^(?:r|reply)\\s+(.+)$", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /** What the loader takes for a "yes": READY_CONFIRMATIONS in features/pearlLoader/index.js, normalized as there. */
+    private static final Set<String> CONFIRMATIONS = Stream.of(
+        "yes", "y", "ye", "yea", "yeah", "yeh", "yah", "ya", "yep", "yup", "yas", "yessir", "yes sir",
+        "yes please", "yeah sure", "yep sure", "ok", "okay", "okey", "k", "kk", "ok go", "sure", "sure thing",
+        "of course", "ofc", "absolutely", "definitely", "certainly", "affirmative", "alright", "all right",
+        "aight", "ready", "rdy", "im ready", "i am ready", "ready now", "go", "go go", "go ahead", "lets go",
+        "do it", "lets do it", "send it", "sounds good", "bet", "fine", "cool", "roger", "roger that",
+        "confirm", "confirmed", "please", "pls", "plz",
+        "да", "ага", "угу", "ок", "окей", "го", "гоу", "давай", "да давай", "погнали", "готов", "готова",
+        "конечно", "так", "так точно", "поехали"
+    ).map(PearlLoad::normalizeConfirmation).collect(Collectors.toUnmodifiableSet());
 
     /** How long the teleport may take after the "yes". */
     private static final int TELEPORT_TIMEOUT_TICKS = 60 * 20;
@@ -129,6 +155,13 @@ public class PearlLoad extends Module {
         .description("The base a press loads your pearl at: one of the words in bases. Also set with .pearl-load <word>.")
         .defaultValue("load")
         .supplier(() -> bases().stream().map(Base::word).toArray(String[]::new))
+        .build()
+    );
+
+    private final Setting<Boolean> baseMenu = sgGeneral.add(new BoolSetting.Builder()
+        .name("base-menu")
+        .description("With several bases, a press opens a menu to pick one: 1-9 or a click; the wheel moves the selection and the bind again picks it, so a double press loads at the last base. Off: a press loads at the active base.")
+        .defaultValue(true)
         .build()
     );
 
@@ -193,6 +226,12 @@ public class PearlLoad extends Module {
     private long requestAt;
     /** The base the current request is for; the "yes" goes to its loader. */
     private Base requestBase;
+    /** Everyone whose ready prompt is not answered yet (lowercase name) and when it came. */
+    private final Map<String, Long> readyLoaders = new HashMap<>();
+    /** Who whispered last: "/r" goes to them. */
+    private String lastWhisperer;
+    /** The base just picked in the menu, for the activation that follows. */
+    private Base pickedBase;
     // Set when the module turns itself off, so that turning off sends nothing
     private boolean finished;
 
@@ -231,13 +270,15 @@ public class PearlLoad extends Module {
     private volatile long hideUntil;
 
     public PearlLoad() {
-        super(OnFocusAddon.CATEGORY, "pearl-load", "First press whispers the active base's word to WheatMagnate; once that base's loader is ready, the second press whispers \"yes\" to it. After the teleport it hands you one pearl from the nearest chest.");
+        super(OnFocusAddon.CATEGORY, "pearl-load", "First press picks a base and whispers its word to WheatMagnate; once that base's loader is ready, the second press whispers \"yes\" to it. After the teleport it hands you one pearl from the nearest chest.");
         MeteorClient.EVENT_BUS.subscribe(new AfterLoadListener());
     }
 
     @Override
     public void onActivate() {
         finished = false;
+        Base picked = pickedBase;
+        pickedBase = null;
         if (mc.player == null || mc.getNetworkHandler() == null) {
             error("Not connected to a server.");
             finish();
@@ -252,7 +293,15 @@ public class PearlLoad extends Module {
             }
             case WAITING -> info("Already waiting for the Pearl Loader%s; press again once it is ready.", baseLabel(requestBase));
             default -> {
-                Base base = activeBaseEntry();
+                if (picked == null && baseMenu.get() && bases().size() > 1) {
+                    // Opened a moment later: a chat command that turned the module on still closes its own screen
+                    mc.send(() -> {
+                        if (mc.player != null && canPickBase()) mc.setScreen(new PearlBaseScreen(this, bases(), activeBaseEntry()));
+                    });
+                    finish();
+                    return;
+                }
+                Base base = picked != null ? picked : activeBaseEntry();
                 if (base == null) {
                     error("No active base: add one to bases as word=loader and pick it with .pearl-load <word>.");
                     finish();
@@ -275,6 +324,23 @@ public class PearlLoad extends Module {
         // Turned off while waiting: the request goes on, and a press once the loader is ready still answers it
     }
 
+    /** Whether a new request can be made: none is waiting or ready to be answered. */
+    boolean canPickBase() {
+        expireStaleRequest();
+        return request == Request.NONE;
+    }
+
+    /** The menu's pick: becomes the active base, and the request is made there. */
+    void loadAt(Base base) {
+        if (isActive() || !canPickBase()) {
+            info("The Pearl Loader%s is already on a request.", baseLabel(requestBase));
+            return;
+        }
+        activeBase.set(base.word());
+        pickedBase = base;
+        toggle();
+    }
+
     /** Whispers "yes" to the loader and gets ready to hand out the pearl after the teleport. */
     private void sendYes() {
         // Whispered by name rather than /r, so a whisper from someone else in between can't take the "yes"
@@ -284,11 +350,54 @@ public class PearlLoad extends Module {
             setRequest(Request.NONE);
             return;
         }
+        // Taken off first, so that this whisper is not also handled as one typed by hand
+        readyLoaders.remove(base.loader().toLowerCase(Locale.ROOT));
         ChatUtils.sendPlayerMsg("/w " + base.loader() + " yes");
         setRequest(Request.NONE);
+        awaitHandOut();
+    }
+
+    /** A command the player sent: a "yes" to a loader that is waiting for it starts the hand-out like a press does. */
+    private void handleCommand(String command) {
+        if (mc.player == null || mc.world == null) return;
+        String to = lastWhisperer;
+        String text;
+        Matcher whisper = WHISPER_COMMAND.matcher(command.trim());
+        Matcher reply = REPLY_COMMAND.matcher(command.trim());
+        if (whisper.matches()) {
+            to = whisper.group(1);
+            text = whisper.group(2);
+        } else if (reply.matches()) {
+            text = reply.group(1);
+        } else return;
+        if (to == null || !isConfirmation(text)) return;
+
+        Long readyAt = readyLoaders.remove(to.toLowerCase(Locale.ROOT));
+        if (readyAt == null || System.currentTimeMillis() - readyAt > READY_TTL_MS) return;
+        // A request at another base goes on
+        if (request != Request.NONE && (requestBase == null || requestBase.loader().equalsIgnoreCase(to))) endRequest();
+        awaitHandOut();
+    }
+
+    private static boolean isConfirmation(String text) {
+        return text.trim().matches("\\++") || CONFIRMATIONS.contains(normalizeConfirmation(text));
+    }
+
+    /** As the loader does: no apostrophes or punctuation, and stretched letters count once ("Yesss!!" is "yes"). */
+    private static String normalizeConfirmation(String text) {
+        return text.toLowerCase(Locale.ROOT)
+            .replaceAll("['\u2019`]", "")
+            .replaceAll("[^\\p{L}\\p{N}]+", " ")
+            .trim()
+            .replaceAll("(\\p{L})\\1+", "$1");
+    }
+
+    /** The loader has its "yes": waits for the teleport to hand out the pearl. */
+    private void awaitHandOut() {
         if (stashChest != null) {
             warning("Still waiting to take your %s back from the chest at %s: no pearl is handed out this time.", stashName(), shortPos(stashChest));
         } else if (takePearl.get()) {
+            setPhase(Phase.IDLE); // drops what was left of the last hand-out
             prevSelected = mc.player.getInventory().selectedSlot;
             lastPos = mc.player.getPos();
             lastWorld = mc.world;
@@ -311,6 +420,11 @@ public class PearlLoad extends Module {
     /** Follows the request from the bots' whispers; subscribed while the module is off too. */
     private void handleWhisper(String sender, String text) {
         expireStaleRequest();
+        lastWhisperer = sender;
+        // Any loader's, also one missing from the bases setting or not of the active base
+        String senderKey = sender.toLowerCase(Locale.ROOT);
+        if (READY_PROMPT.matcher(text).find()) readyLoaders.put(senderKey, System.currentTimeMillis());
+        else if (LOADER_ENDS.matcher(text).find()) readyLoaders.remove(senderKey);
         Base fromLoader = baseOfLoader(sender);
         if (fromLoader != null) {
             // While a request is on, only its own loader speaks for it
@@ -340,8 +454,8 @@ public class PearlLoad extends Module {
             if (request != Request.NONE) endRequest();
         } else if (request == Request.NONE && BOT_WAITING.matcher(text).find()) {
             // A request made by hand: waiting from now on, so a press won't ask again
-            Base base = namedWord != null ? baseOfWord(namedWord) : null;
-            requestBase = base != null ? base : activeBaseEntry();
+            // Not necessarily the active base: when the bot doesn't name one, the loader's prompt will tell
+            requestBase = namedWord != null ? baseOfWord(namedWord) : null;
             setRequest(Request.WAITING);
         }
     }
@@ -437,6 +551,17 @@ public class PearlLoad extends Module {
             setPhase(Phase.IDLE);
             setRequest(Request.NONE);
             requestBase = null;
+            readyLoaders.clear();
+            lastWhisperer = null;
+        }
+
+        @EventHandler
+        private void onCommandSent(PacketEvent.Send event) {
+            String command;
+            if (event.packet instanceof CommandExecutionC2SPacket packet) command = packet.command();
+            else if (event.packet instanceof ChatCommandSignedC2SPacket packet) command = packet.command();
+            else return;
+            mc.execute(() -> handleCommand(command));
         }
 
         @EventHandler
