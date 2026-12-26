@@ -26,6 +26,7 @@ import dev.onfocus.addon.modules.MapArtSorter;
 import dev.onfocus.addon.modules.MapPainter;
 import dev.onfocus.addon.modules.MapPreview;
 import dev.onfocus.addon.modules.MudMixer;
+import dev.onfocus.addon.modules.NametagZones;
 import dev.onfocus.addon.modules.BotHandoff;
 import dev.onfocus.addon.modules.PearlLoad;
 import dev.onfocus.addon.modules.RandomPath;
@@ -82,6 +83,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new MudMixer());
         Modules.get().add(new FastBreak());
         Modules.get().add(new HudHider());
+        Modules.get().add(new NametagZones());
         Modules.get().add(new AutoTotem());
         // Always on: its toggle only turns it on, so a saved "off" can't turn it off either
         SetShulker setShulker = new SetShulker();
