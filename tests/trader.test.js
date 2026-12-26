@@ -1513,6 +1513,71 @@ async function main() {
     trader.dispose();
   });
 
+  await test('a source chest that is gone is skipped, named in the status, and used again once back', async () => {
+    const second = { x: 0, y: 64, z: -2 };
+    const villager = { trades: [rawTrade('stone', 20, 'emerald', 1, { maximumNbTradeUses: 6 })] };
+    const bot = fakeBot({ source: [stack('stone', 60)], villagers: [villager] });
+    bot.setBlock(second, 'chest');
+    bot.setChestSize(second, 27, [stack('stone', 60)]);
+    const lines = [];
+    const trader = createTrader({ sourceCooldownMs: 30, log: message => lines.push(message) });
+    trader.attachBot(bot);
+    await trader.scan();
+    trader.configure({ sources: [second, SOURCE], output: OUTPUT });
+    bot.setBlock(second, 'air');
+    trader.start();
+    await until(() => villager.trades[0].nbTradeUses === 3 && trader.getStatus().phase === 'waiting_stock', 'sold from the other chest');
+    assert.deepEqual(trader.getStatus().sourceProblems.map(({ x, y, z }) => ({ x, y, z })), [second]);
+    assert.equal(trader.getStatus().lastErrorMessage, null);
+    await wait(100);
+    assert.equal(lines.filter(line => /Going on with the other source chests/.test(line)).length, 1, 'said once');
+
+    bot.setBlock(second, 'chest');
+    await until(() => villager.trades[0].nbTradeUses === 6, 'sold from the chest that is back');
+    assert.deepEqual(trader.getStatus().sourceProblems, []);
+
+    bot.setBlock(second, 'air');
+    bot.setBlock(SOURCE, 'air');
+    await until(() => /is not there/.test(trader.getStatus().lastErrorMessage || ''), 'with none left it is an error');
+    assert.equal(trader.getStatus().enabled, true);
+    trader.dispose();
+  });
+
+  await test('a chest vanishing after it was read does not stop the trip', async () => {
+    const second = { x: 0, y: 64, z: -2 };
+    const villager = { trades: [rawTrade('stone', 20, 'emerald', 1, { maximumNbTradeUses: 3 })] };
+    const bot = fakeBot({ source: [stack('stone', 60)], villagers: [villager] });
+    bot.setBlock(second, 'chest');
+    bot.setChestSize(second, 27, [stack('stone', 64), stack('stone', 64)]);
+    const trader = createTrader({ idleIntervalMs: 60_000 });
+    trader.attachBot(bot);
+    await trader.scan();
+    trader.configure({ sources: [SOURCE, second], output: OUTPUT });
+    const blockAt = bot.blockAt;
+    // Gone at the moment resources are taken
+    bot.blockAt = pos => {
+      if (trader.getStatus().phase === 'restocking') bot.setBlock(second, 'air');
+      return blockAt(pos);
+    };
+    trader.start();
+    await until(() => villager.trades[0].nbTradeUses === 3, 'sold from the chest that is left');
+    trader.dispose();
+  });
+
+  await test('during work, a trade short of resources goes on soon after its refill though another is sold out', async () => {
+    const villager = { trades: [
+      rawTrade('stone', 20, 'emerald', 1, { maximumNbTradeUses: 1 }),
+      rawTrade('paper', 20, 'emerald', 1, { maximumNbTradeUses: 5 })
+    ] };
+    const { bot, trader } = await ready({ source: [stack('stone', 64)], villagers: [villager] }, { idleIntervalMs: 60_000, stockPollMs: 60 });
+    bot.time = { timeOfDay: 5_000 };
+    trader.start();
+    await until(() => villager.trades[0].nbTradeUses === 1 && trader.getStatus().phase === 'waiting', 'stone sold out, paper missing');
+    bot.contents.get(`${SOURCE.x},${SOURCE.y},${SOURCE.z}`)[5] = stack('paper', 60);
+    await until(() => villager.trades[1].nbTradeUses === 3, 'paper traded long before the five minutes');
+    trader.dispose();
+  });
+
   await test('a small need is still taken from the fullest source chest', async () => {
     const second = { x: 0, y: 64, z: -2 };
     const third = { x: 0, y: 66, z: -2 };

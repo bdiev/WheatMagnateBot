@@ -47,6 +47,9 @@
  * the result slot repeats the trade on the server and stops by itself when there
  * is no room. The crafting table takes one drag, see craftByDrag.
  *
+ * A source chest that is gone or does not open is skipped for a minute at a time
+ * while another one works; the site names it.
+ *
  * It never stops on its own: every error is shown and retried. It never writes
  * to the game chat: everything it has to say goes to the log.
  */
@@ -109,6 +112,8 @@ const WATCH_BACKOFF_MS = 30_000;
 const RETRY_DELAY_MS = 2_000;
 const SUPPLY_RETRY_DELAY_MS = 30_000;
 const VILLAGER_COOLDOWN_MS = 60_000;
+// A source chest that did not open is left out this long while others work
+const SOURCE_COOLDOWN_MS = 60_000;
 const CONTAINER_TIMEOUT_MS = 5_000;
 // A sleeping or busy villager just doesn't answer
 const MERCHANT_TIMEOUT_MS = 5_000;
@@ -256,7 +261,7 @@ function createTrader({
   villagerCooldownMs = VILLAGER_COOLDOWN_MS, settleMs = SETTLE_MS,
   villagerWatchGapMs = VILLAGER_WATCH_GAP_MS, watchBackoffMs = WATCH_BACKOFF_MS, stockPollMs = STOCK_POLL_MS,
   stockLogIntervalMs = STOCK_LOG_INTERVAL_MS, villagerRefreshMs = VILLAGER_REFRESH_MS,
-  workPollMs = WORK_POLL_MS, climbTickMs = CLIMB_TICK_MS
+  workPollMs = WORK_POLL_MS, sourceCooldownMs = SOURCE_COOLDOWN_MS, climbTickMs = CLIMB_TICK_MS
 } = {}) {
   const saved = loadState();
   // The active farm's setup is kept at the top of the file, as before there
@@ -338,6 +343,8 @@ function createTrader({
   let checkChests = true;
   // What the source chests held when last opened, by position
   const sourceStock = new Map();
+  // Source chests that did not open, by position: why, and when to try again
+  const badSources = new Map();
 
   // Whether it was new
   function notePrice(key, price) {
@@ -453,6 +460,8 @@ function createTrader({
       })),
       stock: Object.fromEntries(totalStock()),
       outputFull,
+      sourceProblems: desired.sources.filter(pos => badSources.has(positionKey(pos)))
+        .map(pos => ({ ...pos, message: badSources.get(positionKey(pos)).message })),
       nextCheckAt,
       sessionTrades,
       sessionBlocks,
@@ -747,6 +756,7 @@ function createTrader({
     merchants.clear();
     for (const merchant of next.merchants) merchants.set(merchant.id, merchant);
     sourceStock.clear();
+    badSources.clear();
     knownOffers.clear();
     villagerRetryAt.clear();
     quietVillagers.clear();
@@ -803,6 +813,7 @@ function createTrader({
     for (const key of [...sourceStock.keys()]) {
       if (!desired.sources.some(pos => positionKey(pos) === key)) sourceStock.delete(key);
     }
+    badSources.clear();
     saveState();
     settingsVersion += 1;
     checkVillagers = true;
@@ -1061,6 +1072,7 @@ function createTrader({
       saveState();
     }
     dragCraftWorks = true;
+    badSources.clear();
     knownOffers.clear();
     checkVillagers = true;
     checkChests = true;
@@ -1370,6 +1382,19 @@ function createTrader({
     const version = settingsVersion;
     const watching = () => context.active() && version === settingsVersion && Date.now() < deadline;
     const pause = ms => waitIdle(Math.max(0, Math.min(ms, deadline - Date.now())));
+    // Between two villagers: a trade still open may only be short of resources
+    let chestsReadAt = Date.now();
+    const refilled = async () => {
+      if (!watching() || Date.now() - chestsReadAt < stockPollMs) return false;
+      const unpaid = countUnpaidOffers(current);
+      if (!unpaid) return false;
+      const waitingPhase = phase;
+      await readSources(context);
+      chestsReadAt = Date.now();
+      phase = waitingPhase;
+      notifyChange();
+      return context.active() && countUnpaidOffers(current) < unpaid;
+    };
     while (watching()) {
       assertOnSpot(current);
       // Known trades the sources cannot pay for. With no trade known, as when every
@@ -1405,7 +1430,10 @@ function createTrader({
       phase = hasEnabled && !affordableOffers().length ? 'waiting_price' : 'waiting';
       const villagers = reachableVillagers(current)
         .filter(entity => Date.now() >= (villagerRetryAt.get(villagerId(entity)) || 0));
-      if (!villagers.length) await pause(villagerWatchGapMs);
+      if (!villagers.length) {
+        await pause(villagerWatchGapMs);
+        if (await refilled()) return 'refill';
+      }
       const workingAtStart = villagersAreWorking(current);
       for (const entity of villagers) {
         if (!watching()) return false;
@@ -1419,6 +1447,7 @@ function createTrader({
           return 'restock';
         }
         await pause(villagerWatchGapMs);
+        if (await refilled()) return 'refill';
       }
       if (villagers.length) noteVillagersRead(workingAtStart);
     }
@@ -2010,12 +2039,47 @@ function createTrader({
     return { window, offers };
   }
 
+  // The source chests to use now. With all of them failing, all are tried again
+  function usableSources() {
+    const usable = desired.sources.filter(pos => !(Date.now() < badSources.get(positionKey(pos))?.retryAt));
+    return usable.length ? usable : desired.sources;
+  }
+
+  // null for a chest that is gone or does not open, so that the others still
+  // serve; throws only when none of them works
+  async function openSource(context, pos) {
+    const key = positionKey(pos);
+    try {
+      const window = await openContainer(context, pos, 'A source chest');
+      if (badSources.delete(key)) {
+        log(`[Trader] The source chest at ${key} works again.`);
+        notifyChange();
+      }
+      return window;
+    } catch (error) {
+      if (!context.active() || error.code !== 'TRADER_SUPPLY') throw error;
+      // Off its spot nothing opens, which says nothing about the chest
+      assertOnSpot(context.current);
+      const known = badSources.has(key);
+      badSources.set(key, { message: error.message, retryAt: Date.now() + sourceCooldownMs });
+      // What it held cannot be counted on
+      sourceStock.delete(key);
+      if (desired.sources.every(source => badSources.has(positionKey(source)))) throw error;
+      if (!known) {
+        log(`[Trader] ${error.message} Going on with the other source chests.`, 'warn');
+        notifyChange();
+      }
+      return null;
+    }
+  }
+
   async function readSources(context) {
     const { current } = context;
     phase = 'reading';
-    for (const pos of hereFirst(current, desired.sources, source => blockFloor(current, source))) {
+    for (const pos of hereFirst(current, usableSources(), source => blockFloor(current, source))) {
       if (!context.active()) return;
-      const window = await openContainer(context, pos, 'A source chest');
+      const window = await openSource(context, pos);
+      if (!window) continue;
       try {
         noteStock(pos, window);
       } finally {
@@ -2072,7 +2136,8 @@ function createTrader({
         .sort((a, b) => heldIn(b, left) - heldIn(a, left) || hereRank(a) - hereRank(b))[0];
       if (!pos) break;
       visited.add(pos);
-      const window = await openContainer(context, pos, 'A source chest');
+      const window = await openSource(context, pos);
+      if (!window) continue;
       try {
         for (const stack of window.slots.slice(0, window.inventoryStart)) {
           if (!stack || !isPlainItem(stack) || !(left.get(stack.name) > 0)) continue;
@@ -2128,10 +2193,13 @@ function createTrader({
       ...desired.sources.filter(pos => !taken.includes(positionKey(pos)))
     ];
     lastTakenFrom = [];
+    const usable = usableSources();
     for (const pos of order) {
       const left = remaining();
       if (!left.size) break;
-      const window = await openContainer(context, pos, 'A source chest');
+      if (!usable.includes(pos)) continue;
+      const window = await openSource(context, pos);
+      if (!window) continue;
       try {
         await moveToContainer(context, window, item => left.get(item.name) > 0, moved => {
           left.set(moved.name, left.get(moved.name) - moved.count);
@@ -2148,7 +2216,7 @@ function createTrader({
     const unreturned = [...remaining()];
     if (unreturned.length && Date.now() - lastReturnLogAt >= stockLogIntervalMs) {
       lastReturnLogAt = Date.now();
-      log(`[Trader] The source chests are full: ${unreturned.map(([name, count]) => `${count} ${name}`).join(', ')} stayed in the inventory.`, 'warn');
+      log(`[Trader] The source chests are full or do not open: ${unreturned.map(([name, count]) => `${count} ${name}`).join(', ')} stayed in the inventory.`, 'warn');
     }
   }
 

@@ -16561,6 +16561,13 @@ function renderTraderSupplies(trader, groups) {
   }
   const alert = $('#traderOutputAlert');
   if (alert) alert.hidden = !trader.outputFull;
+  const sourceAlert = $('#traderSourceAlert');
+  if (sourceAlert) {
+    const skipped = trader.enabled ? trader.sourceProblems || [] : [];
+    sourceAlert.hidden = !skipped.length;
+    const places = skipped.map(pos => traderPositionKey(pos).replaceAll(',', ' ')).join('; ');
+    $('#traderSourceAlertText').textContent = `Source ${skipped.length === 1 ? 'chest' : 'chests'} not opening: ${places}. Check that ${skipped.length === 1 ? 'it is' : 'they are'} still there and in reach.`;
+  }
 }
 
 function renderTraderSetup(trader) {
