@@ -26,7 +26,9 @@ const {
 } = require('./discord/chat-message-format');
 const { createFloodSummaryPublisher } = require('./discord/flood-summary');
 const { playerProfileUrl } = require('./discord/player-profile-link');
-const { createPlayerCards, playerCardCommand } = require('./discord/player-card');
+const { createCardCommands } = require('./discord/card-commands');
+const { createPlayerCards, playerCardCommands } = require('./discord/player-card');
+const { createServerCard, serverCardCommand } = require('./discord/server-card');
 const { createChatAvatarLoader, createSquareAvatarLoader } = require('./discord/chat-avatar');
 const loadChatAvatar = createChatAvatarLoader();
 const loadSquareAvatar = createSquareAvatarLoader();
@@ -3117,10 +3119,11 @@ const {
   statusEmojis: STATUS_EMOJIS,
   uiButtonEmojis: { ...UI_BUTTON_EMOJIS, search: STATUS_BUTTON_EMOJIS.seen }
 });
-const playerCards = createPlayerCards({
-  pool,
-  profileUrl: playerProfileUrl,
-  formatPlaytime,
+const cardCommands = createCardCommands({
+  views: [
+    ...createPlayerCards({ pool, profileUrl: playerProfileUrl, formatPlaytime }).views,
+    createServerCard({ pool, getStatus: () => getServerStatusView() })
+  ],
   startTemporary: startTemporaryInteractionMessage,
   temporaryDeadline: messageId => temporaryInteractionMessages.get(messageId)?.deadline ?? null
 });
@@ -5001,7 +5004,8 @@ async function registerApplicationCommands() {
         .setDescription('Example: 192d 23h 32m')
         .setRequired(true)
         .setMaxLength(100)),
-    playerCardCommand()
+    ...playerCardCommands(),
+    serverCardCommand()
   ];
   const globalDefinitions = builders.map(builder => builder.toJSON());
   const registeredGlobal = await discordClient.application.commands.set(globalDefinitions);
@@ -10355,7 +10359,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
   discordClient.on('interactionCreate', async (interaction) => {
     // Interaction logs reduced to minimize noise
     keepCard(interaction);
-    if (await playerCards.handle(interaction)) return;
+    if (await cardCommands.handle(interaction)) return;
 
     // A button handler is about to redraw this message, so the auto-updater
     // must not assume the message still shows its last edit.

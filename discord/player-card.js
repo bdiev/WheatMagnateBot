@@ -1,20 +1,22 @@
 'use strict';
 
 const { ButtonBuilder, ButtonStyle, InteractionContextType, SlashCommandBuilder, escapeMarkdown } = require('discord.js');
-const { ACTION_ROW, blocksCard, cardMessage, section, separator, text, thumbnail } = require('./cards');
+const { ACTION_ROW, blocksCard, cardMessage, gallery, section, separator, text, thumbnail } = require('./cards');
+const { renderSkinSheet } = require('./skin-image');
 const { whitelistMatchSql } = require('../database/whitelist-identity');
 
-const COMMAND = 'player';
-const BUTTON_PREFIX = 'player_card:';
-const COLORS = Object.freeze({ online: 0x57c84d, offline: 0xe5534b, unknown: 0xf0b232 });
+const COLORS = Object.freeze({ online: 0x57c84d, offline: 0xe5534b, unknown: 0xf0b232, names: 0x5cb3ff });
 const PLAYER_NAME = /^[A-Za-z0-9_]{1,16}$/;
 const MAX_CHOICES = 25;
 const MAX_SIMILAR = 3;
-const CARD_TTL_MS = 2 * 60_000;
+const MAX_SKINS = 8;
+const MAX_CAPES = 8;
+const MAX_NAMES = 25;
+const SKINS_FILE = 'skins.png';
 
-const playerCardCommand = () => new SlashCommandBuilder()
-  .setName(COMMAND)
-  .setDescription('Show a player: playtime, last visit and whether they are online')
+const playerCommand = (name, description) => new SlashCommandBuilder()
+  .setName(name)
+  .setDescription(description)
   .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM)
   .addStringOption(option => option
     .setName('name')
@@ -23,6 +25,12 @@ const playerCardCommand = () => new SlashCommandBuilder()
     .setMinLength(1)
     .setMaxLength(16)
     .setAutocomplete(true));
+
+const playerCardCommands = () => [
+  playerCommand('player', 'Show a player: playtime, last visit and whether they are online'),
+  playerCommand('skins', 'Show the latest skins and capes of a player'),
+  playerCommand('names', 'Show the names a player has had')
+];
 
 // Discord shows these in the time zone of whoever looks at the card
 const stamp = (value, style) => `<t:${Math.floor(new Date(value).getTime() / 1000)}:${style}>`;
@@ -99,7 +107,7 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
       about && `-# ${about[0].toUpperCase()}${about.slice(1)}`
     ].filter(Boolean).join('\n'), thumbnail(`https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username)),
     separator(),
-    text(`**Playtime**\nTotal **${formatPlaytime(player.totalSeconds)}**\n` +
+    text(`**Playtime**\nTotal **${formatPlaytime(player.totalSeconds)}**${player.rank ? ` · #${player.rank.toLocaleString('en-US')} by playtime` : ''}\n` +
       `Last 7 days **${formatPlaytime(player.weekSeconds)}**, today **${formatPlaytime(player.todaySeconds)}**\n-# Days are counted in UTC`),
     separator(),
     text([visit, `-# ${extra}`].filter(Boolean).join('\n')),
@@ -108,37 +116,80 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
       type: ACTION_ROW,
       components: [
         new ButtonBuilder().setLabel('Open profile').setStyle(ButtonStyle.Link).setURL(profileUrl(player.username)).toJSON(),
-        new ButtonBuilder().setCustomId(`${BUTTON_PREFIX}${player.username}`).setLabel('Refresh').setStyle(ButtonStyle.Secondary).toJSON()
+        new ButtonBuilder().setCustomId(`player_card:${player.username}`).setLabel('Refresh').setStyle(ButtonStyle.Secondary).toJSON()
       ]
     }
   ], player.isOnline ? COLORS.online : COLORS.offline);
 }
 
-function buildUnknownPlayerCard(typed, similar) {
+function buildUnknownPlayerCard(typed, similar, command) {
   return blocksCard({
     blocks: [`### No player called ${escapeMarkdown(typed)}\nI have never seen this name on the server.${similar.length ? ' Did you mean one of these?' : ''}`],
     rows: similar.length ? [{
       type: ACTION_ROW,
-      components: similar.map(name => new ButtonBuilder().setCustomId(`${BUTTON_PREFIX}${name}`).setLabel(name).setStyle(ButtonStyle.Secondary).toJSON())
+      components: similar.map(name => new ButtonBuilder().setCustomId(`${command}_card:${name}`).setLabel(name).setStyle(ButtonStyle.Secondary).toJSON())
     }] : [],
     color: COLORS.unknown
   });
 }
 
-/** The card with the time it goes away at; Discord counts it down by itself. */
-function withClosing(message, closesAt) {
-  const [card] = message.components;
-  return { ...message, components: [{ ...card, components: [...card.components, text(`-# Closes ${stamp(closesAt, 'R')}`)] }] };
+const seenSpan = ({ first_seen: first, last_seen: last }) => {
+  const [from, to] = [stamp(first, 'd'), stamp(last, 'd')];
+  return new Date(first).toDateString() === new Date(last).toDateString() ? from : `${from} to ${to}`;
+};
+
+const playerHeading = player => `### ${escapeMarkdown(player.username)}`;
+const profileRow = (player, profileUrl) => ({
+  type: ACTION_ROW,
+  components: [new ButtonBuilder().setLabel('Open profile').setStyle(ButtonStyle.Link).setURL(profileUrl(player.username)).toJSON()]
+});
+
+/** names: newest first. Only what the bot saw is known, not the day of the change itself. */
+function buildNamesCard(player, names, { profileUrl }) {
+  const former = names.filter(entry => entry.username.toLowerCase() !== player.username.toLowerCase());
+  const current = names.find(entry => entry.username.toLowerCase() === player.username.toLowerCase());
+  return cardMessage([
+    text([playerHeading(player), current ? `Current name, seen since ${stamp(current.first_seen, 'D')}` : 'Current name'].join('\n')),
+    separator(),
+    text(former.length
+      ? [`**Former names**`, ...former.map(entry => `**${escapeMarkdown(entry.username)}** · ${seenSpan(entry)}`),
+        '-# Dates are when the name was seen on the server, not when it was changed'].join('\n')
+      : 'No other names were seen on the server.'),
+    profileRow(player, profileUrl)
+  ], COLORS.names);
 }
 
-/**
- * /player: open to everyone, so it shows only what the public profile on the site does.
- * The answer goes away like the others in the status channel:
- * startTemporary(interaction, ttlMs) removes it later, temporaryDeadline(messageId) tells when.
- */
-function createPlayerCards({ pool, profileUrl, formatPlaytime, startTemporary = async () => {}, temporaryDeadline = () => null }) {
+async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderSheet }) {
+  const list = (title, items, label) => items.length && [`**${title}**`, ...items.map((item, index) =>
+    [`${index + 1}.`, label(item) && `${escapeMarkdown(label(item))} ·`, seenSpan(item)].filter(Boolean).join(' '))].join('\n');
+  const texts = [
+    list('Skins', skins, () => null),
+    list('Capes', capes, cape => cape.cape_name)
+  ].filter(Boolean);
+  if (!texts.length) {
+    return cardMessage([text(`${playerHeading(player)}\nNo skins of this player are saved yet.`), profileRow(player, profileUrl)], COLORS.names);
+  }
+  const attachment = await renderSheet({
+    skins: skins.map(skin => ({ hash: skin.texture_hash, url: skin.texture_url, model: skin.model })),
+    capes: capes.map(cape => ({ hash: cape.cape_hash, url: cape.cape_url, source: cape.cape_source }))
+  });
+  return {
+    ...cardMessage([
+      text(playerHeading(player)),
+      gallery([{ url: `attachment://${SKINS_FILE}`, description: `Skins${capes.length ? ' and capes' : ''} of ${player.username}` }]),
+      text(texts.join('\n\n')),
+      text('-# The latest first, with the days they were seen'),
+      profileRow(player, profileUrl)
+    ], COLORS.names),
+    files: [{ attachment, name: SKINS_FILE }]
+  };
+}
+
+/** /player, /skins and /names: open to everyone, so they show only what the public profile on the site does. */
+function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet = renderSkinSheet }) {
   async function suggest(typed) {
     const query = String(typed || '').trim();
+    if (!pool) return [];
     if (query && !PLAYER_NAME.test(query)) return [];
     const result = await pool.query(`
       SELECT username, is_online, last_seen FROM (
@@ -213,6 +264,18 @@ function createPlayerCards({ pool, profileUrl, formatPlaytime, startTemporary = 
       `, [names])
     ]);
     const isOnline = Boolean(row.is_online);
+    const totalSeconds = Number(playtime.rows[0].total_seconds);
+    const ahead = totalSeconds > 0 ? await pool.query(`
+      SELECT COUNT(*)::int AS players FROM (
+        SELECT COALESCE(player_uuid::text, LOWER(username)) AS identity_key
+        FROM player_playtime
+        WHERE NOT (player_uuid IS NOT DISTINCT FROM $1::uuid AND $1::uuid IS NOT NULL)
+          AND NOT (player_uuid IS NULL AND LOWER(username) = ANY($2::text[]))
+        GROUP BY 1
+        HAVING SUM(total_seconds + CASE WHEN tracking_since IS NULL THEN 0
+          ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - tracking_since)))::BIGINT) END) > $3::bigint
+      ) longer
+    `, [uuid, names, totalSeconds]) : null;
     return {
       username: row.username,
       uuid,
@@ -223,7 +286,8 @@ function createPlayerCards({ pool, profileUrl, formatPlaytime, startTemporary = 
       lastSeen: row.last_seen || row.last_online,
       registrationAt: row.registration_at,
       ping: row.last_ping_ms,
-      totalSeconds: Number(playtime.rows[0].total_seconds),
+      totalSeconds,
+      rank: ahead ? ahead.rows[0].players + 1 : null,
       weekSeconds: Number(playtime.rows[0].week_seconds),
       todaySeconds: Number(playtime.rows[0].today_seconds),
       messages: Number(row.observed_message_count || 0) + Number(messages.rows[0].archived),
@@ -242,51 +306,60 @@ function createPlayerCards({ pool, profileUrl, formatPlaytime, startTemporary = 
     return similarNames(name, [...new Set(result.rows.map(row => row.username).filter(username => PLAYER_NAME.test(username)))]);
   }
 
-  async function buildMessage(typed) {
-    const name = String(typed || '').trim();
-    if (!PLAYER_NAME.test(name)) return buildUnknownPlayerCard(name || '?', []);
-    const player = await loadPlayer(name);
-    return player ? buildPlayerCard(player, { profileUrl, formatPlaytime }) : buildUnknownPlayerCard(name, await findSimilar(name));
+  async function loadIdentity(name) {
+    const result = await pool.query(`
+      SELECT pa.username, pa.player_uuid AS uuid FROM player_activity pa
+      WHERE LOWER(pa.username) = LOWER($1)
+         OR EXISTS (SELECT 1 FROM player_name_history pnh WHERE pnh.player_uuid = pa.player_uuid AND LOWER(pnh.username) = LOWER($1))
+      ORDER BY CASE WHEN LOWER(pa.username) = LOWER($1) THEN 0 ELSE 1 END, pa.is_online DESC,
+               COALESCE(pa.last_seen, pa.last_online) DESC NULLS LAST, pa.id DESC
+      LIMIT 1
+    `, [name]);
+    return result.rows[0] || null;
   }
 
-  /** Takes the interactions of /player; false when it is something else. */
-  async function handle(interaction) {
-    if (interaction.isAutocomplete?.() && interaction.commandName === COMMAND) {
-      const choices = pool ? await suggest(interaction.options.getFocused()).catch(error => {
-        console.error('[Player Card] Could not suggest names:', error.message);
-        return [];
-      }) : [];
-      // Discord drops suggestions that come too late; the next key asks again
-      await interaction.respond(choices).catch(() => {});
-      return true;
-    }
-    const isCommand = interaction.isChatInputCommand?.() && interaction.commandName === COMMAND;
-    const isButton = interaction.isButton?.() && interaction.customId.startsWith(BUTTON_PREFIX);
-    if (!isCommand && !isButton) return false;
-    // Refreshing does not keep the card longer. A card from before a restart has
-    // lost its timer and gets a new one.
-    let closesAt = isButton ? temporaryDeadline(interaction.message?.id) : null;
-    const show = async message => {
-      const isNew = !closesAt;
-      closesAt ??= Date.now() + CARD_TTL_MS;
-      await interaction.editReply(withClosing(message, closesAt));
-      if (isNew) await startTemporary(interaction, CARD_TTL_MS);
-    };
-    try {
-      if (isButton) await interaction.deferUpdate();
-      else await interaction.deferReply();
+  async function buildNames(player) {
+    const names = player.uuid ? await pool.query(`
+      SELECT username, first_seen, last_seen FROM player_name_history
+      WHERE player_uuid = $1::uuid ORDER BY last_seen DESC, first_seen DESC LIMIT ${MAX_NAMES}
+    `, [player.uuid]) : { rows: [] };
+    return buildNamesCard(player, names.rows, { profileUrl });
+  }
+
+  async function buildSkins(player) {
+    const [skins, capes] = player.uuid ? await Promise.all([
+      pool.query(`
+        SELECT texture_hash, texture_url, model, first_seen, last_seen FROM player_skin_history
+        WHERE player_uuid = $1::uuid ORDER BY last_seen DESC, id DESC LIMIT ${MAX_SKINS}
+      `, [player.uuid]),
+      pool.query(`
+        SELECT cape_hash, cape_url, cape_name, cape_source, first_seen, last_seen FROM player_cape_history
+        WHERE player_uuid = $1::uuid ORDER BY last_seen DESC, id DESC LIMIT ${MAX_CAPES}
+      `, [player.uuid])
+    ]) : [{ rows: [] }, { rows: [] }];
+    return buildSkinsCard(player, { skins: skins.rows, capes: capes.rows }, { profileUrl, renderSheet });
+  }
+
+  const view = (command, load, show) => ({
+    command,
+    suggest,
+    async build(typed) {
+      const name = String(typed || '').trim();
+      if (!PLAYER_NAME.test(name)) return buildUnknownPlayerCard(name || '?', [], command);
       if (!pool) throw new Error('Database not configured.');
-      await show(await buildMessage(isButton
-        ? interaction.customId.slice(BUTTON_PREFIX.length)
-        : interaction.options.getString('name', true)));
-    } catch (error) {
-      console.error('[Player Card] Could not show the player:', error.message);
-      await show(blocksCard({ blocks: ['Could not load this player. Try again in a minute.'], color: COLORS.offline })).catch(() => {});
+      const player = await load(name);
+      return player ? show(player) : buildUnknownPlayerCard(name, await findSimilar(name), command);
     }
-    return true;
-  }
+  });
 
-  return { handle, suggest, buildMessage };
+  return {
+    suggest,
+    views: [
+      view('player', loadPlayer, player => buildPlayerCard(player, { profileUrl, formatPlaytime })),
+      view('skins', loadIdentity, buildSkins),
+      view('names', loadIdentity, buildNames)
+    ]
+  };
 }
 
-module.exports = { agoText, buildPlayerCard, createPlayerCards, lastVisit, playerCardCommand, similarNames };
+module.exports = { agoText, buildPlayerCard, createPlayerCards, lastVisit, playerCardCommands, similarNames };

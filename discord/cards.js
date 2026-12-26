@@ -7,6 +7,7 @@ const ACTION_ROW = 1;
 const SECTION = 9;
 const TEXT = 10;
 const THUMBNAIL = 11;
+const GALLERY = 12;
 const SEPARATOR = 14;
 const CONTAINER = 17;
 // Discord counts the text of the whole message
@@ -27,6 +28,8 @@ function clip(value, limit) {
 /** Text with a picture or a button at its right side. */
 const section = (content, accessory) => ({ type: SECTION, components: [text(content)], accessory: plain(accessory) });
 const thumbnail = (url, description) => ({ type: THUMBNAIL, media: { url }, description });
+/** Pictures across the whole card: [{ url, description }]. */
+const gallery = items => ({ type: GALLERY, items: items.map(({ url, description }) => ({ media: { url }, description })) });
 
 /** A message made of one card. It stays a card for good: Discord never turns one back into an embed. */
 function cardMessage(components, color) {
@@ -105,5 +108,5 @@ function hasComponent(message, ...customIds) {
 }
 
 module.exports = {
-  ACTION_ROW, blocksCard, cardMessage, hasComponent, isCard, keepCard, redraw, section, separator, text, thumbnail, toCard
+  ACTION_ROW, blocksCard, cardMessage, gallery, hasComponent, isCard, keepCard, redraw, section, separator, text, thumbnail, toCard
 };
