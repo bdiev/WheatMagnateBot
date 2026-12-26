@@ -104,7 +104,12 @@ async function testSuggestions(cards) {
   assert.deepEqual(await cards.suggest('bad name'), []);
 }
 
-async function testInteractions(cards) {
+async function testInteractions(db) {
+  const started = [];
+  const deadline = Date.now() + 45_000;
+  const cards = createPlayerCards({ pool: db, profileUrl: name => `https://example.org/player/${name}`, formatPlaytime,
+    startTemporary: async (interaction, ttl) => { started.push([interaction.calls.length, ttl]); },
+    temporaryDeadline: id => id === 'open' ? deadline : null });
   const make = (kind, extra) => {
     const calls = [];
     const record = name => async payload => { calls.push([name, payload]); };
@@ -114,14 +119,20 @@ async function testInteractions(cards) {
   };
   const command = make('command');
   assert.equal(await cards.handle(command), true);
-  assert.deepEqual(command.calls[0], ['deferReply', { flags: MessageFlags.Ephemeral }], 'only the one who asked sees the card');
-  assert.match(content(command.calls[1][1]), /OakRunner/);
+  assert.deepEqual(command.calls[0], ['deferReply', undefined], 'everyone in the channel sees the card');
+  assert.match(content(command.calls[1][1]), /OakRunner[\s\S]*\n-# Closes <t:\d+:R>$/);
+  assert.deepEqual(started, [[2, 120_000]], 'the card goes away after two minutes, counted once it is shown');
 
-  const refresh = make('button', { customId: 'player_card:DarkOak', message: { flags: MessageFlags.IsComponentsV2 } });
+  const refresh = make('button', { customId: 'player_card:DarkOak', message: { id: 'open', flags: MessageFlags.IsComponentsV2 } });
   keepCard(refresh);
   assert.equal(await cards.handle(refresh), true);
   assert.equal(refresh.calls[0][0], 'deferUpdate');
   assert.match(content(refresh.calls[1][1]), /### DarkOak/);
+  assert.ok(content(refresh.calls[1][1]).endsWith(`-# Closes <t:${Math.floor(deadline / 1000)}:R>`), 'refreshing keeps the closing time');
+  assert.equal(started.length, 1, 'and does not start the timer again');
+
+  await cards.handle(make('button', { customId: 'player_card:DarkOak', message: { id: 'from before a restart', flags: MessageFlags.IsComponentsV2 } }));
+  assert.equal(started.length, 2, 'a card that lost its timer gets a new one');
 
   const auto = make('auto');
   assert.equal(await cards.handle(auto), true);
@@ -148,7 +159,7 @@ async function testInteractions(cards) {
   const cards = createPlayerCards({ pool: db, profileUrl: name => `https://example.org/player/${name}`, formatPlaytime });
   await testCards(cards);
   await testSuggestions(cards);
-  await testInteractions(cards);
+  await testInteractions(db);
   await db.close();
   const source = fs.readFileSync(path.resolve(__dirname, '..', 'bot.js'), 'utf8');
   assert.match(source, /playerCardCommand\(\)/, 'the command is registered');

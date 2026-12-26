@@ -905,7 +905,8 @@ async function startTemporaryInteractionMessage(interaction, ttlMs = 2 * 60 * 10
   };
 
   await updateCountdown();
-  const interval = setInterval(updateCountdown, 10_000);
+  // Only embeds have a footer to count down in; a card shows its own closing time
+  const interval = message.embeds?.length ? setInterval(updateCountdown, 10_000) : null;
   const timeout = setTimeout(async () => {
     clearInterval(interval);
     temporaryInteractionMessages.delete(message.id);
@@ -3116,7 +3117,13 @@ const {
   statusEmojis: STATUS_EMOJIS,
   uiButtonEmojis: { ...UI_BUTTON_EMOJIS, search: STATUS_BUTTON_EMOJIS.seen }
 });
-const playerCards = createPlayerCards({ pool, profileUrl: playerProfileUrl, formatPlaytime });
+const playerCards = createPlayerCards({
+  pool,
+  profileUrl: playerProfileUrl,
+  formatPlaytime,
+  startTemporary: startTemporaryInteractionMessage,
+  temporaryDeadline: messageId => temporaryInteractionMessages.get(messageId)?.deadline ?? null
+});
 
 function getOnlinePlayerPings() {
   if (!observerBot) return [];

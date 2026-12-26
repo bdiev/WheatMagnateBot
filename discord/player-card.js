@@ -1,6 +1,6 @@
 'use strict';
 
-const { ButtonBuilder, ButtonStyle, InteractionContextType, MessageFlags, SlashCommandBuilder, escapeMarkdown } = require('discord.js');
+const { ButtonBuilder, ButtonStyle, InteractionContextType, SlashCommandBuilder, escapeMarkdown } = require('discord.js');
 const { ACTION_ROW, blocksCard, cardMessage, section, separator, text, thumbnail } = require('./cards');
 const { whitelistMatchSql } = require('../database/whitelist-identity');
 
@@ -10,6 +10,7 @@ const COLORS = Object.freeze({ online: 0x57c84d, offline: 0xe5534b, unknown: 0xf
 const PLAYER_NAME = /^[A-Za-z0-9_]{1,16}$/;
 const MAX_CHOICES = 25;
 const MAX_SIMILAR = 3;
+const CARD_TTL_MS = 2 * 60_000;
 
 const playerCardCommand = () => new SlashCommandBuilder()
   .setName(COMMAND)
@@ -124,8 +125,18 @@ function buildUnknownPlayerCard(typed, similar) {
   });
 }
 
-/** /player: open to everyone, so it shows only what the public profile on the site does. */
-function createPlayerCards({ pool, profileUrl, formatPlaytime }) {
+/** The card with the time it goes away at; Discord counts it down by itself. */
+function withClosing(message, closesAt) {
+  const [card] = message.components;
+  return { ...message, components: [{ ...card, components: [...card.components, text(`-# Closes ${stamp(closesAt, 'R')}`)] }] };
+}
+
+/**
+ * /player: open to everyone, so it shows only what the public profile on the site does.
+ * The answer goes away like the others in the status channel:
+ * startTemporary(interaction, ttlMs) removes it later, temporaryDeadline(messageId) tells when.
+ */
+function createPlayerCards({ pool, profileUrl, formatPlaytime, startTemporary = async () => {}, temporaryDeadline = () => null }) {
   async function suggest(typed) {
     const query = String(typed || '').trim();
     if (query && !PLAYER_NAME.test(query)) return [];
@@ -252,16 +263,25 @@ function createPlayerCards({ pool, profileUrl, formatPlaytime }) {
     const isCommand = interaction.isChatInputCommand?.() && interaction.commandName === COMMAND;
     const isButton = interaction.isButton?.() && interaction.customId.startsWith(BUTTON_PREFIX);
     if (!isCommand && !isButton) return false;
+    // Refreshing does not keep the card longer. A card from before a restart has
+    // lost its timer and gets a new one.
+    let closesAt = isButton ? temporaryDeadline(interaction.message?.id) : null;
+    const show = async message => {
+      const isNew = !closesAt;
+      closesAt ??= Date.now() + CARD_TTL_MS;
+      await interaction.editReply(withClosing(message, closesAt));
+      if (isNew) await startTemporary(interaction, CARD_TTL_MS);
+    };
     try {
       if (isButton) await interaction.deferUpdate();
-      else await interaction.deferReply(interaction.guildId ? { flags: MessageFlags.Ephemeral } : {});
+      else await interaction.deferReply();
       if (!pool) throw new Error('Database not configured.');
-      await interaction.editReply(await buildMessage(isButton
+      await show(await buildMessage(isButton
         ? interaction.customId.slice(BUTTON_PREFIX.length)
         : interaction.options.getString('name', true)));
     } catch (error) {
       console.error('[Player Card] Could not show the player:', error.message);
-      await interaction.editReply(blocksCard({ blocks: ['Could not load this player. Try again in a minute.'], color: COLORS.offline })).catch(() => {});
+      await show(blocksCard({ blocks: ['Could not load this player. Try again in a minute.'], color: COLORS.offline })).catch(() => {});
     }
     return true;
   }
