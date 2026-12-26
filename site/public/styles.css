@@ -1564,17 +1564,6 @@ button:disabled {
   }
 }
 
-.admin-player-picker {
-  position: relative;
-  z-index: 40;
-}
-
-.admin-player-picker .admin-player-suggestions {
-  top: calc(100% + 6px);
-  z-index: 80;
-  max-height: 246px;
-}
-
 .auth-error {
   border: 1px solid color-mix(in srgb, #d04a4a 38%, var(--line));
   border-radius: var(--button-radius);
@@ -3842,14 +3831,8 @@ body.search-focus-active #logoutButton {
 
 #tab-admin.tab-panel.active,
 #tab-admin .panel-flow-grid,
-#tab-admin .section-grid,
-#tab-admin .admin-picker-panel {
+#tab-admin .section-grid {
   overflow: visible;
-}
-
-#tab-admin .admin-picker-panel {
-  position: relative;
-  z-index: 20;
 }
 
 #tab-admin button,

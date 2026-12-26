@@ -49,7 +49,6 @@ const state = {
   seenSearchTimer: null,
   seenOnlineTimer: null,
   whisperSearchTimer: null,
-  whitelistSearchTimer: null,
   chartTooltipTimer: null,
   chartTooltipPinned: false,
   chartRedrawFrame: null,
@@ -114,8 +113,6 @@ const state = {
   chatNextBeforeId: null,
   chatOlderLoading: false,
   chatArchiveStatusTimer: null,
-  whitelistSearchPlayers: [],
-  adminPlayerSearchRequests: {},
   adminControlState: null,
   adminControlLoading: false,
   adminControlRefreshedAt: 0,
@@ -15976,119 +15973,6 @@ function updateFollowControl() {
   });
 }
 
-function updateWhitelistControl() {
-  const button = $('#adminWhitelistButton');
-  const username = normalizePlayerInput($('#adminWhitelistPlayer')?.value);
-  const whitelisted = hasPlayer(state.adminControlState?.whitelist, username);
-  setToggleActionButton(button, whitelisted, {
-    label: 'Remove from Whitelist',
-    action: 'whitelist_remove',
-    danger: true
-  }, {
-    label: 'Add to Whitelist',
-    action: 'whitelist_add',
-    ghost: !username
-  });
-}
-
-function hideAdminPlayerSuggestions(suggestionsSelector, stateKey) {
-  const suggestions = $(suggestionsSelector);
-  if (suggestions) suggestions.hidden = true;
-  state[stateKey] = [];
-  state.adminPlayerSearchRequests[stateKey] = (state.adminPlayerSearchRequests[stateKey] || 0) + 1;
-}
-
-function renderAdminPlayerSuggestions({ suggestionsSelector, stateKey, players, statusFor }) {
-  const suggestions = $(suggestionsSelector);
-  state[stateKey] = players || [];
-
-  if (!suggestions) return;
-  if (state[stateKey].length === 0) {
-    suggestions.innerHTML = '<div class="seen-empty">No players found.</div>';
-    suggestions.hidden = false;
-    return;
-  }
-
-  suggestions.innerHTML = state[stateKey].map((player, index) => {
-    const status = statusFor(player);
-    return `
-      <button class="seen-option" type="button" data-index="${index}">
-        ${playerIdentity(player.username, 24, { status: player.isOnline ? 'online' : 'offline' })}
-        <span class="pill ${status.className || ''}">${status.label}</span>
-      </button>
-    `;
-  }).join('');
-  suggestions.hidden = false;
-}
-
-async function runAdminPlayerSearch({ query, suggestionsSelector, stateKey, render }) {
-  const cleanQuery = normalizePlayerInput(query);
-  const requestId = (state.adminPlayerSearchRequests[stateKey] || 0) + 1;
-  state.adminPlayerSearchRequests[stateKey] = requestId;
-
-  if (cleanQuery.length < 1) {
-    hideAdminPlayerSuggestions(suggestionsSelector, stateKey);
-    return;
-  }
-
-  try {
-    const payload = await fetchJson(`/api/seen-search?query=${encodeURIComponent(cleanQuery)}`);
-    if (state.adminPlayerSearchRequests[stateKey] !== requestId) return;
-    render(payload.players || []);
-  } catch (err) {
-    if (state.adminPlayerSearchRequests[stateKey] !== requestId) return;
-    const suggestions = $(suggestionsSelector);
-    if (suggestions) {
-      suggestions.innerHTML = `<div class="seen-empty">Search failed: ${escapeHtml(err.message)}</div>`;
-      suggestions.hidden = false;
-    }
-  }
-}
-
-function hideWhitelistSuggestions() {
-  hideAdminPlayerSuggestions('#adminWhitelistSuggestions', 'whitelistSearchPlayers');
-}
-
-function renderWhitelistSuggestions(players) {
-  renderAdminPlayerSuggestions({
-    suggestionsSelector: '#adminWhitelistSuggestions',
-    stateKey: 'whitelistSearchPlayers',
-    players,
-    statusFor: player => ({
-      label: player.isWhitelisted ? 'whitelisted' : 'not whitelisted'
-    })
-  });
-}
-
-function runWhitelistSearch(query) {
-  return runAdminPlayerSearch({
-    query,
-    suggestionsSelector: '#adminWhitelistSuggestions',
-    stateKey: 'whitelistSearchPlayers',
-    render: renderWhitelistSuggestions
-  });
-}
-
-function handleWhitelistPlayerInput(event) {
-  updateWhitelistControl();
-  clearTimeout(state.whitelistSearchTimer);
-  runWhitelistSearch(event.currentTarget.value);
-}
-
-function handleWhitelistSuggestionClick(event) {
-  const option = event.target.closest('.seen-option');
-  if (!option) return;
-  const player = state.whitelistSearchPlayers[Number(option.dataset.index)];
-  if (!player) return;
-  const input = $('#adminWhitelistPlayer');
-  if (input) {
-    input.value = player.username;
-    input.focus();
-  }
-  hideWhitelistSuggestions();
-  updateWhitelistControl();
-}
-
 const STONE_MINER_PHASES = {
   mining: 'Mining',
   waiting: 'Waiting for stone to grow',
@@ -17077,13 +16961,7 @@ function renderAdminControlState(payload = {}) {
   if (followSelect && currentFollowTarget && !followSelect.value && [...followSelect.options].some(option => option.value.toLowerCase() === currentFollowTarget.toLowerCase())) {
     followSelect.value = [...followSelect.options].find(option => option.value.toLowerCase() === currentFollowTarget.toLowerCase()).value;
   }
-  setSelectOptions('#adminDropItem', payload.inventory || [], {
-    placeholder: 'Choose item',
-    valueFor: item => JSON.stringify({ slot: item.slot, name: item.name }),
-    labelFor: item => `${item.displayName || item.name} x${item.count || 1}`
-  });
   updateFollowControl();
-  updateWhitelistControl();
 }
 
 function clearObsidianCoordinateEditor() {
@@ -17322,12 +17200,6 @@ async function handleAdminControlAction(event) {
       payload.username = $('#adminFollowTarget')?.value;
     } else if (action === 'follow_stop') {
       payload.username = $('#adminFollowTarget')?.value;
-    } else if (action === 'drop_item') {
-      Object.assign(payload, JSON.parse($('#adminDropItem')?.value || '{}'));
-    } else if (action === 'whitelist_add') {
-      payload.username = normalizePlayerInput($('#adminWhitelistPlayer')?.value);
-    } else if (action === 'whitelist_remove') {
-      payload.username = normalizePlayerInput($('#adminWhitelistPlayer')?.value);
     } else if (action === 'playtime_set') {
       payload.line = $('#adminPlaytimeInput')?.value.trim();
     } else if (action === 'registration_date_set') {
@@ -17339,11 +17211,8 @@ async function handleAdminControlAction(event) {
       payload.radius = Number($('#obsidianCoordRadius')?.value);
     }
 
-    if (['follow', 'whitelist_add', 'whitelist_remove'].includes(action) && !payload.username) {
-      throw new Error('Choose or enter a username first.');
-    }
-    if (action === 'drop_item' && payload.slot == null && !payload.name) {
-      throw new Error('Choose an inventory item first.');
+    if (action === 'follow' && !payload.username) {
+      throw new Error('Choose a player first.');
     }
     if (action === 'playtime_set' && !payload.line) {
       throw new Error('Enter a playtime line first.');
@@ -17387,10 +17256,6 @@ async function handleAdminControlAction(event) {
       if (coordinateEditor) coordinateEditor.hidden = true;
     }
     scheduleAdminControlRefresh();
-    if (['whitelist_add', 'whitelist_remove'].includes(action)) {
-      $('#adminWhitelistPlayer').value = '';
-      updateWhitelistControl();
-    }
   } catch (err) {
     if (['playtime_set', 'registration_date_set'].includes(action)) {
       showAdminDataToast({
@@ -19162,9 +19027,6 @@ for (const [selector, action] of [
   });
 }
 $('#adminFollowTarget')?.addEventListener('change', updateFollowControl);
-$('#adminWhitelistPlayer')?.addEventListener('input', handleWhitelistPlayerInput);
-$('#adminWhitelistPlayer')?.addEventListener('focus', event => runWhitelistSearch(event.currentTarget.value));
-$('#adminWhitelistSuggestions')?.addEventListener('click', handleWhitelistSuggestionClick);
 $('#gameChatForm')?.addEventListener('submit', handleGameChatSubmit);
 $('#chatScrollBottom')?.addEventListener('click', () => scrollToBottom('#chatList', { smooth: true }));
 $('#chatReturnLive')?.addEventListener('click', () => returnToLiveChat().catch(err => showChatNotice(`Could not load live chat: ${err.message}`)));
@@ -19437,10 +19299,6 @@ document.addEventListener('click', event => {
     setWhisperOpen(false);
   }
 
-  if (!event.target.closest('.admin-player-picker')) {
-    hideWhitelistSuggestions();
-  }
-
 });
 document.addEventListener('error', event => {
   if (event.target?.id === 'stoneMinerBotHead') {
@@ -19542,11 +19400,6 @@ document.addEventListener('keydown', event => {
 
   if (event.key === 'Escape' && $('#whisperPanel')?.classList.contains('open')) {
     setWhisperOpen(false);
-    return;
-  }
-
-  if (event.key === 'Escape' && !$('#adminWhitelistSuggestions')?.hidden) {
-    hideWhitelistSuggestions();
     return;
   }
 
