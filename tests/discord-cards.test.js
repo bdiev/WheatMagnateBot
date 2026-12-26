@@ -20,18 +20,21 @@ const view = {
 };
 const card = toCard(view);
 assert.deepEqual(inside(card).filter(part => part.type === ComponentType.TextDisplay).map(part => part.content),
-  ['Note\n### Follow\nNobody', '**A**\n1\n\n**B**\n2', '-# Auto · <t:1700000000:R>']);
+  ['Note\n### Follow\nNobody', '**A**\n1', '**B**\n2', '-# Auto · <t:1700000000:R>']);
 const body = sent(card);
 assert.equal(body.flags, 32768);
 assert.deepEqual([body.content, body.embeds], [undefined, []], 'a card may hold neither content nor embeds');
 assert.equal(body.components[0].accent_color, 255);
 assert.equal(toCard(card), card, 'a card stays as it is');
+const paired = inside(toCard({ embeds: [{ color: 65280, fields: [{ name: 'A', value: '1', inline: true }, { name: 'B', value: '2', inline: true }, { name: 'C', value: '3' }] }] }));
+assert.deepEqual(paired.map(part => part.content).filter(Boolean), ['**A**\n1\n\n**B**\n2', '**C**\n3'], 'inline fields share a block');
+assert.equal(toCard({ embeds: [{ description: 'x', color: 65280 }] }).components[0].accent_color, 0x57c84d, 'embed colours become those of the cards');
 assert.deepEqual(inside(toCard('Hello')).map(part => part.content), ['Hello']);
 
 // Discord refuses more than 4000 characters of text in a message
 const long = toCard({ embeds: [{ description: 'x'.repeat(3000), fields: Array.from({ length: 5 }, (_, i) => ({ name: `F${i}`, value: 'line\n'.repeat(190) })) }] });
 const length = inside(long).reduce((sum, part) => sum + (part.content?.length || 0), 0);
-assert.ok(length <= 4000 && length > 3500);
+assert.ok(length <= 3950 && length > 3500, 'the closing time still fits under the 4000 Discord allows');
 assert.equal(inside(blocksCard({ blocks: ['x'.repeat(4000), 'lost'] })).length, 1);
 
 // Buttons are found inside the card too
@@ -71,7 +74,7 @@ assert.equal(hasComponent(card, 'other'), false);
   assert.equal(sent(panel).components[0].components[2].accessory.custom_id, 'obsidian_farm_button');
 
   const uneasy = buildAdminPanelMessage({ bot: { ...bot, health: 8, nearby: ['Foe, 41 blocks'] }, features, paused: false });
-  assert.match(inside(uneasy)[0].components[0].content, /⚠️ Health \*\*8\/20\*\*, food \*\*20\/20\*\*\n⚠️ Nearby: Foe, 41 blocks$/);
+  assert.match(inside(uneasy)[0].components[0].content, /⚠️ <:Heart_Full:\d+> Health \*\*8\/20\*\* · <:Food_Full:\d+> food \*\*20\/20\*\*\n⚠️ Nearby: Foe, 41 blocks$/);
   const paused = buildAdminPanelMessage({ bot: { ...bot, inGame: false }, features, paused: true, notice: 'Selected' });
   assert.match(JSON.stringify(paused), /⏸️ Paused.*Selected.*Resume bot/);
 
@@ -79,6 +82,8 @@ assert.equal(hasComponent(card, 'other'), false);
   assert.doesNotMatch(source, /adminPanelMessage\.edit\(\{|interaction\.message\.edit\(\{\s*embeds: \[await build(Detailed)?Obsidian/,
     'a card can never be edited back into an embed');
   assert.match(source, /on\('interactionCreate', async \(interaction\) => \{[\s\S]{0,120}keepCard\(interaction\)/);
+  assert.match(source, /editReply\(withClosing\(toCard\(payload\), deadline \?\? /, 'lists are cards that show when they close');
+  assert.doesNotMatch(source, /editReply\(await build(OnlinePlayers|SeenActivity|WhitelistPlaytime)Message/, 'and are never sent as embeds');
   console.log('Discord cards tests passed.');
 })().catch(error => {
   console.error(error);

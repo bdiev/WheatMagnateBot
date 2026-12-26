@@ -1,6 +1,7 @@
 'use strict';
 
 const { ACTION_ROW, cardMessage, hasComponent, section, separator, text, thumbnail } = require('./cards');
+const { STATUS_EMOJIS } = require('./emojis');
 
 const MAX_LISTED_PLAYERS = 10;
 const COLORS = Object.freeze({ online: 0x57c84d, offline: 0xe5534b, busy: 0xf0b232 });
@@ -25,7 +26,7 @@ function getTpsIndicator(tps) {
 function vitalsText({ health, food }) {
   const [hp, hunger] = [health, food].map(value => Math.round(value * 2) / 2);
   if (hp >= 20 && hunger >= 20) return null;
-  return `${Math.min(hp, hunger) <= 10 ? '⚠️ ' : ''}Health **${hp}/20**, food **${hunger}/20**`;
+  return `${Math.min(hp, hunger) <= 10 ? '⚠️ ' : ''}${STATUS_EMOJIS.health} Health **${hp}/20** · ${STATUS_EMOJIS.food} food **${hunger}/20**`;
 }
 
 /**
@@ -38,10 +39,10 @@ function serverStatusBlocks({ host, server, bot, watchedBy = null }) {
   if (server) {
     const mood = getTpsIndicator(server.tps);
     const tps = server.tps == null ? 'is being measured' : `${Number(server.tps).toFixed(1)}${mood === '🟢' ? '' : ` ${mood}`}`;
-    blocks.push(`### ${host}\n🟢 Online, **${server.players}** players\n-# TPS ${tps} · ping ${server.ping}`);
-    blocks.push(server.whitelist.length ? playerBlock('Whitelist', server.whitelist) : '-# Nobody from the whitelist is online');
+    blocks.push(`### ${host}\n🟢 Online, **${server.players}** players\n-# ${STATUS_EMOJIS.tps} TPS ${tps} · ${STATUS_EMOJIS.serverPing} ping ${server.ping}`);
+    blocks.push(server.whitelist.length ? playerBlock(`${STATUS_EMOJIS.whitelist} Whitelist`, server.whitelist) : '-# Nobody from the whitelist is online');
     // Only the main bot looks around itself
-    if (bot.inGame && server.nearby.length) blocks.push(playerBlock('Nearby', server.nearby));
+    if (bot.inGame && server.nearby.length) blocks.push(playerBlock(`${STATUS_EMOJIS.nearby} Nearby`, server.nearby));
   } else {
     blocks.push(`### ${host}\n🔴 No bot is in the game`);
   }

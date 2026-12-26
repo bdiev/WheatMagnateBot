@@ -10,8 +10,10 @@ const THUMBNAIL = 11;
 const GALLERY = 12;
 const SEPARATOR = 14;
 const CONTAINER = 17;
-// Discord counts the text of the whole message
-const MAX_TEXT_LENGTH = 4000;
+// Discord allows 4000 characters in the whole message; the rest is for the closing time
+const MAX_TEXT_LENGTH = 3950;
+// The bright colours of the old embeds, as the cards have them
+const EMBED_COLORS = Object.freeze({ 65280: 0x57c84d, 16711680: 0xe5534b, 16776960: 0xf0b232, 3447003: 0x5cb3ff });
 
 const text = content => ({ type: TEXT, content });
 const separator = () => ({ type: SEPARATOR });
@@ -56,6 +58,17 @@ function blocksCard({ blocks, rows = [], color }) {
   ], color);
 }
 
+/** Fields as blocks of text: inline ones that follow each other share a block. */
+function fieldBlocks(fields = []) {
+  const blocks = [];
+  fields.forEach((field, index) => {
+    const content = `**${field.name}**\n${field.value}`;
+    if (field.inline && fields[index - 1]?.inline) blocks[blocks.length - 1] += `\n\n${content}`;
+    else blocks.push(content);
+  });
+  return blocks;
+}
+
 /** What was written for an embed message, as a card. A card is returned as it is. */
 function toCard(payload) {
   if (typeof payload === 'string') return blocksCard({ blocks: [payload] });
@@ -65,11 +78,11 @@ function toCard(payload) {
   return blocksCard({
     blocks: [
       [payload.content, embed.title && `### ${embed.title}`, embed.description].filter(Boolean).join('\n'),
-      (embed.fields || []).map(field => `**${field.name}**\n${field.value}`).join('\n\n'),
+      ...fieldBlocks(embed.fields),
       embed.footer && `-# ${embed.footer.text}${updated}`
     ],
     rows: payload.components || [],
-    color: embed.color
+    color: EMBED_COLORS[embed.color] ?? embed.color
   });
 }
 

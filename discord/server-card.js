@@ -2,6 +2,7 @@
 
 const { ButtonBuilder, ButtonStyle, InteractionContextType, SlashCommandBuilder } = require('discord.js');
 const { ACTION_ROW, cardMessage, gallery, separator, text } = require('./cards');
+const { CARD_EMOJIS, STATUS_EMOJIS } = require('./emojis');
 const { createCanvas } = require('./pixel-canvas');
 const { COLORS: STATUS_COLORS, serverStatusBlocks } = require('./server-status-card');
 
@@ -92,21 +93,21 @@ function createServerCard({ pool, getStatus }) {
     const sum = key => seen.reduce((total, hour) => total + hour[key], 0);
     const busiest = seen.reduce((best, hour) => !best || hour.players > best.players ? hour : best, null);
     const lines = [
-      busiest && `Players: **${Math.round(sum('player_sum') / sum('sample_count'))}** on average, ` +
+      busiest && `${STATUS_EMOJIS.players} Players: **${Math.round(sum('player_sum') / sum('sample_count'))}** on average, ` +
         `busiest hour ${stamp(busiest.bucket, 't')} with about **${Math.round(busiest.players)}**`,
-      tps.average != null && `TPS: **${tps.average.toFixed(1)}** on average, lowest **${tps.lowest.toFixed(1)}** at ${stamp(tps.lowest_at, 't')}`
+      tps.average != null && `${STATUS_EMOJIS.tps} TPS: **${tps.average.toFixed(1)}** on average, lowest **${tps.lowest.toFixed(1)}** at ${stamp(tps.lowest_at, 't')}`
     ].filter(Boolean);
     const hasChart = lines.length > 0;
     return {
       ...cardMessage([
         text(serverStatusBlocks(status)[0]),
         separator(),
-        text(['**Last 24 hours**', ...(hasChart ? lines : ['Nothing was recorded.'])].join('\n')),
+        text([`**${STATUS_EMOJIS.playtime} Last 24 hours**`, ...(hasChart ? lines : ['Nothing was recorded.'])].join('\n')),
         ...(hasChart ? [
           gallery([{ url: `attachment://${FILE_NAME}`, description: 'Players and TPS by hour over the last 24 hours' }]),
           text('-# Top: players · bottom: TPS · averages by hour, a gap means no bot was watching')
         ] : []),
-        { type: ACTION_ROW, components: [new ButtonBuilder().setCustomId('server_card:').setLabel('Refresh').setStyle(ButtonStyle.Secondary).toJSON()] }
+        { type: ACTION_ROW, components: [new ButtonBuilder().setCustomId('server_card:').setLabel('Refresh').setEmoji(CARD_EMOJIS.refresh).setStyle(ButtonStyle.Secondary).toJSON()] }
       ], status.server ? STATUS_COLORS.online : STATUS_COLORS.offline),
       files: hasChart ? [{ attachment: await renderServerChart(hours), name: FILE_NAME }] : []
     };

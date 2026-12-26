@@ -2,6 +2,7 @@
 
 const { ButtonBuilder, ButtonStyle, InteractionContextType, SlashCommandBuilder, escapeMarkdown } = require('discord.js');
 const { ACTION_ROW, blocksCard, cardMessage, gallery, section, separator, text, thumbnail } = require('./cards');
+const { CARD_EMOJIS, STATUS_EMOJIS } = require('./emojis');
 const { loadTexture, renderSkinSheet } = require('./skin-image');
 const { loadNameMcCapeTexture } = require('../site/namemc-capes');
 const { whitelistMatchSql } = require('../database/whitelist-identity');
@@ -88,16 +89,20 @@ function lastVisit(events, { isOnline, onlineSince }) {
 const playerHead = player => thumbnail(`https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username);
 
 const linkButton = (label, url) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url).toJSON();
-const cardButton = (label, command, username) =>
-  new ButtonBuilder().setCustomId(`${command}_card:${username}`).setLabel(label).setStyle(ButtonStyle.Secondary).toJSON();
-const TABS = Object.freeze({ player: 'Player', skins: 'Skins', names: 'Names' });
+const cardButton = (label, command, username, emoji) => {
+  const button = new ButtonBuilder().setCustomId(`${command}_card:${username}`).setLabel(label).setStyle(ButtonStyle.Secondary);
+  return (emoji ? button.setEmoji(emoji) : button).toJSON();
+};
+const TABS = Object.freeze({
+  player: ['Player', STATUS_EMOJIS.playtime], skins: ['Skins', STATUS_EMOJIS.players], names: ['Names', CARD_EMOJIS.names]
+});
 
 /** The foot of a card: the other cards of this player, which take its place, then the rest. */
 const playerRow = (command, player, profileUrl, ...more) => ({
   type: ACTION_ROW,
   components: [
-    ...Object.entries(TABS).filter(([tab]) => tab !== command).map(([tab, label]) => cardButton(label, tab, player.username)),
-    ...(command === 'player' ? [cardButton('Refresh', command, player.username)] : []),
+    ...Object.entries(TABS).filter(([tab]) => tab !== command).map(([tab, [label, emoji]]) => cardButton(label, tab, player.username, emoji)),
+    ...(command === 'player' ? [cardButton('Refresh', command, player.username, CARD_EMOJIS.refresh)] : []),
     linkButton('Open profile', profileUrl(player.username)),
     ...more
   ]
@@ -113,11 +118,11 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
     player.registrationAt && `first joined ${stamp(player.registrationAt, 'D')}`,
     player.searchedAs && `searched as ${escapeMarkdown(player.searchedAs)}`
   ].filter(Boolean).join(' · ');
-  const visit = player.visit && `${player.isOnline ? 'Previous' : 'Last'} visit ended ${stamp(player.visit.endedAt, 'f')}` +
-    (player.visit.seconds == null ? '' : `, lasted **${formatPlaytime(player.visit.seconds)}**`);
+  const visit = player.visit && `**${STATUS_EMOJIS.nearby} ${player.isOnline ? 'Previous' : 'Last'} visit**\nEnded ${stamp(player.visit.endedAt, 'f')}` +
+    (player.visit.seconds == null ? '' : ` · lasted **${formatPlaytime(player.visit.seconds)}**`);
   const extra = [
-    `${Number(player.messages).toLocaleString('en-US')} messages`,
-    player.isOnline && player.ping != null && `ping ${player.ping} ms`
+    `${CARD_EMOJIS.messages} ${Number(player.messages).toLocaleString('en-US')} messages`,
+    player.isOnline && player.ping != null && `${STATUS_EMOJIS.serverPing} ping ${player.ping} ms`
   ].filter(Boolean).join(' · ');
   return cardMessage([
     section([
@@ -126,8 +131,8 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
       about && `-# ${about[0].toUpperCase()}${about.slice(1)}`
     ].filter(Boolean).join('\n'), playerHead(player)),
     separator(),
-    text(`**Playtime**\nTotal **${formatPlaytime(player.totalSeconds)}**${player.rank ? ` · #${player.rank.toLocaleString('en-US')} by playtime` : ''}\n` +
-      `Last 7 days **${formatPlaytime(player.weekSeconds)}**, today **${formatPlaytime(player.todaySeconds)}**\n-# Days are counted in UTC`),
+    text(`**${STATUS_EMOJIS.playtime} Playtime**\nTotal **${formatPlaytime(player.totalSeconds)}**${player.rank ? ` · #${player.rank.toLocaleString('en-US')} by playtime` : ''}\n` +
+      `7 days **${formatPlaytime(player.weekSeconds)}** · today **${formatPlaytime(player.todaySeconds)}**\n-# Days are counted in UTC`),
     separator(),
     text([visit, `-# ${extra}`].filter(Boolean).join('\n')),
     separator(),
@@ -137,7 +142,7 @@ function buildPlayerCard(player, { profileUrl, formatPlaytime }) {
 
 function buildUnknownPlayerCard(typed, similar, command) {
   return blocksCard({
-    blocks: [`### No player called ${escapeMarkdown(typed)}\nI have never seen this name on the server.${similar.length ? ' Did you mean one of these?' : ''}`],
+    blocks: [`### ${STATUS_EMOJIS.seen} No player called ${escapeMarkdown(typed)}\nI have never seen this name on the server.${similar.length ? ' Did you mean one of these?' : ''}`],
     rows: similar.length ? [{
       type: ACTION_ROW,
       components: similar.map(name => cardButton(name, command, name))
@@ -178,7 +183,7 @@ function buildNamesCard(player, names, { profileUrl }) {
   return cardMessage([
     section([
       playerHeading(player),
-      former.length ? `**${former.length + 1}** names seen on the server` : 'No other names were seen on the server',
+      former.length ? `${CARD_EMOJIS.names} **${former.length + 1}** names seen on the server` : 'No other names were seen on the server',
       !former.length && current && `-# Known since ${stamp(current.first_seen, 'D')}`
     ].filter(Boolean).join('\n'), playerHead(player)),
     ...(former.length ? [
@@ -197,11 +202,11 @@ async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderShee
   const list = (title, items, label) => items.length && [`**${title}**`, ...items.map((item, index) =>
     [`${index + 1}.`, label(item) && `${escapeMarkdown(label(item))} ·`, seenSpan(item)].filter(Boolean).join(' '))].join('\n');
   const texts = [
-    list('Skins', skins, () => null),
-    list('Capes', capes, cape => cape.cape_name)
+    list(`${STATUS_EMOJIS.players} Skins`, skins, () => null),
+    list(`${CARD_EMOJIS.capes} Capes`, capes, cape => cape.cape_name)
   ].filter(Boolean);
   if (!texts.length) {
-    return cardMessage([text(`${playerHeading(player)}\nNo skins of this player are saved yet.`), playerRow('skins', player, profileUrl)], COLORS.names);
+    return cardMessage([section(`${playerHeading(player)}\nNo skins of this player are saved yet.`, playerHead(player)), playerRow('skins', player, profileUrl)], COLORS.names);
   }
   const attachment = await renderSheet({
     skins: skins.map(skin => ({ hash: skin.texture_hash, url: skin.texture_url, model: skin.model })),
@@ -209,10 +214,10 @@ async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderShee
   });
   return {
     ...cardMessage([
-      text(playerHeading(player)),
+      section(`${playerHeading(player)}\n-# The latest first, with the days they were seen`, playerHead(player)),
       gallery([{ url: `attachment://${SKINS_FILE}`, description: `Skins${capes.length ? ' and capes' : ''} of ${player.username}` }]),
-      text(texts.join('\n\n')),
-      text('-# The latest first, with the days they were seen'),
+      ...texts.flatMap((content, index) => index ? [separator(), text(content)] : [text(content)]),
+      separator(),
       playerRow('skins', player, profileUrl)
     ], COLORS.names),
     files: [{ attachment, name: SKINS_FILE }]

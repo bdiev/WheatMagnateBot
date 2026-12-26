@@ -89,9 +89,9 @@ async function testCards(cards) {
   const online = await buildMessage('oakrunner');
   const onlineText = content(online);
   assert.match(onlineText, /^### OakRunner\n🟢 Online for \*\*2h 0m\*\*\n-# Whitelist · first joined <t:\d+:D>/);
-  assert.match(onlineText, /Total \*\*4d 3h 0m\*\* · #2 by playtime\nLast 7 days \*\*3h 0m\*\*, today \*\*1h 0m\*\*/, 'seven days end with today');
-  assert.match(onlineText, /Previous visit ended <t:\d+:f>, lasted \*\*3h 0m\*\*/, 'a visit under the old name counts');
-  assert.match(onlineText, /1,005 messages · ping 64 ms/, 'messages older than the server total are not added to it');
+  assert.match(onlineText, /Total \*\*4d 3h 0m\*\* · #2 by playtime\n7 days \*\*3h 0m\*\* · today \*\*1h 0m\*\*/, 'seven days end with today');
+  assert.match(onlineText, /Previous visit\*\*\nEnded <t:\d+:f> · lasted \*\*3h 0m\*\*/, 'a visit under the old name counts');
+  assert.match(onlineText, /1,005 messages · <:Server_Ping_5:\d+> ping 64 ms/, 'messages older than the server total are not added to it');
   assert.doesNotMatch(JSON.stringify(online), /secret note/, 'admin notes stay out of the card');
   assert.deepEqual(buttons(online).map(button => button.label), ['Skins', 'Names', 'Refresh', 'Open profile']);
   assert.equal(buttons(online).at(-1).style, ButtonStyle.Link);
@@ -105,9 +105,9 @@ async function testCards(cards) {
 
   const offline = await buildMessage('Mira_Stone_');
   assert.match(content(offline), /^### Mira\\_Stone\\_\n🔴 Offline, last seen <t:\d+:R>\n-# First joined/, 'underscores do not turn into markdown');
-  assert.match(content(offline), /Last visit ended <t:\d+:f>, lasted \*\*2h 0m\*\*/);
+  assert.match(content(offline), /Last visit\*\*\nEnded <t:\d+:f> · lasted \*\*2h 0m\*\*/);
   assert.match(content(offline), /#3 by playtime/, 'the running session of others counts for the place');
-  assert.match(content(offline), /-# 3 messages$/, 'no ping for a player out of the game');
+  assert.match(content(offline), /-# <:Book_Orange:\d+> 3 messages$/, 'no ping for a player out of the game');
   assert.notEqual(offline.components[0].accent_color, online.components[0].accent_color);
 
   const unknown = await buildMessage('OakRuner');
@@ -122,7 +122,7 @@ async function testCards(cards) {
   assert.equal(body.flags, MessageFlags.IsComponentsV2);
 
   const names = content(await buildMessage('oldoak', 'names'));
-  assert.match(names, /^### OakRunner\n\*\*3\*\* names seen on the server\n`3` \*\*OakRunner\*\*\n-# Now · since <t:\d+:D> · \d year/);
+  assert.match(names, /^### OakRunner\n<:Book_Yellow:\d+> \*\*3\*\* names seen on the server\n`3` \*\*OakRunner\*\*\n-# Now · since <t:\d+:D> · \d year/);
   assert.match(names, /`2` \*\*OldOak\*\*\n-# <t:\d+:D> → <t:\d+:D> · 1 year 3 months\n`1` \*\*Old\\_Oak\\_\*\*\n/, 'the latest former name comes first');
   assert.deepEqual(buttons(await buildMessage('OakRunner', 'names')).map(button => button.url).filter(Boolean), [profileUrl('OakRunner'), `https://namemc.com/profile/${uuid}`]);
   assert.match(content(await buildMessage('DarkOak', 'names')), /No other names were seen/);
@@ -137,7 +137,7 @@ async function testSkins(db) {
   const cards = createPlayerCards({ pool: db, profileUrl, formatPlaytime, renderSheet: async sheet => { sheets.push(sheet); return Buffer.from('png'); } });
   const card = await buildWith(cards)('OakRunner', 'skins');
   assert.deepEqual(sheets[0].skins.map(skin => skin.hash), ['skin10', 'skin9', 'skin8', 'skin7', 'skin6', 'skin5', 'skin4', 'skin3'], 'the latest eight');
-  assert.match(content(card), /\*\*Skins\*\*\n1\. <t:\d+:d> to <t:\d+:d>[\s\S]*\n8\. [\s\S]*\*\*Capes\*\*\n1\. Migrator · <t:\d+:d>\n/);
+  assert.match(content(card), / Skins\*\*\n1\. <t:\d+:d> to <t:\d+:d>[\s\S]*\n8\. [\s\S]* Capes\*\*\n1\. Migrator · <t:\d+:d>$/);
   assert.equal(card.components[0].components.find(part => part.type === 12).items[0].media.url, `attachment://${card.files[0].name}`);
 
   // A slim 64x64 skin with a red head, a see-through hat and a blue sleeve on the left arm

@@ -326,7 +326,7 @@ function createPlaytimeFeature({
     const lines = players.map((player, index) => {
       const rank = String(offset + index + 1).padStart(rankWidth, '0');
       const online = onlineKeys.has(String(player.username).toLowerCase()) ? ' 🟢' : '';
-      return `\`${rank}.\` ${getPlayerHeadEmoji(player.username)} **${player.username}**${online} - \`${formatPlaytime(player[valueKey])}\``;
+      return `\`${rank}.\` ${getPlayerHeadEmoji(player.username)} **${player.username}**${online} · \`${formatPlaytime(player[valueKey])}\``;
     });
     return lines.length > 0 ? lines.join('\n') : 'No whitelist players found.';
   }
@@ -416,9 +416,9 @@ function createPlaytimeFeature({
 
     return {
       embeds: [{
-        title: `${statusEmojis.playtime} Whitelist Playtime · ${label} · ${players.length} players`,
+        title: `${statusEmojis.playtime} Whitelist Playtime`,
         description: players.length > 0
-          ? formatPlaytimeLeaderboard(players.slice(offset, offset + PLAYTIME_PAGE_SIZE), {
+          ? `-# ${label} · ${players.length} ${players.length === 1 ? 'player' : 'players'}\n` + formatPlaytimeLeaderboard(players.slice(offset, offset + PLAYTIME_PAGE_SIZE), {
             offset,
             valueKey,
             onlineKeys

@@ -6,20 +6,22 @@ const path = require('node:path');
 const { ActionRowBuilder, ButtonBuilder, Client, ComponentType, MessagePayload } = require('discord.js');
 const { buildServerStatusMessage, isServerStatusMessage, serverStatusBlocks } = require('../discord/server-status-card');
 
+const { STATUS_EMOJIS: icons } = require('../discord/emojis');
+
 const bot = { name: 'WheatMagnate', inGame: true, uptime: '4h 48m', playtime: '577d 16h', health: 20, food: 20 };
 const server = { players: 36, tps: 19.42, ping: '23 ms', whitelist: [':a: One', ':b: Two'], nearby: [] };
 const view = extra => ({ host: 'oldfag.org', server, bot, ...extra });
 
 assert.deepEqual(serverStatusBlocks(view()), [
-  '### oldfag.org\n🟢 Online, **36** players\n-# TPS 19.4 · ping 23 ms',
-  '**Whitelist**\n:a: One\n:b: Two',
+  `### oldfag.org\n🟢 Online, **36** players\n-# ${icons.tps} TPS 19.4 · ${icons.serverPing} ping 23 ms`,
+  `**${icons.whitelist} Whitelist**\n:a: One\n:b: Two`,
   '-# Nobody nearby · in game 4h 48m · played 577d 16h'
 ]);
 
 const uneasy = serverStatusBlocks(view({ bot: { ...bot, health: 9.4, food: 17 }, server: { ...server, tps: 11, nearby: [':x: Foe, 42 blocks'], whitelist: [] } }));
 assert.match(uneasy[0], /TPS 11\.0 🔴/, 'a bad TPS stands out');
-assert.deepEqual(uneasy.slice(1), ['-# Nobody from the whitelist is online', '**Nearby**\n:x: Foe, 42 blocks',
-  '⚠️ Health **9.5/20**, food **17/20**\n-# In game 4h 48m · played 577d 16h']);
+assert.deepEqual(uneasy.slice(1), ['-# Nobody from the whitelist is online', `**${icons.nearby} Nearby**\n:x: Foe, 42 blocks`,
+  `⚠️ ${icons.health} Health **9.5/20** · ${icons.food} food **17/20**\n-# In game 4h 48m · played 577d 16h`]);
 
 const out = { ...bot, inGame: false, notice: 'Trying to reconnect' };
 assert.equal(serverStatusBlocks(view({ bot: out, watchedBy: 'Miner' })).at(-1), '**WheatMagnate is out of the game**\nTrying to reconnect\n-# Watched by Miner');

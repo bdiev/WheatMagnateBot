@@ -11,7 +11,7 @@ const {
   isDiscordApplicationMessage,
   isTrustedPlaytimeBot
 } = require('./discord/playtime-import');
-const { blocksCard, hasComponent, isCard, keepCard, redraw } = require('./discord/cards');
+const { blocksCard, hasComponent, isCard, keepCard, redraw, toCard } = require('./discord/cards');
 const { buildAdminPanelMessage } = require('./discord/admin-panel-card');
 const { buildServerStatusMessage, isServerStatusMessage } = require('./discord/server-status-card');
 const {
@@ -44,6 +44,7 @@ const {
   STATUS_EMOJIS,
   STATUS_BUTTON_EMOJIS,
   UI_BUTTON_EMOJIS,
+  CARD_EMOJIS,
   NETHER_STAR_EMOJI,
   BOT_CHAT_STATUS_EMOJI_FALLBACK,
   FARM_EMOJIS,
@@ -848,27 +849,22 @@ function formatCountdown(ms) {
   return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
 }
 
-function getTemporaryMessageFooter(messageId) {
-  const state = temporaryInteractionMessages.get(messageId);
-  if (!state) return null;
-  return { text: `Closes in ${formatCountdown(state.deadline - Date.now())}` };
-}
-
-// Keeps the "Closes in" countdown on a temporary reply that was just re-rendered.
-function withTemporaryFooter(payload, messageId) {
-  const countdown = getTemporaryMessageFooter(messageId);
-  const embed = payload.embeds?.[0];
-  if (!countdown || !embed) return payload;
-  embed.footer = { text: embed.footer?.text ? `${embed.footer.text} • ${countdown.text}` : countdown.text };
-  return payload;
-}
-
 function stopTemporaryInteractionMessage(messageId) {
   const state = temporaryInteractionMessages.get(messageId);
   if (!state) return;
   clearInterval(state.interval);
   clearTimeout(state.timeout);
   temporaryInteractionMessages.delete(messageId);
+}
+
+/**
+ * Shows a payload written for an embed as a card that goes away by itself: in the
+ * reply or, after deferUpdate, in the message it came from, which keeps its closing time.
+ */
+async function showTemporaryCard(interaction, payload) {
+  const deadline = temporaryInteractionMessages.get(interaction.message?.id)?.deadline;
+  await interaction.editReply(withClosing(toCard(payload), deadline ?? Date.now() + CARD_TTL_MS));
+  if (!deadline) await startTemporaryInteractionMessage(interaction, CARD_TTL_MS);
 }
 
 async function startTemporaryInteractionMessage(interaction, ttlMs = 2 * 60 * 1000) {
@@ -1958,25 +1954,6 @@ async function initDatabase() {
 let discordLoginRetryTimer = null;
 let discordLoginInProgress = false;
 
-function formatGrowingChildStatus(status) {
-  const topWords = status.topWords.length > 0
-    ? status.topWords.map(entry => `${entry.word} (${entry.times_seen})`).join(', ')
-    : 'none yet';
-  const topics = status.topTopics.length > 0
-    ? status.topTopics.map(entry => entry.topic).join(', ')
-    : 'none yet';
-  return [
-    `State: **${status.enabled ? 'Enabled' : 'Disabled'}**`,
-    `Level: **${status.level}**`,
-    `Known words: **${status.knownWords}**`,
-    `Experience: **${status.xp} XP**`,
-    `Messages studied: **${status.messages}**`,
-    `Emotion: **${status.emotion}**`,
-    `Frequent words: ${topWords}`,
-    `Topics: ${topics}`
-  ].join('\n');
-}
-
 function escapeCsvValue(value) {
   const text = String(value ?? '');
   return `"${text.replaceAll('"', '""')}"`;
@@ -2060,10 +2037,22 @@ async function sendGrowingChildMinecraftMessage(payload) {
 }
 
 function buildGrowingChildStatusEmbed(status, note = null) {
+  const list = values => values.length ? values.join(', ').slice(0, 1000) : 'None yet';
   return {
-    title: `${NETHER_STAR_EMOJI} Growing Child AI · Status`,
-    description: `${note ? `${note}\n\n` : ''}${formatGrowingChildStatus(status)}`,
+    title: `${NETHER_STAR_EMOJI} Growing Child AI`,
+    description: [
+      `${status.enabled ? '🟢 Enabled' : '🔴 Disabled'} · level **${status.level}** · ${status.emotion}`,
+      note && `-# ${note}`
+    ].filter(Boolean).join('\n'),
     color: status.enabled ? 65280 : 8421504,
+    fields: [
+      {
+        name: `${ITEM_EMOJIS.enchanting_table} Learning`,
+        value: `**${status.knownWords}** words · **${status.xp}** XP · **${status.messages}** messages studied`
+      },
+      { name: `${ITEM_EMOJIS.book} Frequent words`, value: list(status.topWords.map(entry => `${entry.word} (${entry.times_seen})`)) },
+      { name: `${CARD_EMOJIS.messages} Topics`, value: list(status.topTopics.map(entry => entry.topic)) }
+    ],
     timestamp: new Date()
   };
 }
@@ -2074,12 +2063,7 @@ async function sendGrowingChildStatusDM(note = null) {
   if (!owner) return;
   const status = growingChild.getStatus();
   await owner.send({
-    embeds: [{
-      title: `${NETHER_STAR_EMOJI} Growing Child AI · Status`,
-      description: `${note ? `${note}\n\n` : ''}${formatGrowingChildStatus(status)}`,
-      color: 10181046,
-      timestamp: new Date()
-    }],
+    embeds: [buildGrowingChildStatusEmbed(status, note)],
     components: [createGrowingChildControls()]
   });
 }
@@ -4293,31 +4277,27 @@ async function buildObsidianStatsEmbed(cachedSupplies = null) {
     ? dailyStats.map(entry => {
         const [, month, day] = String(entry.date).split('-');
         return `\`${day}.${month}\` **${formatCompactCount(entry.mined)}**`;
-      }).join(' | ')
+      }).join(' · ')
     : dailyDisplay;
 
   return {
-    title: `${FARM_EMOJIS.obsidian} Obsidian Farm Statistics`,
+    title: `${FARM_EMOJIS.obsidian} Obsidian Farm`,
+    description: `${farmStatus.enabled ? '🟢 Running' : '🔴 Stopped'} · phase **${farmStatus.phase}**\n-# Auto-resume ${obsidianStats.desiredEnabled ? 'on' : 'off'} · radius ${farmStatus.config?.maxCauldronDist || 5} blocks`,
     color: farmStatus.enabled ? 65280 : 16776960,
     fields: [
       {
         name: `${FARM_EMOJIS.obsidian} Blocks mined`,
-        value: `Session: **${formatCompactCount(obsidianStats.sessionMined)}**\nAll time: **${formatCompactCount(obsidianStats.totalMined)}**`,
+        value: `Session **${formatCompactCount(obsidianStats.sessionMined)}** · all time **${formatCompactCount(obsidianStats.totalMined)}**`,
         inline: true
       },
       {
         name: `${STATUS_EMOJIS.playtime} Session`,
-        value: `Started: ${sessionStartedAt ? `<t:${Math.floor(sessionStartedAt.getTime() / 1000)}:R>` : '**Not started**'}\nRate:**${perMinute.toFixed(1)}/min** (${formatCompactCount(Math.round(perHour))}/h)\nPickaxe avg: **${blocksPerPickaxe == null ? 'No data' : `${formatCompactCount(Math.round(blocksPerPickaxe))} blocks`}**`,
+        value: `Started ${sessionStartedAt ? `<t:${Math.floor(sessionStartedAt.getTime() / 1000)}:R>` : '**Not started**'}\nRate **${perMinute.toFixed(1)}/min** · ${formatCompactCount(Math.round(perHour))}/h\nPickaxe average **${blocksPerPickaxe == null ? 'No data' : `${formatCompactCount(Math.round(blocksPerPickaxe))} blocks`}**`,
         inline: true
       },
       {
         name: `${STATUS_EMOJIS.playtime} Last 7 days`,
         value: compactDailyDisplay,
-        inline: false
-      },
-      {
-        name: `${STATUS_EMOJIS.serverPing} Status`,
-        value: `Running **${farmStatus.enabled ? 'Yes' : 'No'}** | Auto-resume **${obsidianStats.desiredEnabled ? 'Yes' : 'No'}** | ${FARM_EMOJIS.lavaBucket} Phase **${farmStatus.phase}** | Radius **${farmStatus.config?.maxCauldronDist || 5} blocks**`,
         inline: false
       },
       {
@@ -4361,7 +4341,7 @@ async function buildDetailedObsidianStatsEmbed(cachedSupplies = null) {
     : 'Offline';
 
   return {
-    title: `${FARM_EMOJIS.obsidian} Detailed Obsidian Farm Statistics`,
+    title: `${FARM_EMOJIS.obsidian} Obsidian Farm · Details`,
     color: farmStatus.enabled ? 65280 : 16776960,
     fields: [
       {
@@ -4390,7 +4370,7 @@ async function buildDetailedObsidianStatsEmbed(cachedSupplies = null) {
         name: `${FARM_EMOJIS.obsidian} Session totals`,
         value: [
           `Started: ${sessionStartedAt ? `<t:${Math.floor(sessionStartedAt.getTime() / 1000)}:R>` : '**Not started**'}`,
-          `Mined:**${obsidianStats.sessionMined.toLocaleString('en-US')}**`,
+          `Mined: **${obsidianStats.sessionMined.toLocaleString('en-US')}**`,
           `Rate: **${Math.round(perHour).toLocaleString('en-US')}/h**`,
           `All time: **${obsidianStats.totalMined.toLocaleString('en-US')}**`
         ].join('\n'),
@@ -4423,13 +4403,11 @@ async function buildDetailedObsidianStatsEmbed(cachedSupplies = null) {
           : `Unavailable — ${farmStatus.supplies?.barrelError || 'not found'}`,
         inline: false
       },
-      {
-        name: 'Last retry/error',
-        value: farmStatus.lastErrorMessage
-          ? `\`${String(farmStatus.lastErrorMessage).slice(0, 950)}\``
-          : 'None',
+      ...(farmStatus.lastErrorMessage ? [{
+        name: `${STATUS_EMOJIS.pause} Last error`,
+        value: `\`${String(farmStatus.lastErrorMessage).slice(0, 950)}\``,
         inline: false
-      }
+      }] : [])
     ],
     footer: {
       text: cachedSupplies
@@ -4509,12 +4487,12 @@ function buildObsidianLogsEmbed() {
   const loggingEnabled = farm.getDebugLoggingEnabled?.() !== false;
   const currentLogFile = farm.getDebugLogFile?.() || OBSIDIAN_FARM_DEBUG_LOG_FILE;
   return {
-    title: `${FARM_EMOJIS.obsidian} Obsidian Farm Logs`,
+    title: `${FARM_EMOJIS.obsidian} Obsidian Farm · Logs`,
     color: loggingEnabled ? 65280 : 16776960,
     description: [
-      `Debug logging: **${loggingEnabled ? 'Enabled' : 'Disabled'}**`,
+      `${loggingEnabled ? '🟢 Logging is on' : '🔴 Logging is off'}`,
       `Today's file: \`${currentLogFile}\``,
-      'Retention: **7 daily files**'
+      '-# The last 7 daily files are kept'
     ].join('\n'),
     footer: { text: "Download sends today's log file or its latest tail if it is too large" },
     timestamp: new Date()
@@ -8104,8 +8082,7 @@ function buildWhitelistPagerRow(target, currentPage, totalPages, addPage, delete
 function formatPageList(items, page, emptyText) {
   const safePage = clampSelectPage(page, items);
   const pageItems = items.slice(safePage * 25, safePage * 25 + 25);
-  if (pageItems.length === 0) return emptyText;
-  return pageItems.map(username => `• ${username}`).join('\n');
+  return pageItems.length ? formatInlineCodeUsernameList(pageItems) : emptyText;
 }
 
 async function getWhitelistEntriesForUI() {
@@ -8142,25 +8119,22 @@ function buildWhitelistManagementView(entries, addCandidates, notice = '', color
   if (deletePagerRow) components.push(deletePagerRow);
   components.push(...createAdminBackComponents());
 
-  const description = [
-    notice || null,
-    `Total whitelist: **${entries.length}**`,
-    `Add candidates online: **${addCandidates.length}**`,
-    '',
-    `**Online players page ${safeAddPage + 1}/${addTotalPages}:**`,
-    formatPageList(addCandidates, safeAddPage, '_No online players available._'),
-    '',
-    `**Whitelist page ${safeDeletePage + 1}/${deleteTotalPages}:**`,
-    formatPageList(entries, safeDeletePage, '_Whitelist is empty._'),
-    (addTotalPages > 1 || deleteTotalPages > 1) ? '\n_Use the buttons below to browse all pages._' : null
-  ].filter(part => part !== null).join('\n');
-
+  const pageOf = (page, total) => total > 1 ? ` · page ${page + 1} of ${total}` : '';
   return {
     embeds: [{
-      title: 'Whitelist Management',
-      description,
+      title: `${STATUS_EMOJIS.whitelist} Whitelist`,
+      description: notice,
       color,
-      timestamp: new Date()
+      fields: [
+        {
+          name: `${STATUS_EMOJIS.whitelist} In the whitelist (${entries.length})${pageOf(safeDeletePage, deleteTotalPages)}`,
+          value: formatPageList(entries, safeDeletePage, 'The whitelist is empty.')
+        },
+        {
+          name: `${STATUS_EMOJIS.players} Online, can be added (${addCandidates.length})${pageOf(safeAddPage, addTotalPages)}`,
+          value: formatPageList(addCandidates, safeAddPage, 'No online players to add.')
+        }
+      ]
     }],
     components
   };
@@ -8633,7 +8607,7 @@ async function buildOnlinePlayersMessage() {
   const totalCount = allOnlinePlayers.length;
   const onlineSince = await getOnlineSinceByUsername(whitelistOnline);
   const summary = totalCount > 0
-    ? `${STATUS_EMOJIS.players} **${totalCount} online**  |  ${STATUS_EMOJIS.whitelist} **${whitelistCount} whitelist**  |  ${STATUS_EMOJIS.nearby} **${otherCount} others**`
+    ? `${STATUS_EMOJIS.players} **${totalCount} online** · ${STATUS_EMOJIS.whitelist} **${whitelistCount} whitelist** · ${STATUS_EMOJIS.nearby} **${otherCount} others**`
     : `${STATUS_EMOJIS.players} No players online right now.`;
   const whitelistLines = whitelistOnline.map(username => {
     const ping = getPlayerPingMs(username);
@@ -8802,19 +8776,24 @@ function buildChatSettingsPayload(notice = '') {
 
   return {
     embeds: [{
-      title: 'Chat Settings',
-      description: [
-        ...(notice ? [notice, ''] : []),
-        `Whitelist mode: **${runtimeSettings.whitelistMode ? 'On' : 'Off'}**`,
-        `Danger radius: **${runtimeSettings.dangerRadius} blocks**`,
-        `Message cooldown: **${Math.round(runtimeSettings.messageCooldownMs / 1000)}s**`,
-        `Ignored chat users: **${ignoredChatUsernames.length}**`,
-        bot
-          ? (playersToIgnore.length > 25
-            ? `Manage ignored online players below (first 25 of ${playersToIgnore.length}, A–Z).`
-            : 'Manage ignored online players below.')
-          : 'Minecraft bot is offline. Online ignore menus are unavailable.'
-      ].join('\n'),
+      title: `${STATUS_EMOJIS.chatSettings} Chat Settings`,
+      description: notice,
+      fields: [{
+        name: 'Current settings',
+        value: [
+          `${STATUS_EMOJIS.whitelist} Whitelist mode **${runtimeSettings.whitelistMode ? 'on' : 'off'}**`,
+          `${STATUS_EMOJIS.nearby} Danger radius **${runtimeSettings.dangerRadius} blocks**`,
+          `${STATUS_EMOJIS.playtime} Message cooldown **${Math.round(runtimeSettings.messageCooldownMs / 1000)} s**`,
+          `${CARD_EMOJIS.ignored} Ignored players **${ignoredChatUsernames.length}**`
+        ].join('\n')
+      }],
+      footer: {
+        text: !bot
+          ? 'The bot is offline, so players cannot be picked here'
+          : playersToIgnore.length > 25
+            ? `The menu shows the first 25 of ${playersToIgnore.length} online players, A–Z`
+            : 'Ignored players are picked from those online'
+      },
       color: 3447003,
       timestamp: new Date()
     }],
@@ -8863,12 +8842,14 @@ function buildFollowManagementPayload(message = '', color = 3447003) {
 
   return {
     embeds: [{
-      title: 'Follow',
+      title: `${STATUS_EMOJIS.nearby} Follow`,
       description: [
-        message || (bot?.entity ? 'Select a nearby player. The bot will only walk; block breaking is disabled.' : 'Bot is offline.'),
-        `Current target: **${status.targetUsername || 'None'}**`,
-        options.length > 0 ? `Nearby players: **${nearby.length}**` : 'No nearby players visible.'
-      ].join('\n'),
+        status.targetUsername ? `🟢 Following **${escapeStatusDescriptionText(status.targetUsername)}**` : 'Not following anyone',
+        message || (bot?.entity ? null : 'The bot is offline.'),
+        options.length > 0
+          ? `-# ${nearby.length} ${nearby.length === 1 ? 'player' : 'players'} nearby · the bot only walks and breaks no blocks`
+          : '-# Nobody nearby'
+      ].filter(Boolean).join('\n'),
       color,
       timestamp: new Date()
     }],
@@ -8879,14 +8860,12 @@ function buildFollowManagementPayload(message = '', color = 3447003) {
 // Shows the user's keywords in the reply or, after a change, in the message it was made from
 async function showMentionKeywords(interaction, { notice, error } = {}) {
   const result = await getUserMentionKeywords(interaction.user.id);
-  const deadline = temporaryInteractionMessages.get(interaction.message?.id)?.deadline;
-  await interaction.editReply(withClosing(buildMentionKeywordsCard({
+  await showTemporaryCard(interaction, buildMentionKeywordsCard({
     keywords: result.success ? result.keywords : null,
     icon: STATUS_EMOJIS.mentions,
     notice,
     error: error || (result.success ? '' : 'Could not load your keywords. Try again in a minute.')
-  }), deadline ?? Date.now() + CARD_TTL_MS));
-  if (!deadline) await startTemporaryInteractionMessage(interaction, CARD_TTL_MS);
+  }));
 }
 
 function createSeenActivityComponents({ showBack = false } = {}) {
@@ -8918,12 +8897,12 @@ function createSeenActivityComponents({ showBack = false } = {}) {
   return [new ActionRowBuilder().addComponents(...buttons)];
 }
 
-function joinLinesWithinLimit(lines, limit = 4000) {
+function joinLinesWithinLimit(lines, limit) {
   const kept = [];
   let length = 0;
   for (const line of lines) {
     if (length + line.length + 1 > limit - 40) {
-      kept.push(`...and ${lines.length - kept.length} more`);
+      kept.push(`-# and ${lines.length - kept.length} more`);
       break;
     }
     kept.push(line);
@@ -8956,16 +8935,16 @@ async function buildSeenActivityMessage() {
       offlineLines.push(`${name} · ${toDiscordRelativeTime(player.last_seen) || 'never seen'}`);
     }
   }
-  const lines = [
-    ...(onlineLines.length ? [`**Online (${onlineLines.length})**`, ...onlineLines] : []),
-    ...(onlineLines.length && offlineLines.length ? [''] : []),
-    ...(offlineLines.length ? [`**Offline (${offlineLines.length})**`, ...offlineLines] : [])
-  ];
+  const online = joinLinesWithinLimit(onlineLines, 1700);
 
   return {
     embeds: [{
-      title: `${title} · ${players.length} players`,
-      description: lines.length ? joinLinesWithinLimit(lines) : 'No whitelist players found.',
+      title,
+      description: players.length ? `-# ${players.length} ${players.length === 1 ? 'player' : 'players'}` : 'No whitelist players found.',
+      fields: [
+        ...(onlineLines.length ? [{ name: `🟢 Online (${onlineLines.length})`, value: online }] : []),
+        ...(offlineLines.length ? [{ name: `🔴 Offline (${offlineLines.length})`, value: joinLinesWithinLimit(offlineLines, 3600 - online.length) }] : [])
+      ],
       color: 3447003,
       timestamp: new Date()
     }],
@@ -8982,12 +8961,12 @@ function buildNonWhitelistSeenSearchEmbed(query, result) {
       : players
           .map(player => {
             const status = player.is_online ? 'Online' : (toDiscordRelativeTime(player.last_seen) || 'Never seen');
-            return `${formatPlayerHeadName(player.username, 'bold')} - ${status}`;
+            return `${formatPlayerHeadName(player.username, 'bold')} · ${status}`;
           })
           .join('\n');
 
   return {
-    title: `${STATUS_EMOJIS.seen} Non-whitelist Search: ${query}`,
+    title: `${STATUS_EMOJIS.seen} Search: ${escapeStatusDescriptionText(query)}`,
     description,
     color: result.error ? 16711680 : 3447003,
     timestamp: new Date(),
@@ -9002,11 +8981,11 @@ function buildNonWhitelistPlaytimeSearchEmbed(query, result) {
     : players.length === 0
       ? `No non-whitelist playtime found for \`${query}\`.`
       : players
-          .map(player => `${formatPlayerHeadName(player.username, 'bold')} - \`${formatPlaytime(player.total_seconds)}\``)
+          .map(player => `${formatPlayerHeadName(player.username, 'bold')} · \`${formatPlaytime(player.total_seconds)}\``)
           .join('\n');
 
   return {
-    title: `${STATUS_EMOJIS.playtime} Non-whitelist Playtime: ${query}`,
+    title: `${STATUS_EMOJIS.playtime} Playtime: ${escapeStatusDescriptionText(query)}`,
     description,
     color: result.error ? 16711680 : 3447003,
     timestamp: new Date(),
@@ -9221,11 +9200,11 @@ async function getAdminPanelMessage({ notice = null } = {}) {
     },
     features: [
       managed
-        ? { name: 'Obsidian Farm', state: runtime?.task === 'obsidian' ? 'Mining' : 'Stopped', buttonId: 'obsidian_farm_button', buttonLabel: runtime?.task === 'obsidian' ? 'Stop' : 'Start' }
-        : { name: 'Obsidian Farm', state: getAdminPanelObsidianState(), buttonId: 'obsidian_farm_button', buttonLabel: 'Open' },
-      { name: 'Follow', state: following ? `Following ${escapeStatusDescriptionText(following)}` : 'Not following anyone', buttonId: 'follow_button', buttonLabel: 'Choose' },
-      { name: 'Child AI', state: childEnabled ? 'Enabled' : 'Disabled', buttonId: 'admin_child_status', buttonLabel: 'Open' },
-      { name: 'Chat', state: cooldown ? `Cooldown ${cooldown} s` : 'No cooldown', buttonId: 'chat_setting_button', buttonLabel: 'Settings' }
+        ? { icon: STATUS_EMOJIS.obsidian, name: 'Obsidian Farm', state: runtime?.task === 'obsidian' ? 'Mining' : 'Stopped', buttonId: 'obsidian_farm_button', buttonLabel: runtime?.task === 'obsidian' ? 'Stop' : 'Start' }
+        : { icon: STATUS_EMOJIS.obsidian, name: 'Obsidian Farm', state: getAdminPanelObsidianState(), buttonId: 'obsidian_farm_button', buttonLabel: 'Open' },
+      { icon: STATUS_EMOJIS.nearby, name: 'Follow', state: following ? `Following ${escapeStatusDescriptionText(following)}` : 'Not following anyone', buttonId: 'follow_button', buttonLabel: 'Choose' },
+      { icon: CARD_EMOJIS.child, name: 'Child AI', state: childEnabled ? 'Enabled' : 'Disabled', buttonId: 'admin_child_status', buttonLabel: 'Open' },
+      { icon: STATUS_EMOJIS.chatSettings, name: 'Chat', state: cooldown ? `Cooldown ${cooldown} s` : 'No cooldown', buttonId: 'chat_setting_button', buttonLabel: 'Settings' }
     ]
   });
 }
@@ -10463,12 +10442,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
           return;
         }
         await interaction.update({
-          embeds: [{
-            title: 'Growing Child AI · Status',
-            description: formatGrowingChildStatus(status),
-            color: status.enabled ? 65280 : 8421504,
-            timestamp: new Date()
-          }],
+          embeds: [buildGrowingChildStatusEmbed(status)],
           components: [createGrowingChildControls()]
         });
         return;
@@ -11329,7 +11303,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
       } else if (interaction.customId === 'playerlist_button') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         if (!bot) {
-          await interaction.editReply({
+          await showTemporaryCard(interaction, {
             embeds: [{
               title: `${STATUS_EMOJIS.serverUnreachable} Online Players`,
               description: 'Bot is offline. Player roster is unavailable until the Minecraft connection returns.',
@@ -11337,29 +11311,25 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
               timestamp: new Date()
             }]
           });
-          
-          await startTemporaryInteractionMessage(interaction);
           return;
         }
-        await interaction.editReply(await buildOnlinePlayersMessage());
-        await startTemporaryInteractionMessage(interaction);
+        await showTemporaryCard(interaction, await buildOnlinePlayersMessage());
         return;
       } else if (interaction.customId === 'playerlist_refresh') {
         await interaction.deferUpdate();
         if (!bot) return;
-        await interaction.editReply(withTemporaryFooter(await buildOnlinePlayersMessage(), interaction.message.id));
+        await showTemporaryCard(interaction, await buildOnlinePlayersMessage());
         return;
       } else if (interaction.customId === 'playtime_button') {
         await interaction.deferReply();
-        await interaction.editReply(await buildWhitelistPlaytimeMessage());
-        await startTemporaryInteractionMessage(interaction);
+        await showTemporaryCard(interaction, await buildWhitelistPlaytimeMessage());
       } else if (interaction.customId.startsWith('playtime_period_') || interaction.customId.startsWith('playtime_page_')) {
         const [, kind, period, page] = interaction.customId.split('_');
         await interaction.deferUpdate();
-        await interaction.editReply(withTemporaryFooter(await buildWhitelistPlaytimeMessage({
+        await showTemporaryCard(interaction, await buildWhitelistPlaytimeMessage({
           period: normalizePlaytimePeriod(period),
           page: kind === 'page' ? Number(page) : 0
-        }), interaction.message.id));
+        }));
       } else if (interaction.customId === 'playtime_non_whitelist_search') {
         const modal = new ModalBuilder()
           .setCustomId('playtime_non_whitelist_search_modal')
@@ -11431,7 +11401,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         if (!bot?.entity) {
           await interaction.update({
             embeds: [{
-              title: 'Drop Item',
+              title: `${STATUS_EMOJIS.drop} Drop Item`,
               description: 'Bot is offline.',
               color: 16711680,
               timestamp: new Date()
@@ -11444,7 +11414,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         if (inventory.length === 0) {
           await interaction.update({
             embeds: [{
-              title: 'Drop Item',
+              title: `${STATUS_EMOJIS.drop} Drop Item`,
               description: 'Inventory is empty.',
               color: 3447003,
               timestamp: new Date()
@@ -11471,7 +11441,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         const row = new ActionRowBuilder().addComponents(selectMenu);
         await interaction.update({
           embeds: [{
-            title: 'Drop Item',
+            title: `${STATUS_EMOJIS.drop} Drop Item`,
             description: inventory.length > 25
               ? `Select an item from inventory to drop.\nShowing the first **25** of **${inventory.length}** stacks.`
               : 'Select an item from inventory to drop.',
@@ -11535,11 +11505,10 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
         await interaction.update(buildChatSettingsPayload());
       } else if (interaction.customId === 'seen_button') {
         await interaction.deferReply();
-        await interaction.editReply(await buildSeenActivityMessage());
-        await startTemporaryInteractionMessage(interaction);
+        await showTemporaryCard(interaction, await buildSeenActivityMessage());
       } else if (interaction.customId === 'seen_back') {
         await interaction.deferUpdate();
-        await interaction.editReply(withTemporaryFooter(await buildSeenActivityMessage(), interaction.message.id));
+        await showTemporaryCard(interaction, await buildSeenActivityMessage());
       } else if (interaction.customId === 'seen_remove') {
         stopTemporaryInteractionMessage(interaction.message.id);
         await interaction.deferUpdate();
@@ -11641,12 +11610,10 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
       try {
         await interaction.deferUpdate();
         const result = await searchNonWhitelistPlaytime(query, 25);
-        const payload = withTemporaryFooter({
+        await showTemporaryCard(interaction, {
           embeds: [buildNonWhitelistPlaytimeSearchEmbed(query, result)],
           components: buildPlaytimeComponents({ showBack: true })
-        }, interaction.message?.id);
-        if (interaction.message) await interaction.message.edit(payload);
-        else await interaction.editReply(payload);
+        });
       } catch (err) {
         const errorPayload = {
           embeds: [{
@@ -11658,7 +11625,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
           components: buildPlaytimeComponents({ showBack: true })
         };
         if (interaction.message && interaction.deferred) {
-          await interaction.message.edit(errorPayload).catch(() => {});
+          await showTemporaryCard(interaction, errorPayload).catch(() => {});
         } else if (!interaction.replied && !interaction.deferred) {
           await interaction.reply({ ...errorPayload, flags: MessageFlags.Ephemeral }).catch(() => {});
         }
@@ -11668,13 +11635,10 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
       try {
         await interaction.deferUpdate();
         const result = await searchNonWhitelistActivity(query, 25);
-        const payload = withTemporaryFooter({
+        await showTemporaryCard(interaction, {
           embeds: [buildNonWhitelistSeenSearchEmbed(query, result)],
           components: createSeenActivityComponents({ showBack: true })
-        }, interaction.message?.id);
-        if (interaction.message) {
-          await interaction.message.edit(payload);
-        }
+        });
       } catch (err) {
         const errorPayload = {
           embeds: [{
@@ -11686,7 +11650,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
           components: createSeenActivityComponents({ showBack: true })
         };
         if (interaction.message && interaction.deferred) {
-          await interaction.message.edit(errorPayload).catch(() => {});
+          await showTemporaryCard(interaction, errorPayload).catch(() => {});
         } else if (!interaction.replied && !interaction.deferred) {
           await interaction.reply({
             ...errorPayload,

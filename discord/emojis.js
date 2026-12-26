@@ -55,6 +55,15 @@ const UI_BUTTON_EMOJIS = {
   bookOrange: { name: 'Book_Orange', id: '1519760006029902044' },
   bookYellow: { name: 'Book_Yellow', id: '1519760007107969114' }
 };
+// Icons of the sections and buttons on the cards
+const CARD_EMOJIS = {
+  names: '<:Book_Yellow:1519760007107969114>',
+  messages: '<:Book_Orange:1519760006029902044>',
+  capes: '<:Elytra:1519963167302746162>',
+  ignored: '<:Blindness:1519569073862738000>',
+  refresh: '<:Slow_Falling:1519760003316060160>',
+  child: '<:Nether_Star:1519569072809836584>'
+};
 const NETHER_STAR_EMOJI = '<:Nether_Star:1519569072809836584>';
 const BOT_CHAT_STATUS_EMOJI_FALLBACK = [
   '<:End_Crystal:1519954272282873877>',
@@ -138,6 +147,7 @@ module.exports = {
   STATUS_EMOJIS,
   STATUS_BUTTON_EMOJIS,
   UI_BUTTON_EMOJIS,
+  CARD_EMOJIS,
   NETHER_STAR_EMOJI,
   BOT_CHAT_STATUS_EMOJI_FALLBACK,
   FARM_EMOJIS,
