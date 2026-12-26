@@ -15379,6 +15379,26 @@ $('#pearlChamberFilters')?.addEventListener('click', event => {
   renderPearlChambers(state.pearlLoaderData?.chambers || []);
 });
 
+/** The first three numbers of a text as whole block coordinates: "x y z", "X: 1, Y: 2, Z: 3" or F3+C; null without three. */
+function parseCoordinateTriple(text) {
+  const numbers = String(text || '').match(/-?\d+(?:\.\d+)?/g);
+  return numbers?.length >= 3 ? numbers.slice(0, 3).map(value => Math.floor(Number(value))) : null;
+}
+
+// Coordinates pasted into any one of the X, Y and Z fields fill all three
+function pasteCoordinateTriple(event) {
+  const row = event.target.closest?.('.pearl-hatch-coordinate-row, .coordinate-control-grid');
+  const inputs = row ? [...row.querySelectorAll('input[type="number"]')].slice(0, 3) : [];
+  if (inputs.length !== 3 || !inputs.includes(event.target)) return;
+  const values = parseCoordinateTriple(event.clipboardData?.getData('text'));
+  if (!values) return;
+  event.preventDefault();
+  inputs.forEach((input, index) => {
+    input.value = String(values[index]);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 function resetAdminPlayerPearlHatch(block) {
   for (const input of block.querySelectorAll('[data-pearl-axis]')) input.value = '';
   $('#adminPlayerEditError').hidden = true;
@@ -18851,6 +18871,7 @@ $('#adminPlayerActionsDialog')?.addEventListener('click', event => {
   const rect = event.currentTarget.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeAdminPlayerActions();
 });
+document.addEventListener('paste', pasteCoordinateTriple);
 $('#adminPlayerPearlHatches')?.addEventListener('click', event => {
   const button = event.target.closest('[data-pearl-reset]');
   if (button) resetAdminPlayerPearlHatch(button.closest('.pearl-hatch-base'));

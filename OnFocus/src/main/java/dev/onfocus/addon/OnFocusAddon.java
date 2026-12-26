@@ -1,6 +1,7 @@
 package dev.onfocus.addon;
 
 import com.mojang.logging.LogUtils;
+import dev.onfocus.addon.commands.CopyCoordsCommand;
 import dev.onfocus.addon.commands.LootMarkersCommand;
 import dev.onfocus.addon.commands.MapPainterCommand;
 import dev.onfocus.addon.commands.MicrosoftLoginCommand;
@@ -98,6 +99,7 @@ public class OnFocusAddon extends MeteorAddon {
         Commands.add(new MicrosoftLoginCommand());
         Commands.add(new MapPainterCommand());
         Commands.add(new PearlLoadCommand());
+        Commands.add(new CopyCoordsCommand());
     }
 
     @Override

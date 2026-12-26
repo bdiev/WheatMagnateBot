@@ -50,6 +50,25 @@ assert.match(server,/pearlHatches = includeAdminFields\s*\?\s*await withPearlCha
 assert.match(app,/no_trapdoor: 'No trapdoor'/);
 assert.match(bot,/pearlLoaderFeature\?\.scanWithBots\(/,'bots in game keep the chamber scan fresh');
 assert.match(bot,/pearlLoaderFeature\?\.remindEmptyChamber\(/,'joining players hear about an empty chamber');
+// Pasting "x y z" into one coordinate field fills all three
+{
+  const source = ['parseCoordinateTriple','pasteCoordinateTriple']
+    .map(name => app.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'))[0]).join('\n');
+  const { parse, paste } = new Function(source + '; return { parse:parseCoordinateTriple, paste:pasteCoordinateTriple };')();
+  assert.deepEqual(parse('-120 64 3051'),[-120,64,3051]);
+  assert.deepEqual(parse('X: 1, Y: 2, Z: -3'),[1,2,-3]);
+  assert.deepEqual(parse('/execute in minecraft:overworld run tp @s -10.50 64.00 20.70 90.00 1.50'),[-11,64,20]);
+  assert.equal(parse('64'),null);
+  const pasteText = text => {
+    const inputs = [0,1,2].map(() => ({ value:'', events:0, dispatchEvent() { this.events += 1; } }));
+    let prevented = false;
+    inputs[1].closest = () => ({ querySelectorAll:() => inputs });
+    paste({ target:inputs[1], clipboardData:{ getData:() => text }, preventDefault() { prevented = true; } });
+    return { values:inputs.map(input => input.value), events:inputs.map(input => input.events), prevented };
+  };
+  assert.deepEqual(pasteText('-120 64 3051'),{ values:['-120','64','3051'],events:[1,1,1],prevented:true });
+  assert.deepEqual(pasteText('64'),{ values:['','',''],events:[0,0,0],prevented:false },'a single number pastes as usual');
+}
 // The Pearl Loader page
 assert.match(html,/data-tab="pearl-loader"[^>]*>Pearl Loader</,'the Pearl Loader has its own page in the menu');
 assert.match(html,/id="tab-pearl-loader"[\s\S]*id="pearlLoaderBars"[\s\S]*id="pearlLoaderSteps"[\s\S]*id="pearlLoaderQueueNote"[\s\S]*id="pearlChambers"[\s\S]*id="pearlLoaderRecent"/);
