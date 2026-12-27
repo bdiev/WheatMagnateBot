@@ -15361,7 +15361,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* Trader uses the shared inventory panels, palette and control treatments. */
-#tab-trader {
+:is(#tab-trader, #tab-mapartist) {
   --trader-accent: var(--accent);
   --trader-accent-strong: var(--accent-strong);
   --trader-soft: color-mix(in srgb, var(--accent) 8%, var(--panel));
@@ -15372,28 +15372,28 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   --aura-soft: var(--panel-soft);
 }
 
-#tab-trader[data-trader-state="running"] { --trader-state: var(--accent); }
-#tab-trader[data-trader-state="waiting"] { --trader-state: var(--warn); }
-#tab-trader[data-trader-state="scanning"] { --trader-state: #4b91e5; }
-#tab-trader[data-trader-state="problem"] { --trader-state: var(--danger); }
+:is(#tab-trader, #tab-mapartist)[data-trader-state="running"] { --trader-state: var(--accent); }
+:is(#tab-trader, #tab-mapartist)[data-trader-state="waiting"] { --trader-state: var(--warn); }
+:is(#tab-trader, #tab-mapartist)[data-trader-state="scanning"] { --trader-state: #4b91e5; }
+:is(#tab-trader, #tab-mapartist)[data-trader-state="problem"] { --trader-state: var(--danger); }
 
-#tab-trader.active {
+:is(#tab-trader, #tab-mapartist).active {
   gap: 16px;
 }
 
-#tab-trader > * {
+:is(#tab-trader, #tab-mapartist) > * {
   grid-column: 1 / -1;
 }
 
-#tab-trader .aura-stat-icon,
-#tab-trader .aura-control-icon {
+:is(#tab-trader, #tab-mapartist) .aura-stat-icon,
+:is(#tab-trader, #tab-mapartist) .aura-control-icon {
   border: 2px solid var(--line);
   border-radius: var(--card-radius);
   box-shadow: var(--shadow-inset);
 }
 
 /* ---------- Hero: state, round and power */
-#tab-trader .trader-hero {
+:is(#tab-trader, #tab-mapartist) .trader-hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
@@ -15405,20 +15405,20 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: border-color 300ms ease, background 300ms ease;
 }
 
-#tab-trader .trader-hero-main {
+:is(#tab-trader, #tab-mapartist) .trader-hero-main {
   display: grid;
   gap: 12px;
   min-width: 0;
 }
 
-#tab-trader .trader-hero-head {
+:is(#tab-trader, #tab-mapartist) .trader-hero-head {
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
 }
 
-#tab-trader .trader-hero-icon {
+:is(#tab-trader, #tab-mapartist) .trader-hero-icon {
   display: grid;
   flex: none;
   place-items: center;
@@ -15430,30 +15430,30 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: var(--shadow-inset);
 }
 
-#tab-trader .trader-hero-icon img {
+:is(#tab-trader, #tab-mapartist) .trader-hero-icon img {
   width: 34px;
   height: 34px;
   image-rendering: pixelated;
 }
 
-#tab-trader[data-trader-state="running"] .trader-hero-icon img {
+:is(#tab-trader, #tab-mapartist)[data-trader-state="running"] .trader-hero-icon img {
   animation: trader-bob 2.4s ease-in-out infinite;
 }
 
-#tab-trader .trader-hero-title {
+:is(#tab-trader, #tab-mapartist) .trader-hero-title {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
 
-#tab-trader .trader-state-value {
+:is(#tab-trader, #tab-mapartist) .trader-state-value {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
 
-#tab-trader .trader-state-value i {
+:is(#tab-trader, #tab-mapartist) .trader-state-value i {
   position: relative;
   flex: none;
   width: 12px;
@@ -15463,11 +15463,11 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: 0 0 0 1px var(--line);
 }
 
-#tab-trader:is([data-trader-state="running"], [data-trader-state="scanning"]) .trader-state-value i {
+:is(#tab-trader, #tab-mapartist):is([data-trader-state="running"], [data-trader-state="scanning"]) .trader-state-value i {
   animation: trader-pulse 1.8s ease-out infinite;
 }
 
-#tab-trader .trader-state-value strong {
+:is(#tab-trader, #tab-mapartist) .trader-state-value strong {
   margin: 0;
   font-family: var(--font-display);
   font-size: clamp(22px, 2.4vw, 30px);
@@ -15476,7 +15476,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   overflow-wrap: anywhere;
 }
 
-#tab-trader .trader-hero-status {
+:is(#tab-trader, #tab-mapartist) .trader-hero-status {
   margin: 0;
   color: var(--muted);
   font-size: 14px;
@@ -15484,13 +15484,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   overflow-wrap: anywhere;
 }
 
-#tab-trader[data-trader-state="problem"] .trader-hero-status {
+:is(#tab-trader, #tab-mapartist)[data-trader-state="problem"] .trader-hero-status {
   color: var(--danger);
   font-weight: 700;
 }
 
 /* The round, step by step */
-#tab-trader .trader-phases {
+:is(#tab-trader, #tab-mapartist) .trader-phases {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0;
@@ -15500,7 +15500,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   counter-reset: none;
 }
 
-#tab-trader .trader-phases li {
+:is(#tab-trader, #tab-mapartist) .trader-phases li {
   position: relative;
   display: grid;
   justify-items: center;
@@ -15515,7 +15515,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* The line joining a step to the next one */
-#tab-trader .trader-phases li:not(:last-child)::after {
+:is(#tab-trader, #tab-mapartist) .trader-phases li:not(:last-child)::after {
   content: "";
   position: absolute;
   z-index: 0;
@@ -15528,11 +15528,11 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: background-color 300ms ease;
 }
 
-#tab-trader .trader-phases li[data-state="done"]::after {
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="done"]::after {
   background: color-mix(in srgb, var(--trader-accent) 70%, var(--line-soft));
 }
 
-#tab-trader .trader-phase-icon {
+:is(#tab-trader, #tab-mapartist) .trader-phase-icon {
   position: relative;
   z-index: 1;
   display: grid;
@@ -15546,43 +15546,43 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: border-color 250ms ease, background-color 250ms ease, transform 250ms cubic-bezier(.2, 1.3, .4, 1), filter 250ms ease;
 }
 
-#tab-trader .trader-phase-icon img {
+:is(#tab-trader, #tab-mapartist) .trader-phase-icon img {
   width: 22px;
   height: 22px;
   image-rendering: pixelated;
 }
 
-#tab-trader .trader-phases.is-idle .trader-phase-icon,
-#tab-trader .trader-phases li[data-state="idle"] .trader-phase-icon {
+:is(#tab-trader, #tab-mapartist) .trader-phases.is-idle .trader-phase-icon,
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="idle"] .trader-phase-icon {
   filter: grayscale(.85);
   opacity: .7;
 }
 
-#tab-trader .trader-phases li[data-state="done"] { color: var(--text); }
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="done"] { color: var(--text); }
 
-#tab-trader .trader-phases li[data-state="done"] .trader-phase-icon {
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="done"] .trader-phase-icon {
   border-color: color-mix(in srgb, var(--trader-accent) 60%, var(--line));
 }
 
-#tab-trader .trader-phases li[data-state="active"],
-#tab-trader .trader-phases li[data-state="problem"] {
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="active"],
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="problem"] {
   color: var(--text);
 }
 
-#tab-trader .trader-phases li[data-state="active"] .trader-phase-icon {
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="active"] .trader-phase-icon {
   border-color: var(--trader-accent);
   background: color-mix(in srgb, var(--trader-accent) 20%, var(--panel-soft));
   transform: translateY(-2px) scale(1.08);
   animation: trader-step-glow 1.6s ease-in-out infinite;
 }
 
-#tab-trader .trader-phases li[data-state="problem"] .trader-phase-icon {
+:is(#tab-trader, #tab-mapartist) .trader-phases li[data-state="problem"] .trader-phase-icon {
   border-color: var(--danger);
   background: color-mix(in srgb, var(--danger) 18%, var(--panel-soft));
 }
 
 /* Footer: when the bot looks next, and the start/stop button */
-#tab-trader .trader-hero-foot {
+:is(#tab-trader, #tab-mapartist) .trader-hero-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -15592,7 +15592,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   border-top: 1px solid var(--line-soft);
 }
 
-#tab-trader .trader-hero-meta {
+:is(#tab-trader, #tab-mapartist) .trader-hero-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -15602,53 +15602,53 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   font-size: 12px;
 }
 
-#tab-trader .trader-countdown {
+:is(#tab-trader, #tab-mapartist) .trader-countdown {
   --countdown: 100;
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-#tab-trader .trader-countdown[hidden] { display: none; }
+:is(#tab-trader, #tab-mapartist) .trader-countdown[hidden] { display: none; }
 
-#tab-trader .trader-countdown svg {
+:is(#tab-trader, #tab-mapartist) .trader-countdown svg {
   flex: none;
   width: 22px;
   height: 22px;
   transform: rotate(-90deg);
 }
 
-#tab-trader .trader-countdown circle {
+:is(#tab-trader, #tab-mapartist) .trader-countdown circle {
   fill: none;
   stroke-width: 6;
 }
 
-#tab-trader .trader-countdown-track { stroke: var(--line-soft); }
+:is(#tab-trader, #tab-mapartist) .trader-countdown-track { stroke: var(--line-soft); }
 
-#tab-trader .trader-countdown-bar {
+:is(#tab-trader, #tab-mapartist) .trader-countdown-bar {
   stroke: var(--trader-state);
   stroke-dasharray: 100;
   stroke-dashoffset: calc(100 - var(--countdown));
   transition: stroke-dashoffset 1s linear;
 }
 
-#tab-trader .trader-countdown strong {
+:is(#tab-trader, #tab-mapartist) .trader-countdown strong {
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
-#tab-trader .trader-updated {
+:is(#tab-trader, #tab-mapartist) .trader-updated {
   color: var(--muted);
   font-size: 12px;
 }
 
 /* Start and Stop look like the page's other buttons, e.g. Scan */
-#tab-trader .trader-power-button {
+:is(#tab-trader, #tab-mapartist) .trader-power-button {
   min-width: 130px;
 }
 
 /* ---------- First steps */
-#tab-trader .trader-guide-steps {
+:is(#tab-trader, #tab-mapartist) .trader-guide-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
@@ -15657,7 +15657,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   list-style: none;
 }
 
-#tab-trader .trader-guide-step {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -15669,21 +15669,21 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: border-color 200ms ease, background-color 200ms ease, opacity 200ms ease;
 }
 
-#tab-trader .trader-guide-step > span:last-child {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step > span:last-child {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
 
-#tab-trader .trader-guide-step strong { font-size: 14px; }
+:is(#tab-trader, #tab-mapartist) .trader-guide-step strong { font-size: 14px; }
 
-#tab-trader .trader-guide-step small {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step small {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
 }
 
-#tab-trader .trader-guide-mark {
+:is(#tab-trader, #tab-mapartist) .trader-guide-mark {
   display: grid;
   flex: none;
   place-items: center;
@@ -15696,27 +15696,27 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   font-weight: 800;
 }
 
-#tab-trader .trader-guide-step[data-state="current"] {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step[data-state="current"] {
   border-color: var(--trader-accent);
   background: var(--trader-soft);
 }
 
-#tab-trader .trader-guide-step[data-state="current"] .trader-guide-mark {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step[data-state="current"] .trader-guide-mark {
   border-color: var(--trader-accent-strong);
   color: #fff;
   background: var(--trader-accent);
 }
 
-#tab-trader .trader-guide-step[data-state="done"] {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step[data-state="done"] {
   opacity: .7;
 }
 
-#tab-trader .trader-guide-step[data-state="done"] .trader-guide-mark {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step[data-state="done"] .trader-guide-mark {
   border-color: var(--trader-accent-strong);
   background: var(--trader-accent);
 }
 
-#tab-trader .trader-guide-step[data-state="done"] .trader-guide-mark::before {
+:is(#tab-trader, #tab-mapartist) .trader-guide-step[data-state="done"] .trader-guide-mark::before {
   content: "";
   width: 9px;
   height: 5px;
@@ -15727,40 +15727,40 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* ---------- Stats */
-#tab-trader .trader-stats-grid {
+:is(#tab-trader, #tab-mapartist) .trader-stats-grid {
   display: grid;
   gap: 16px;
   width: 100%;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-#tab-trader .trader-stat {
+:is(#tab-trader, #tab-mapartist) .trader-stat {
   grid-column: auto;
   min-height: 132px;
 }
 
-#tab-trader .trader-stat > strong {
+:is(#tab-trader, #tab-mapartist) .trader-stat > strong {
   font-size: clamp(24px, 2.2vw, 30px);
   font-variant-numeric: tabular-nums;
 }
 
-#tab-trader .trader-stat small {
+:is(#tab-trader, #tab-mapartist) .trader-stat small {
   display: block;
   font-size: 12px;
 }
 
 /* ---------- Farm and scan */
-#tab-trader .trader-admin-grid {
+:is(#tab-trader, #tab-mapartist) .trader-admin-grid {
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   align-items: stretch;
 }
 
-#tab-trader .trader-admin-grid .panel {
+:is(#tab-trader, #tab-mapartist) .trader-admin-grid .panel {
   height: auto;
 }
 
-#tab-trader .trader-farm-panel .panel-head,
-#tab-trader .trader-scan-panel .panel-head {
+:is(#tab-trader, #tab-mapartist) .trader-farm-panel .panel-head,
+:is(#tab-trader, #tab-mapartist) .trader-scan-panel .panel-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -15768,20 +15768,20 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   gap: 12px;
 }
 
-#tab-trader .trader-scan-panel .panel-head {
+:is(#tab-trader, #tab-mapartist) .trader-scan-panel .panel-head {
   height: 100%;
   border-bottom: 0;
 }
 
-#tab-trader .trader-scan-panel .panel-head > .aura-control-title {
+:is(#tab-trader, #tab-mapartist) .trader-scan-panel .panel-head > .aura-control-title {
   flex: 1 1 220px;
 }
 
-#tab-trader #traderScanButton {
+:is(#tab-trader, #tab-mapartist) #traderScanButton {
   min-width: 110px;
 }
 
-#tab-trader .trader-mode-switch {
+:is(#tab-trader, #tab-mapartist) .trader-mode-switch {
   display: inline-flex;
   padding: 4px;
   border: 2px solid var(--line);
@@ -15791,19 +15791,19 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   gap: 6px;
 }
 
-#tab-trader .trader-mode-switch button {
+:is(#tab-trader, #tab-mapartist) .trader-mode-switch button {
   min-width: 100px;
   box-shadow: var(--shadow-inset);
 }
 
-#tab-trader .trader-mode-switch button[aria-pressed="true"] {
+:is(#tab-trader, #tab-mapartist) .trader-mode-switch button[aria-pressed="true"] {
   color: #fff;
   background: var(--accent);
   border-color: var(--accent-strong);
   text-shadow: 1px 1px 0 rgba(0, 0, 0, .28);
 }
 
-#tab-trader .trader-floors {
+:is(#tab-trader, #tab-mapartist) .trader-floors {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
@@ -15811,9 +15811,9 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   padding: 16px 18px;
 }
 
-#tab-trader .trader-floors[hidden] { display: none; }
+:is(#tab-trader, #tab-mapartist) .trader-floors[hidden] { display: none; }
 
-#tab-trader .trader-floors label {
+:is(#tab-trader, #tab-mapartist) .trader-floors label {
   display: grid;
   gap: 6px;
   color: var(--muted);
@@ -15821,7 +15821,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   font-weight: 700;
 }
 
-#tab-trader .trader-floors input {
+:is(#tab-trader, #tab-mapartist) :is(.trader-floors, .mapartist-speed) input {
   width: 128px;
   min-height: var(--button-height);
   padding: 0 12px;
@@ -15834,31 +15834,31 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   font-variant-numeric: tabular-nums;
 }
 
-#tab-trader .trader-floors .trader-note { flex: 1 1 100%; }
+:is(#tab-trader, #tab-mapartist) .trader-floors .trader-note { flex: 1 1 100%; }
 
-#tab-trader .trader-floors .trader-note-warning {
+:is(#tab-trader, #tab-mapartist) .trader-floors .trader-note-warning {
   color: var(--warn);
   font-weight: 600;
 }
 
-#tab-trader .trader-floor-tag {
+:is(#tab-trader, #tab-mapartist) .trader-floor-tag {
   font-weight: 600;
   color: var(--trader-accent-strong);
 }
 
-#tab-trader .admin-command-panel .panel-head p { overflow-wrap: anywhere; }
+:is(#tab-trader, #tab-mapartist) .admin-command-panel .panel-head p { overflow-wrap: anywhere; }
 
-#tab-trader .trader-primary-button {
+:is(#tab-trader, #tab-mapartist) .trader-primary-button {
   color: #fff;
   background: var(--accent);
   border: 2px solid var(--accent-strong);
 }
 
-#tab-trader .trader-primary-button:hover:not(:disabled) {
+:is(#tab-trader, #tab-mapartist) .trader-primary-button:hover:not(:disabled) {
   background: var(--accent-strong);
 }
 
-#tab-trader .trader-primary-button:disabled {
+:is(#tab-trader, #tab-mapartist) .trader-primary-button:disabled {
   cursor: not-allowed;
   color: var(--muted);
   border-color: var(--line);
@@ -15867,7 +15867,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* ---------- Inventory slots, as in the game */
-#tab-trader .trader-slot {
+:is(#tab-trader, #tab-mapartist) .trader-slot {
   position: relative;
   display: inline-grid;
   flex: none;
@@ -15880,12 +15880,12 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: #8b8b8b;
 }
 
-:root[data-theme="dark"] #tab-trader .trader-slot {
+:root[data-theme="dark"] :is(#tab-trader, #tab-mapartist) .trader-slot {
   border-color: #17181b #55585e #55585e #17181b;
   background: #34373c;
 }
 
-#tab-trader .trader-slot .item-icon {
+:is(#tab-trader, #tab-mapartist) .trader-slot .item-icon {
   flex-basis: 32px;
   width: 32px;
   height: 32px;
@@ -15893,12 +15893,12 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: none;
 }
 
-#tab-trader .trader-slot .item-icon img {
+:is(#tab-trader, #tab-mapartist) .trader-slot .item-icon img {
   width: 30px;
   height: 30px;
 }
 
-#tab-trader .trader-slot > b {
+:is(#tab-trader, #tab-mapartist) .trader-slot > b {
   position: absolute;
   right: 2px;
   bottom: 0;
@@ -15911,7 +15911,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* ---------- Supplies */
-#tab-trader .trader-output-alert {
+:is(#tab-trader, #tab-mapartist) .trader-output-alert {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -15923,25 +15923,25 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   animation: trader-alert-in 260ms cubic-bezier(.2, 1.2, .4, 1) both;
 }
 
-#tab-trader .trader-output-alert[hidden] { display: none; }
+:is(#tab-trader, #tab-mapartist) .trader-output-alert[hidden] { display: none; }
 
-#tab-trader .trader-output-alert img {
+:is(#tab-trader, #tab-mapartist) .trader-output-alert img {
   width: 28px;
   height: 28px;
   image-rendering: pixelated;
   animation: trader-shake 2.4s ease-in-out infinite;
 }
 
-#tab-trader .trader-output-alert strong { color: var(--danger); }
+:is(#tab-trader, #tab-mapartist) .trader-output-alert strong { color: var(--danger); }
 
-#tab-trader .trader-supplies {
+:is(#tab-trader, #tab-mapartist) .trader-supplies {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 10px;
   padding: 16px 18px 18px;
 }
 
-#tab-trader .trader-supply {
+:is(#tab-trader, #tab-mapartist) .trader-supply {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -15952,38 +15952,38 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: var(--panel);
 }
 
-#tab-trader .trader-supply.is-idle { opacity: .65; }
+:is(#tab-trader, #tab-mapartist) .trader-supply.is-idle { opacity: .65; }
 
-#tab-trader .trader-supply-name {
+:is(#tab-trader, #tab-mapartist) .trader-supply-name {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
 
-#tab-trader .trader-supply-name strong {
+:is(#tab-trader, #tab-mapartist) .trader-supply-name strong {
   overflow: hidden;
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#tab-trader .trader-supply-name small {
+:is(#tab-trader, #tab-mapartist) .trader-supply-name small {
   color: var(--trader-accent-strong);
   font-size: 12px;
   font-weight: 700;
 }
 
-#tab-trader .trader-supply.is-idle .trader-supply-name small { color: var(--muted); }
+:is(#tab-trader, #tab-mapartist) .trader-supply.is-idle .trader-supply-name small { color: var(--muted); }
 
-#tab-trader .trader-supplies > .trader-empty { grid-column: 1 / -1; }
+:is(#tab-trader, #tab-mapartist) .trader-supplies > .trader-empty { grid-column: 1 / -1; }
 
 /* ---------- Chests: floors, map and list */
-#tab-trader .trader-setup-grid {
+:is(#tab-trader, #tab-mapartist) .trader-setup-grid {
   grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
   align-items: start;
 }
 
-#tab-trader .trader-floor-tabs {
+:is(#tab-trader, #tab-mapartist) .trader-floor-tabs {
   display: flex;
   gap: 6px;
   margin: 16px 18px 0;
@@ -15994,9 +15994,9 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: inset 2px 2px 0 var(--bevel-dark);
 }
 
-#tab-trader .trader-floor-tabs[hidden] { display: none; }
+:is(#tab-trader, #tab-mapartist) .trader-floor-tabs[hidden] { display: none; }
 
-#tab-trader .trader-floor-tab {
+:is(#tab-trader, #tab-mapartist) .trader-floor-tab {
   flex: 1;
   min-width: 0;
   min-height: 36px;
@@ -16008,26 +16008,26 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   text-shadow: none;
 }
 
-#tab-trader .trader-floor-tab:hover {
+:is(#tab-trader, #tab-mapartist) .trader-floor-tab:hover {
   color: var(--text);
   background: var(--panel-soft);
   box-shadow: none;
   transform: none;
 }
 
-#tab-trader .trader-floor-tab small {
+:is(#tab-trader, #tab-mapartist) .trader-floor-tab small {
   opacity: .7;
   font-size: 11px;
 }
 
-#tab-trader .trader-floor-tab[aria-pressed="true"] {
+:is(#tab-trader, #tab-mapartist) .trader-floor-tab[aria-pressed="true"] {
   border-color: var(--accent-strong);
   color: #fff;
   background: var(--accent);
   text-shadow: 1px 1px 0 rgba(0, 0, 0, .28);
 }
 
-#tab-trader .trader-map {
+:is(#tab-trader, #tab-mapartist) .trader-map {
   display: grid;
   gap: 8px;
   margin: 16px 18px 0;
@@ -16039,16 +16039,16 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
     color-mix(in srgb, #5c9b34 10%, var(--panel));
 }
 
-#tab-trader .trader-map[hidden] { display: none; }
+:is(#tab-trader, #tab-mapartist) .trader-map[hidden] { display: none; }
 
-#tab-trader .trader-map-grid {
+:is(#tab-trader, #tab-mapartist) .trader-map-grid {
   display: grid;
   grid-template-columns: repeat(var(--map-columns), minmax(0, 34px));
   justify-content: center;
   gap: 3px;
 }
 
-#tab-trader .trader-map-cell {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell {
   position: relative;
   display: grid;
   place-items: center;
@@ -16063,7 +16063,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: none;
 }
 
-#tab-trader .trader-map-cell.is-bot i {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell.is-bot i {
   width: 60%;
   height: 60%;
   border: 2px solid #fff;
@@ -16073,24 +16073,24 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   animation: trader-pulse-blue 2s ease-out infinite;
 }
 
-#tab-trader .trader-map-cell.is-block {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell.is-block {
   border: 2px solid var(--line);
   background: var(--panel-soft);
   cursor: pointer;
   transition: transform 140ms ease, border-color 140ms ease;
 }
 
-#tab-trader .trader-map-cell.is-block:hover {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell.is-block:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-sm);
 }
 
-#tab-trader .trader-map-cell[data-kind="source"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
-#tab-trader .trader-map-cell[data-kind="output"] { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 24%, var(--panel)); }
-#tab-trader .trader-map-cell[data-kind="table"] { border-color: #a0703c; }
-#tab-trader .trader-map-cell[data-kind="unused"] { opacity: .55; }
+:is(#tab-trader, #tab-mapartist) .trader-map-cell[data-kind="source"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
+:is(#tab-trader, #tab-mapartist) .trader-map-cell[data-kind="output"] { border-color: var(--gold); background: color-mix(in srgb, var(--gold) 24%, var(--panel)); }
+:is(#tab-trader, #tab-mapartist) .trader-map-cell[data-kind="table"] { border-color: #a0703c; }
+:is(#tab-trader, #tab-mapartist) .trader-map-cell[data-kind="unused"] { opacity: .55; }
 
-#tab-trader .trader-map-cell .item-icon {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell .item-icon {
   flex-basis: auto;
   width: 80%;
   height: 80%;
@@ -16098,12 +16098,12 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: none;
 }
 
-#tab-trader .trader-map-cell .item-icon img {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell .item-icon img {
   width: 100%;
   height: 100%;
 }
 
-#tab-trader .trader-map-cell > b {
+:is(#tab-trader, #tab-mapartist) .trader-map-cell > b {
   position: absolute;
   top: -6px;
   right: -6px;
@@ -16116,7 +16116,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   line-height: 15px;
 }
 
-#tab-trader .trader-map-legend {
+:is(#tab-trader, #tab-mapartist) .trader-map-legend {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -16126,7 +16126,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   font-weight: 700;
 }
 
-#tab-trader .trader-map-legend span[data-kind]::before {
+:is(#tab-trader, #tab-mapartist) .trader-map-legend span[data-kind]::before {
   content: "";
   display: inline-block;
   width: 9px;
@@ -16136,13 +16136,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   vertical-align: -1px;
 }
 
-#tab-trader .trader-map-legend [data-kind="source"]::before { background: var(--accent); }
-#tab-trader .trader-map-legend [data-kind="output"]::before { background: var(--gold); }
-#tab-trader .trader-map-legend [data-kind="table"]::before { background: #a0703c; }
-#tab-trader .trader-map-legend [data-kind="bot"]::before { background: #4b91e5; border-radius: 50%; }
-#tab-trader .trader-map-north { color: var(--text); }
+:is(#tab-trader, #tab-mapartist) .trader-map-legend [data-kind="source"]::before { background: var(--accent); }
+:is(#tab-trader, #tab-mapartist) .trader-map-legend [data-kind="output"]::before { background: var(--gold); }
+:is(#tab-trader, #tab-mapartist) .trader-map-legend [data-kind="table"]::before { background: #a0703c; }
+:is(#tab-trader, #tab-mapartist) .trader-map-legend [data-kind="bot"]::before { background: #4b91e5; border-radius: 50%; }
+:is(#tab-trader, #tab-mapartist) .trader-map-north { color: var(--text); }
 
-#tab-trader .trader-list {
+:is(#tab-trader, #tab-mapartist) .trader-list {
   display: grid;
   gap: 8px;
   margin: 0;
@@ -16150,8 +16150,8 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   list-style: none;
 }
 
-#tab-trader .trader-row,
-#tab-trader .trader-offer {
+:is(#tab-trader, #tab-mapartist) .trader-row,
+:is(#tab-trader, #tab-mapartist) .trader-offer {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -16164,16 +16164,16 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: border-color 200ms ease, background-color 200ms ease, opacity 200ms ease;
 }
 
-#tab-trader .trader-row[data-trader-chest-role="source"] { border-left: 4px solid var(--accent); }
-#tab-trader .trader-row[data-trader-chest-role="output"] { border-left: 4px solid var(--gold); }
-#tab-trader .trader-row[data-trader-chest-role="unused"] .trader-row-name strong { color: var(--muted); }
+:is(#tab-trader, #tab-mapartist) .trader-row[data-trader-chest-role="source"] { border-left: 4px solid var(--accent); }
+:is(#tab-trader, #tab-mapartist) .trader-row[data-trader-chest-role="output"] { border-left: 4px solid var(--gold); }
+:is(#tab-trader, #tab-mapartist) .trader-row[data-trader-chest-role="unused"] .trader-row-name strong { color: var(--muted); }
 
-#tab-trader .trader-row.is-flashing {
+:is(#tab-trader, #tab-mapartist) .trader-row.is-flashing {
   animation: trader-flash 1.2s ease;
 }
 
 /* A chest's role: three linked buttons */
-#tab-trader .trader-roles {
+:is(#tab-trader, #tab-mapartist) .trader-roles {
   display: inline-flex;
   flex: none;
   padding: 3px;
@@ -16183,13 +16183,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: inset 2px 2px 0 var(--bevel-dark);
 }
 
-#tab-trader .trader-role {
+:is(#tab-trader, #tab-mapartist) .trader-role {
   position: relative;
   cursor: pointer;
 }
 
-#tab-trader .trader-role input,
-#tab-trader .trader-chip input {
+:is(#tab-trader, #tab-mapartist) .trader-role input,
+:is(#tab-trader, #tab-mapartist) .trader-chip input {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -16199,7 +16199,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   cursor: pointer;
 }
 
-#tab-trader .trader-role span {
+:is(#tab-trader, #tab-mapartist) .trader-role span {
   display: block;
   min-width: 58px;
   padding: 7px 9px;
@@ -16211,40 +16211,40 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: background-color 160ms ease, color 160ms ease;
 }
 
-#tab-trader .trader-role:hover span { color: var(--text); }
+:is(#tab-trader, #tab-mapartist) .trader-role:hover span { color: var(--text); }
 
-#tab-trader .trader-role input:checked + span {
+:is(#tab-trader, #tab-mapartist) .trader-role input:checked + span {
   color: #fff;
   text-shadow: 1px 1px 0 rgba(0, 0, 0, .28);
   box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2);
 }
 
-#tab-trader .trader-role[data-role="source"] input:checked + span { background: var(--accent); }
-#tab-trader .trader-role[data-role="output"] input:checked + span { background: color-mix(in srgb, var(--gold) 85%, #000); }
-#tab-trader .trader-role[data-role="unused"] input:checked + span { background: color-mix(in srgb, var(--muted) 70%, var(--panel)); }
+:is(#tab-trader, #tab-mapartist) .trader-role[data-role="source"] input:checked + span { background: var(--accent); }
+:is(#tab-trader, #tab-mapartist) .trader-role[data-role="output"] input:checked + span { background: color-mix(in srgb, var(--gold) 85%, #000); }
+:is(#tab-trader, #tab-mapartist) .trader-role[data-role="unused"] input:checked + span { background: color-mix(in srgb, var(--muted) 70%, var(--panel)); }
 
-#tab-trader .trader-role input:focus-visible + span,
-#tab-trader .trader-chip input:focus-visible + span {
+:is(#tab-trader, #tab-mapartist) .trader-role input:focus-visible + span,
+:is(#tab-trader, #tab-mapartist) .trader-chip input:focus-visible + span {
   outline: 3px solid color-mix(in srgb, var(--trader-accent) 45%, transparent);
   outline-offset: 1px;
 }
 
 /* ---------- Trades */
-#tab-trader .trader-offer {
+:is(#tab-trader, #tab-mapartist) .trader-offer {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 10px;
 }
 
-#tab-trader .trader-offer.is-on {
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-on {
   border-color: color-mix(in srgb, var(--trader-accent) 45%, var(--line-soft));
   background: var(--trader-soft);
 }
 
-#tab-trader .trader-offer:focus-within { border-color: var(--accent); }
+:is(#tab-trader, #tab-mapartist) .trader-offer:focus-within { border-color: var(--accent); }
 
-#tab-trader .trader-offer-main {
+:is(#tab-trader, #tab-mapartist) .trader-offer-main {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -16252,14 +16252,14 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   cursor: pointer;
 }
 
-#tab-trader .trader-switch-input {
+:is(#tab-trader, #tab-mapartist) .trader-switch-input {
   position: absolute;
   width: 1px;
   height: 1px;
   opacity: 0;
 }
 
-#tab-trader .trader-switch {
+:is(#tab-trader, #tab-mapartist) .trader-switch {
   position: relative;
   flex: none;
   width: 38px;
@@ -16271,7 +16271,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: background-color 160ms ease, border-color 160ms ease;
 }
 
-#tab-trader .trader-switch span {
+:is(#tab-trader, #tab-mapartist) .trader-switch span {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -16282,22 +16282,22 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: transform 180ms cubic-bezier(.2, 1.3, .4, 1), background-color 160ms ease;
 }
 
-#tab-trader .trader-switch-input:checked + .trader-switch {
+:is(#tab-trader, #tab-mapartist) .trader-switch-input:checked + .trader-switch {
   border-color: var(--accent-strong);
   background: var(--accent);
 }
 
-#tab-trader .trader-switch-input:checked + .trader-switch span {
+:is(#tab-trader, #tab-mapartist) .trader-switch-input:checked + .trader-switch span {
   background: #fff;
   transform: translateX(16px);
 }
 
-#tab-trader .trader-switch-input:focus-visible + .trader-switch {
+:is(#tab-trader, #tab-mapartist) .trader-switch-input:focus-visible + .trader-switch {
   outline: 3px solid color-mix(in srgb, var(--trader-accent) 45%, transparent);
   outline-offset: 2px;
 }
 
-#tab-trader .trader-trade-gui {
+:is(#tab-trader, #tab-mapartist) .trader-trade-gui {
   display: flex;
   flex: none;
   align-items: center;
@@ -16309,20 +16309,20 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: inset 1px 1px 0 var(--bevel-light), inset -1px -1px 0 var(--bevel-dark);
 }
 
-#tab-trader .trader-trade-plus {
+:is(#tab-trader, #tab-mapartist) .trader-trade-plus {
   color: var(--muted);
   font-style: normal;
   font-weight: 800;
 }
 
 /* The arrow of the villager trading screen */
-#tab-trader .trader-trade-arrow {
+:is(#tab-trader, #tab-mapartist) .trader-trade-arrow {
   position: relative;
   width: 22px;
   height: 14px;
 }
 
-#tab-trader .trader-trade-arrow::before {
+:is(#tab-trader, #tab-mapartist) .trader-trade-arrow::before {
   content: "";
   position: absolute;
   top: 5px;
@@ -16332,7 +16332,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: var(--muted);
 }
 
-#tab-trader .trader-trade-arrow::after {
+:is(#tab-trader, #tab-mapartist) .trader-trade-arrow::after {
   content: "";
   position: absolute;
   top: 0;
@@ -16342,24 +16342,24 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   border-left: 9px solid var(--muted);
 }
 
-#tab-trader .trader-offer.is-on .trader-trade-arrow::before { background: var(--trader-accent); }
-#tab-trader .trader-offer.is-on .trader-trade-arrow::after { border-left-color: var(--trader-accent); }
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-on .trader-trade-arrow::before { background: var(--trader-accent); }
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-on .trader-trade-arrow::after { border-left-color: var(--trader-accent); }
 
-#tab-trader .trader-offer.is-unusable { opacity: .6; }
-#tab-trader .trader-offer.is-unusable .trader-offer-main { cursor: default; }
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-unusable { opacity: .6; }
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-unusable .trader-offer-main { cursor: default; }
 
-#tab-trader .trader-offer.is-over-limit { border-left: 4px solid var(--warn); }
-#tab-trader .trader-offer.is-over-limit .trader-row-name small { color: var(--trader-warn); }
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-over-limit { border-left: 4px solid var(--warn); }
+:is(#tab-trader, #tab-mapartist) .trader-offer.is-over-limit .trader-row-name small { color: var(--trader-warn); }
 
 /* How much of the restock is used */
-#tab-trader .trader-uses {
+:is(#tab-trader, #tab-mapartist) .trader-uses {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
 }
 
-#tab-trader .trader-uses-bar {
+:is(#tab-trader, #tab-mapartist) .trader-uses-bar {
   height: 8px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -16367,7 +16367,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   background: var(--panel-soft);
 }
 
-#tab-trader .trader-uses-bar span {
+:is(#tab-trader, #tab-mapartist) .trader-uses-bar span {
   display: block;
   height: 100%;
   border-radius: inherit;
@@ -16375,33 +16375,33 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: width 400ms ease;
 }
 
-#tab-trader .trader-uses.is-full .trader-uses-bar span { background: var(--warn); }
+:is(#tab-trader, #tab-mapartist) .trader-uses.is-full .trader-uses-bar span { background: var(--warn); }
 
-#tab-trader .trader-uses small {
+:is(#tab-trader, #tab-mapartist) .trader-uses small {
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
 
-#tab-trader .trader-uses.is-full small { color: var(--trader-warn); }
+:is(#tab-trader, #tab-mapartist) .trader-uses.is-full small { color: var(--trader-warn); }
 
 /* Price limit chips */
-#tab-trader .trader-limit {
+:is(#tab-trader, #tab-mapartist) .trader-limit {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
 }
 
-#tab-trader .trader-limit > small {
+:is(#tab-trader, #tab-mapartist) .trader-limit > small {
   flex: none;
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
 }
 
-#tab-trader .trader-chips {
+:is(#tab-trader, #tab-mapartist) .trader-chips {
   display: flex;
   gap: 5px;
   min-width: 0;
@@ -16410,13 +16410,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   scrollbar-width: thin;
 }
 
-#tab-trader .trader-chip {
+:is(#tab-trader, #tab-mapartist) .trader-chip {
   position: relative;
   flex: none;
   cursor: pointer;
 }
 
-#tab-trader .trader-chip span {
+:is(#tab-trader, #tab-mapartist) .trader-chip span {
   display: block;
   min-width: 34px;
   padding: 4px 9px;
@@ -16431,25 +16431,25 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
 }
 
-#tab-trader .trader-chip:hover span { border-color: var(--accent); }
+:is(#tab-trader, #tab-mapartist) .trader-chip:hover span { border-color: var(--accent); }
 
-#tab-trader .trader-chip.is-current span {
+:is(#tab-trader, #tab-mapartist) .trader-chip.is-current span {
   border-color: color-mix(in srgb, var(--trader-accent) 55%, var(--line-soft));
   font-weight: 800;
 }
 
-#tab-trader .trader-chip.is-current span::after {
+:is(#tab-trader, #tab-mapartist) .trader-chip.is-current span::after {
   content: "•";
   margin-left: 3px;
   color: var(--trader-accent);
 }
 
-#tab-trader .trader-chip.is-above span {
+:is(#tab-trader, #tab-mapartist) .trader-chip.is-above span {
   opacity: .45;
   text-decoration: line-through;
 }
 
-#tab-trader .trader-chip input:checked + span {
+:is(#tab-trader, #tab-mapartist) .trader-chip input:checked + span {
   border-color: var(--accent-strong);
   color: #fff;
   background: var(--accent);
@@ -16457,50 +16457,50 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   opacity: 1;
 }
 
-#tab-trader .trader-chip.is-current input:checked + span::after { color: #fff; }
+:is(#tab-trader, #tab-mapartist) .trader-chip.is-current input:checked + span::after { color: #fff; }
 
-#tab-trader .trader-row-name {
+:is(#tab-trader, #tab-mapartist) .trader-row-name {
   display: grid;
   flex: 1;
   gap: 5px;
   min-width: 0;
 }
 
-#tab-trader .trader-row-name strong {
+:is(#tab-trader, #tab-mapartist) .trader-row-name strong {
   font-size: 14px;
   font-weight: 700;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
-#tab-trader .trader-row-name small,
-#tab-trader .trader-note,
-#tab-trader .trader-empty {
+:is(#tab-trader, #tab-mapartist) .trader-row-name small,
+:is(#tab-trader, #tab-mapartist) .trader-note,
+:is(#tab-trader, #tab-mapartist) .trader-empty {
   color: var(--muted);
   line-height: 1.55;
 }
 
-#tab-trader .trader-row-name small,
-#tab-trader .trader-note {
+:is(#tab-trader, #tab-mapartist) .trader-row-name small,
+:is(#tab-trader, #tab-mapartist) .trader-note {
   font-size: 12px;
 }
 
-#tab-trader .trader-empty {
+:is(#tab-trader, #tab-mapartist) .trader-empty {
   padding: 20px 14px;
   border: 2px dashed var(--line-soft);
   border-radius: var(--card-radius);
   text-align: center;
 }
 
-#tab-trader .trader-sources-note { padding: 12px 18px 18px; }
+:is(#tab-trader, #tab-mapartist) .trader-sources-note { padding: 12px 18px 18px; }
 
-#tab-trader .trader-villagers-inner {
+:is(#tab-trader, #tab-mapartist) .trader-villagers-inner {
   display: grid;
   gap: 8px;
   min-width: 0;
 }
 
-#tab-trader .trader-other-trades summary {
+:is(#tab-trader, #tab-mapartist) .trader-other-trades summary {
   padding: 12px;
   border: 2px solid var(--line-soft);
   border-radius: var(--card-radius);
@@ -16510,22 +16510,22 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   cursor: pointer;
 }
 
-#tab-trader .trader-other-trades[open] summary { margin-bottom: 8px; }
+:is(#tab-trader, #tab-mapartist) .trader-other-trades[open] summary { margin-bottom: 8px; }
 
-#tab-trader .trader-villagers {
+:is(#tab-trader, #tab-mapartist) .trader-villagers {
   display: grid;
   gap: 8px;
   min-width: 0;
   padding: 16px 18px 18px;
 }
 
-#tab-trader .trader-note,
-#tab-trader .trader-empty {
+:is(#tab-trader, #tab-mapartist) .trader-note,
+:is(#tab-trader, #tab-mapartist) .trader-empty {
   margin: 0;
 }
 
 /* ---------- Unsaved changes: a bar that rises from the bottom */
-#tab-trader .trader-save-row {
+:is(#tab-trader, #tab-mapartist) .trader-save-row {
   position: sticky;
   z-index: 20;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
@@ -16542,18 +16542,18 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   box-shadow: var(--shadow-inset), 0 10px 30px rgb(0 0 0 / .3);
 }
 
-#tab-trader .trader-save-row.is-dirty {
+:is(#tab-trader, #tab-mapartist) .trader-save-row.is-dirty {
   display: flex;
   animation: trader-save-in 320ms cubic-bezier(.2, 1.25, .4, 1) both;
 }
 
-#tab-trader .trader-save-row .trader-note {
+:is(#tab-trader, #tab-mapartist) .trader-save-row .trader-note {
   flex: 1 1 200px;
   color: var(--text);
   font-weight: 700;
 }
 
-#tab-trader .trader-save-row .trader-note::before {
+:is(#tab-trader, #tab-mapartist) .trader-save-row .trader-note::before {
   content: "";
   display: inline-block;
   width: 8px;
@@ -16565,7 +16565,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   animation: trader-pulse 1.8s ease-out infinite;
 }
 
-#tab-trader .trader-save-row [hidden] { display: none; }
+:is(#tab-trader, #tab-mapartist) .trader-save-row [hidden] { display: none; }
 
 /* ---------- Motion */
 @keyframes trader-pulse {
@@ -16611,9 +16611,9 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #tab-trader *,
-  #tab-trader *::before,
-  #tab-trader *::after {
+  :is(#tab-trader, #tab-mapartist) *,
+  :is(#tab-trader, #tab-mapartist) *::before,
+  :is(#tab-trader, #tab-mapartist) *::after {
     animation: none !important;
     transition: none !important;
   }
@@ -16621,191 +16621,191 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 
 /* ---------- Narrower screens */
 @media (max-width: 1100px) {
-  #tab-trader .trader-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #tab-trader .trader-guide-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :is(#tab-trader, #tab-mapartist) .trader-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :is(#tab-trader, #tab-mapartist) .trader-guide-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1000px) {
-  #tab-trader .trader-setup-grid,
-  #tab-trader .trader-admin-grid {
+  :is(#tab-trader, #tab-mapartist) .trader-setup-grid,
+  :is(#tab-trader, #tab-mapartist) .trader-admin-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 700px) {
-  #tab-trader .trader-hero {
+  :is(#tab-trader, #tab-mapartist) .trader-hero {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     padding: 16px 14px;
   }
 
-  #tab-trader .trader-hero-foot .trader-power-button {
+  :is(#tab-trader, #tab-mapartist) .trader-hero-foot .trader-power-button {
     flex: 1 1 100%;
     min-height: 44px;
   }
 
-  #tab-trader .trader-hero-icon {
+  :is(#tab-trader, #tab-mapartist) .trader-hero-icon {
     width: 44px;
     height: 44px;
   }
 
-  #tab-trader .trader-hero-head { gap: 10px; }
+  :is(#tab-trader, #tab-mapartist) .trader-hero-head { gap: 10px; }
 
-  #tab-trader .trader-state-value strong { font-size: 19px; }
+  :is(#tab-trader, #tab-mapartist) .trader-state-value strong { font-size: 19px; }
 
-  #tab-trader .trader-hero-icon img {
+  :is(#tab-trader, #tab-mapartist) .trader-hero-icon img {
     width: 28px;
     height: 28px;
   }
 
-  #tab-trader .trader-phases li {
+  :is(#tab-trader, #tab-mapartist) .trader-phases li {
     font-size: 9px;
     letter-spacing: 0;
   }
 
-  #tab-trader .trader-phase-icon {
+  :is(#tab-trader, #tab-mapartist) .trader-phase-icon {
     width: 32px;
     height: 32px;
   }
 
-  #tab-trader .trader-phase-icon img {
+  :is(#tab-trader, #tab-mapartist) .trader-phase-icon img {
     width: 18px;
     height: 18px;
   }
 
-  #tab-trader .trader-phases li:not(:last-child)::after {
+  :is(#tab-trader, #tab-mapartist) .trader-phases li:not(:last-child)::after {
     top: 15px;
     left: calc(50% + 18px);
     right: calc(-50% + 18px);
   }
 
-  #tab-trader .trader-guide-steps {
+  :is(#tab-trader, #tab-mapartist) .trader-guide-steps {
     grid-template-columns: minmax(0, 1fr);
     padding: 12px 14px 14px;
   }
 
-  #tab-trader .trader-stats-grid { gap: 12px; }
+  :is(#tab-trader, #tab-mapartist) .trader-stats-grid { gap: 12px; }
 
-  #tab-trader .trader-stat {
+  :is(#tab-trader, #tab-mapartist) .trader-stat {
     padding: 14px;
     min-height: 120px;
   }
 
-  #tab-trader .aura-stat-topline { gap: 6px; }
+  :is(#tab-trader, #tab-mapartist) .aura-stat-topline { gap: 6px; }
 
-  #tab-trader .aura-stat-icon {
+  :is(#tab-trader, #tab-mapartist) .aura-stat-icon {
     width: 30px;
     height: 30px;
   }
 
-  #tab-trader .aura-stat-icon img {
+  :is(#tab-trader, #tab-mapartist) .aura-stat-icon img {
     width: 22px;
     height: 22px;
   }
 
-  #tab-trader .trader-farm-panel .panel-head { align-items: stretch; }
+  :is(#tab-trader, #tab-mapartist) .trader-farm-panel .panel-head { align-items: stretch; }
 
-  #tab-trader .trader-mode-switch { display: flex; }
+  :is(#tab-trader, #tab-mapartist) .trader-mode-switch { display: flex; }
 
-  #tab-trader .trader-mode-switch button {
+  :is(#tab-trader, #tab-mapartist) .trader-mode-switch button {
     flex: 1;
     min-width: 0;
   }
 
-  #tab-trader .trader-scan-panel .panel-head {
+  :is(#tab-trader, #tab-mapartist) .trader-scan-panel .panel-head {
     flex-direction: column;
     align-items: stretch;
     height: auto;
   }
 
-  #tab-trader .trader-scan-panel .panel-head > .aura-control-title {
+  :is(#tab-trader, #tab-mapartist) .trader-scan-panel .panel-head > .aura-control-title {
     flex: none;
   }
 
-  #tab-trader #traderScanButton {
+  :is(#tab-trader, #tab-mapartist) #traderScanButton {
     width: 100%;
     min-height: 44px;
   }
 
-  #tab-trader .trader-countdown small {
+  :is(#tab-trader, #tab-mapartist) .trader-countdown small {
     display: none;
   }
 
-  #tab-trader .trader-floors {
+  :is(#tab-trader, #tab-mapartist) .trader-floors {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 14px;
   }
 
-  #tab-trader .trader-floors input {
+  :is(#tab-trader, #tab-mapartist) .trader-floors input {
     width: 100%;
     min-width: 0;
     min-height: 44px;
     height: 44px;
   }
 
-  #tab-trader .trader-floors > button,
-  #tab-trader .trader-floors .trader-note {
+  :is(#tab-trader, #tab-mapartist) .trader-floors > button,
+  :is(#tab-trader, #tab-mapartist) .trader-floors .trader-note {
     grid-column: 1 / -1;
   }
 
-  #tab-trader .trader-supplies {
+  :is(#tab-trader, #tab-mapartist) .trader-supplies {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: 12px 14px 14px;
   }
 
-  #tab-trader .trader-supply {
+  :is(#tab-trader, #tab-mapartist) .trader-supply {
     padding: 6px;
     gap: 8px;
   }
 
-  #tab-trader .trader-output-alert,
-  #tab-trader .trader-floor-tabs,
-  #tab-trader .trader-map {
+  :is(#tab-trader, #tab-mapartist) .trader-output-alert,
+  :is(#tab-trader, #tab-mapartist) .trader-floor-tabs,
+  :is(#tab-trader, #tab-mapartist) .trader-map {
     margin-inline: 14px;
   }
 
-  #tab-trader .trader-row { flex-wrap: wrap; }
+  :is(#tab-trader, #tab-mapartist) .trader-row { flex-wrap: wrap; }
 
-  #tab-trader .trader-row-name { flex-basis: calc(100% - 50px); }
+  :is(#tab-trader, #tab-mapartist) .trader-row-name { flex-basis: calc(100% - 50px); }
 
-  #tab-trader .trader-roles { flex: 1 1 100%; }
+  :is(#tab-trader, #tab-mapartist) .trader-roles { flex: 1 1 100%; }
 
-  #tab-trader .trader-role { flex: 1; }
+  :is(#tab-trader, #tab-mapartist) .trader-role { flex: 1; }
 
-  #tab-trader .trader-role span {
+  :is(#tab-trader, #tab-mapartist) .trader-role span {
     min-width: 0;
     padding-block: 9px;
   }
 
-  #tab-trader .trader-offer-main {
+  :is(#tab-trader, #tab-mapartist) .trader-offer-main {
     flex-wrap: wrap;
     min-height: 44px;
   }
 
-  #tab-trader .trader-offer-main .trader-row-name { flex-basis: 100%; }
+  :is(#tab-trader, #tab-mapartist) .trader-offer-main .trader-row-name { flex-basis: 100%; }
 
-  #tab-trader .trader-limit {
+  :is(#tab-trader, #tab-mapartist) .trader-limit {
     padding-top: 8px;
     border-top: 1px solid var(--line-soft);
   }
 
-  #tab-trader .trader-chip span { padding-block: 7px; }
+  :is(#tab-trader, #tab-mapartist) .trader-chip span { padding-block: 7px; }
 
-  #tab-trader .trader-save-row { padding: 12px; }
+  :is(#tab-trader, #tab-mapartist) .trader-save-row { padding: 12px; }
 
-  #tab-trader .trader-save-row button { flex: 1 1 120px; }
+  :is(#tab-trader, #tab-mapartist) .trader-save-row button { flex: 1 1 120px; }
 
-  #tab-trader .trader-sources-note,
-  #tab-trader .trader-list,
-  #tab-trader .trader-villagers {
+  :is(#tab-trader, #tab-mapartist) .trader-sources-note,
+  :is(#tab-trader, #tab-mapartist) .trader-list,
+  :is(#tab-trader, #tab-mapartist) .trader-villagers {
     padding-inline: 14px;
   }
 }
 
-#tab-trader button:focus-visible,
-#tab-trader select:focus-visible,
-#tab-trader input:focus-visible {
+:is(#tab-trader, #tab-mapartist) button:focus-visible,
+:is(#tab-trader, #tab-mapartist) select:focus-visible,
+:is(#tab-trader, #tab-mapartist) input:focus-visible {
   outline: 3px solid color-mix(in srgb, var(--trader-accent) 45%, transparent);
   outline-offset: 2px;
 }
@@ -19182,4 +19182,26 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 
 @media (min-width: 1181px) and (max-height: 1000px) {
   #tab-chat #chatHourlyChart { height: 180px; }
+}
+
+/* ---------- Mapartist: the Trader's cards with a picture and coordinate rows */
+.mapartist-progress { display: block; width: 100%; height: 10px; accent-color: var(--accent); }
+.mapartist-progress[hidden] { display: none; }
+.mapartist-preview-row { display: grid; grid-template-columns: minmax(160px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; padding: 0 0 4px 18px; }
+.mapartist-preview-row[hidden] { display: none; }
+.mapartist-preview { width: 100%; margin-top: 18px; border: 2px solid var(--line); border-radius: var(--card-radius); background: var(--panel-soft); image-rendering: pixelated; }
+.mapartist-places { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; padding: 16px 18px; }
+.mapartist-place { display: grid; gap: 6px; min-width: 0; }
+.mapartist-place-head { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 14px; font-weight: 700; }
+.mapartist-place-head .item-icon { flex: none; width: 24px; height: 24px; }
+.mapartist-place-head > span:not(.item-icon) { flex: 1; min-width: 0; }
+.mapartist-place-head button { min-height: 28px; padding: 2px 10px; font-size: 12px; }
+.mapartist-note { padding: 0 18px 16px; }
+.mapartist-note:empty { display: none; }
+.mapartist-note.is-bad { color: var(--danger); }
+.mapartist-speed { display: flex; align-items: center; gap: 10px; padding: 0 18px 18px; font-size: 14px; }
+.mapartist-speed input { width: 84px; }
+@media (max-width: 700px) {
+  .mapartist-preview-row { grid-template-columns: minmax(0, 1fr); padding: 0; }
+  .mapartist-preview { width: calc(100% - 28px); margin: 14px 14px 0; }
 }

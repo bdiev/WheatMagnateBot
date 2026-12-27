@@ -21,6 +21,7 @@ const { EVENT_TYPES: PUSH_EVENT_TYPES, PUSH_TEST_TYPES, WebPushService } = requi
 const { buildPlayerMilestones } = require('./player-milestones');
 const { buildPlayerActivityPattern, resolveTimeZone } = require('./player-activity-pattern');
 const { KILL_AURA_MOBS, normalizeKillAuraTargets } = require('./kill-aura-catalog');
+const { parseMapartSchematic } = require('./mapart-schematic');
 const { isValidKillAuraRange, normalizeKillAuraRange } = require('./kill-aura-range');
 const { createResourceRequestService } = require('./resource-requests');
 const { createAreaExplorerService } = require('./area-explorer');
@@ -3544,7 +3545,7 @@ function cleanAccountInput(body, { partial = false } = {}) {
   if (Object.hasOwn(input, 'port') && (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)) throw Object.assign(new Error('Port must be between 1 and 65535.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'authType') && !['microsoft','offline'].includes(input.authType)) throw Object.assign(new Error('Unsupported authentication type.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'color') && input.color != null && !normalizeAccountColor(input.color)) throw Object.assign(new Error('Account color must be a six-digit hex color.'), { statusCode: 400 });
-  if (Object.hasOwn(input, 'role') && !['general','pearl_loader'].includes(input.role)) throw Object.assign(new Error('Unsupported bot role.'), { statusCode: 400 });
+  if (Object.hasOwn(input, 'role') && !['general','pearl_loader','mapartist'].includes(input.role)) throw Object.assign(new Error('Unsupported bot role.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'pearlKeyword') && pearlKeywordProblem(input.pearlKeyword)) {
     throw Object.assign(new Error(pearlKeywordProblem(input.pearlKeyword)), { statusCode: 400 });
   }
@@ -3869,6 +3870,92 @@ async function getTraderState(currentUser, url) {
   };
 }
 
+function assertMapartist(account) {
+  if (account?.role !== 'mapartist') {
+    throw Object.assign(new Error('Give this account the Mapartist role first.'), { statusCode:409 });
+  }
+}
+
+// Coordinates again, so for administrators and operators. The schematic itself
+// is sent only when the page does not have it yet (?schematic=<its id>)
+async function getMapartistState(currentUser, url) {
+  assertDatabase();
+  assertBotOperator(currentUser);
+  const scoped = await scopedAccountRuntime(url, currentUser);
+  const accountId = scoped?.account?.id || DEFAULT_MINECRAFT_ACCOUNT_ID;
+  const available = scoped?.account?.role === 'mapartist';
+  const known = String(url.searchParams.get('schematic') || '');
+  const { rows } = available ? await pool.query(`SELECT id,name,tiles_x,tiles_z,counts,uploaded_at,
+      CASE WHEN id::text=$2 THEN NULL ELSE tiles END AS tiles
+    FROM mapartist_schematics WHERE account_id=$1::uuid`, [accountId, known]) : { rows: [] };
+  const stored = rows[0];
+  const module = scoped?.bot?.modules?.mapartist || {};
+  const connected = Boolean(scoped?.bot?.connected);
+  return {
+    accountId,
+    available,
+    state: {
+      ...module,
+      loaded: Boolean(scoped?.bot?.modules?.mapartist),
+      enabled: Boolean(module.enabled),
+      running: Boolean(module.running && connected),
+      connected,
+      position: connected ? scoped.bot.position || null : null
+    },
+    schematic: stored ? {
+      id: String(stored.id), name: stored.name, tilesX: stored.tiles_x, tilesZ: stored.tiles_z,
+      counts: stored.counts, uploadedAt: stored.uploaded_at, ...(stored.tiles ? { tiles: stored.tiles } : {})
+    } : null
+  };
+}
+
+function normalizeMapartistSettings(payload = {}) {
+  const invalid = message => Object.assign(new Error(message), { statusCode:400 });
+  const labels = {
+    start: 'The start corner', end: 'The end corner', mapChest: 'The empty maps chest', paneChest: 'The glass panes chest',
+    table: 'The cartography table', outputChest: 'The finished maps chest'
+  };
+  const settings = {};
+  for (const [name, label] of Object.entries(labels)) {
+    if (payload[name] !== undefined) settings[name] = payload[name] === null ? null : normalizeTraderPosition(payload[name], label);
+  }
+  if (payload.carpetChests !== undefined) {
+    if (!Array.isArray(payload.carpetChests) || payload.carpetChests.length > 32) throw invalid('Mapartist takes at most 32 carpet chests.');
+    settings.carpetChests = payload.carpetChests.map(position => normalizeTraderPosition(position, 'A carpet chest'));
+  }
+  if (payload.blocksPerSecond !== undefined) {
+    if (!Number.isInteger(payload.blocksPerSecond) || payload.blocksPerSecond < 1 || payload.blocksPerSecond > 20) {
+      throw invalid('Carpets per second must be a whole number from 1 to 20.');
+    }
+    settings.blocksPerSecond = payload.blocksPerSecond;
+  }
+  return settings;
+}
+
+async function uploadMapartistSchematic(currentUser, body) {
+  assertDatabase();
+  const accountId = await commandAccountId(body, currentUser) || DEFAULT_MINECRAFT_ACCOUNT_ID;
+  assertMapartist((await getAccountRegistry()).get(accountId));
+  const { rows: running } = await pool.query(`SELECT COALESCE(status_payload->'modules'->'mapartist'->>'enabled','false')='true' AS enabled
+    FROM bot_account_runtime_state WHERE account_id=$1::uuid`, [accountId]);
+  if (running[0]?.enabled) throw Object.assign(new Error('Stop the Mapartist before uploading another schematic.'), { statusCode:409 });
+  const name = String(body.name || 'schematic').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120) || 'schematic';
+  let parsed;
+  try {
+    parsed = parseMapartSchematic(Buffer.from(String(body.file || ''), 'base64'));
+  } catch (error) {
+    throw Object.assign(new Error(error.message), { statusCode:400 });
+  }
+  const { rows } = await pool.query(`INSERT INTO mapartist_schematics(account_id,name,tiles_x,tiles_z,tiles,counts,uploaded_by)
+    VALUES($1::uuid,$2,$3,$4,$5::jsonb,$6::jsonb,$7)
+    ON CONFLICT(account_id) DO UPDATE SET id=nextval('mapartist_schematics_id_seq'),name=EXCLUDED.name,tiles_x=EXCLUDED.tiles_x,
+      tiles_z=EXCLUDED.tiles_z,tiles=EXCLUDED.tiles,counts=EXCLUDED.counts,uploaded_by=EXCLUDED.uploaded_by,uploaded_at=NOW()
+    RETURNING id`, [accountId, name, parsed.tilesX, parsed.tilesZ, JSON.stringify(parsed.tiles), JSON.stringify(parsed.counts), currentUser.username]);
+  // A bot that is off takes it from the database at the next Start
+  const queued = await queueBotCommand(currentUser, 'mapartist_schematic', { id: String(rows[0].id) }, { accountId });
+  return { id: String(rows[0].id), name, tilesX: parsed.tilesX, tilesZ: parsed.tilesZ, command: queued?.command || null };
+}
+
 function normalizeTraderPosition(value, label) {
   const position = { x: Number(value?.x), y: Number(value?.y), z: Number(value?.z) };
   if (![position.x, position.y, position.z].every(coordinate => Number.isInteger(coordinate) && Math.abs(coordinate) <= 30_000_000)) {
@@ -4123,6 +4210,9 @@ async function handleAccountsApi(req, currentUser, url) {
     const changes = cleanAccountInput(await readJsonBody(req, 32 * 1024), { partial:true });
     if (account.isDefault && changes.role === 'pearl_loader') {
       throw Object.assign(new Error('The primary bot cannot be the Pearl Loader because it receives Load requests.'), { statusCode:409 });
+    }
+    if (account.isDefault && changes.role === 'mapartist') {
+      throw Object.assign(new Error('The primary bot cannot be a Mapartist; give the role to another account.'), { statusCode:409 });
     }
     settlePearlKeyword(registry, changes, account);
     if (changes.role === 'pearl_loader') changes.enabled = false;
@@ -6291,7 +6381,8 @@ const OPERATOR_BOT_COMMANDS = new Set([
   'obsidian_toggle', 'obsidian_radius_toggle', 'obsidian_reset_coordinates', 'obsidian_set_coordinates',
   'kill_aura_toggle', 'kill_aura_targets', 'kill_aura_range', 'kill_aura_criticals_toggle',
   'stone_miner_learn', 'stone_miner_toggle', 'stone_miner_clear',
-  'trader_scan', 'trader_toggle', 'trader_configure'
+  'trader_scan', 'trader_toggle', 'trader_configure',
+  'mapartist_toggle', 'mapartist_configure', 'mapartist_reset'
 ]);
 
 function assertAdminUser(currentUser) {
@@ -6405,6 +6496,9 @@ async function queueAdminBotCommand(currentUser, body) {
     'trader_scan',
     'trader_toggle',
     'trader_configure',
+    'mapartist_toggle',
+    'mapartist_configure',
+    'mapartist_reset',
     'child_toggle',
     'child_say',
     'gemini_toggle',
@@ -6456,7 +6550,7 @@ async function queueAdminBotCommand(currentUser, body) {
   if (commandType === 'obsidian_toggle' && typeof payload.enabled !== 'boolean') {
     delete payload.enabled;
   }
-  if (['stone_miner_learn', 'stone_miner_toggle', 'trader_toggle'].includes(commandType) && typeof payload.enabled !== 'boolean') {
+  if (['stone_miner_learn', 'stone_miner_toggle', 'trader_toggle', 'mapartist_toggle'].includes(commandType) && typeof payload.enabled !== 'boolean') {
     delete payload.enabled;
   }
 
@@ -6477,6 +6571,10 @@ async function queueAdminBotCommand(currentUser, body) {
   const accountId = await commandAccountId(body,currentUser) || DEFAULT_MINECRAFT_ACCOUNT_ID;
   const account = (await getAccountRegistry()).get(accountId);
   if (commandType.startsWith('child_') || commandType.startsWith('gemini_')) assertModuleAvailable(account, 'growingChild');
+  if (commandType.startsWith('mapartist_')) assertMapartist(account);
+  if (commandType === 'mapartist_configure') {
+    return queueBotCommand(currentUser, commandType, normalizeMapartistSettings(payload), { accountId });
+  }
   return queueBotCommand(currentUser, commandType, commandType === 'trader_configure' ? normalizeTraderSettings(payload) : payload, { accountId });
 }
 
@@ -6922,9 +7020,9 @@ async function getPushSettings(currentUser) {
   };
 }
 
-const NAVIGATION_SECTION_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
+const NAVIGATION_SECTION_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
 
-const NAVIGATION_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader' });
+const NAVIGATION_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader', mapartist: 'pearl-loader' });
 
 function normalizeNavigationPreferences(input = {}) {
   const rawVisibility = input.visibility && typeof input.visibility === 'object' && !Array.isArray(input.visibility) ? input.visibility : {};
@@ -7473,6 +7571,15 @@ async function handleApi(req, res, url) {
     }
     if (url.pathname === '/api/trader' && req.method === 'GET') {
       sendJson(res, 200, await getTraderState(currentUser, url));
+      return;
+    }
+    if (url.pathname === '/api/mapartist' && req.method === 'GET') {
+      sendJson(res, 200, await getMapartistState(currentUser, url));
+      return;
+    }
+    if (url.pathname === '/api/mapartist/schematic' && req.method === 'POST') {
+      assertBotOperator(currentUser);
+      sendJson(res, 200, await uploadMapartistSchematic(currentUser, await readJsonBody(req, 16 * 1024 * 1024)));
       return;
     }
     if (url.pathname === '/api/stone-miner' && req.method === 'GET') {

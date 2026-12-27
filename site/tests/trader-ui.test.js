@@ -78,7 +78,7 @@ for (const [handler] of handlers) {
 const traderSetup = botSource.match(/const trader = createTrader\(\{[\s\S]*?\n\}\);/)[0];
 assert.match(traderSetup, /recordSystemLog\(\{ level, category: 'trader', message/, 'the main bot logs the Trader to the system log');
 assert.doesNotMatch(traderSetup, /\.chat\(|sendMinecraftChat/);
-assert.match(registry, /systemLogger\(\{ level, category: 'trader', message:/, 'the other accounts log the Trader to the system log too');
+assert.match(registry, /log: moduleLog\('trader'\)/, 'the other accounts log the Trader to the system log too');
 
 // The modules take turns: starting another one stops the Trader without touching its window
 assert.match(runtime, /this\.trader\?\.stop\?\.\(\{ flush:false \}\);\s*const status = this\.stoneMiner\.start\(\);/);

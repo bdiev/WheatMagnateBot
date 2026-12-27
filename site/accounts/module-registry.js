@@ -7,6 +7,7 @@ const { createKillAuraFeature } = require('../../features/killAura');
 const { createFollowFeature } = require('../../features/follow');
 const { createStoneMiner } = require('../../features/stoneMiner');
 const { createTrader } = require('../../features/trader');
+const { createMapartist, MAPARTIST_ROLE } = require('../../features/mapartist');
 const { PEARL_LOADER_ROLE } = require('../../features/pearlLoader');
 
 function pearlLoaderOnlyModules() {
@@ -203,6 +204,7 @@ function createModulesForBot(context, {
   stoneMinerFactory = createStoneMiner,
   stoneMinerHooks = {},
   traderFactory = createTrader,
+  mapartistFactory = createMapartist,
   notify = null,
   systemLogger = null,
   obsidianState = null,
@@ -229,6 +231,14 @@ function createModulesForBot(context, {
       { maxCauldronDist:obsidianState.config.maxCauldronDist }
     );
   }
+  // Trader and Mapartist speak only in the system log, never in the game chat
+  const moduleLog = category => (message, level = 'info') => {
+    if (!systemLogger) {
+      console.log(`${message} [${context.username}]`);
+      return;
+    }
+    Promise.resolve(systemLogger({ level, category, message: `${message} [${context.username}]` })).catch(() => {});
+  };
   const killAura = killAuraFactory(context.account);
   const follow = followFactory(context.account);
   const modules = {
@@ -255,17 +265,23 @@ function createModulesForBot(context, {
     }),
     trader: traderFactory({
       stateFile: path.join(accountRoot, 'trader.json'),
-      // Its only voice: the system log, never the game chat
-      log: (message, level = 'info') => {
-        if (!systemLogger) {
-          console.log(`${message} [${context.username}]`);
-          return;
-        }
-        Promise.resolve(systemLogger({ level, category: 'trader', message: `${message} [${context.username}]` })).catch(() => {});
-      },
+      log: moduleLog('trader'),
       onChange: () => context.emit?.('status', context.getStatus?.())
     })
   };
+
+  // Only the account with the role builds map arts
+  if (context.account?.role === MAPARTIST_ROLE) {
+    modules.mapartist = mapartistFactory({
+      stateFile: path.join(accountRoot, 'mapartist.json'),
+      log: moduleLog('mapartist'),
+      onChange: status => {
+        // The last map is done: the module turns itself off
+        if (status && !status.enabled && context.task === 'mapartist') context.task = 'idle';
+        context.emit?.('status', context.getStatus?.());
+      }
+    });
+  }
 
   if (context.isPrimary) {
     for (const [name, factory] of Object.entries(primaryFactories)) {

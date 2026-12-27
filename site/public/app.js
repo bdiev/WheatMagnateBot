@@ -186,6 +186,10 @@ const state = {
   stoneMinerData: null,
   traderData: null,
   traderDraft: null,
+  mapartistData: null,
+  mapartistDraft: null,
+  mapartistSchematic: null,
+  mapartistUploading: false,
   traderOtherTradesOpen: false,
   traderFloorView: null,
   traderCountdownTarget: null,
@@ -291,6 +295,7 @@ const NAV_SECTION_INFO = Object.freeze({
   'stone-miner': ['Stone Miner', 'Generator mining and statistics'],
   trader: ['Trader', 'Villager trading from chests'],
   'pearl-loader': ['Pearl Loader', 'Stasis chambers, requests and the queue'],
+  mapartist: ['Mapartist', 'Map arts built from a schematic'],
   server: ['Server Stats', 'TPS and server activity'],
   players: ['Player Stats', 'Profiles and activity'],
   'area-explorer': ['Area Explorer', 'Bases, loot and signs the explorer mod found'],
@@ -301,7 +306,7 @@ const NAV_SECTION_INFO = Object.freeze({
 });
 // Sections closed to members. Everything else is open to every approved account.
 const RESTRICTED_TAB_ROLES = Object.freeze({
-  admin: 'admin', notifications: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator'
+  admin: 'admin', notifications: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator', mapartist: 'operator'
 });
 
 // Operators run the bots day to day; people, player data and settings stay with administrators
@@ -319,7 +324,7 @@ function roleAllowsElement(element) {
   return element.dataset.operatorOk != null && canOperateBots();
 }
 
-const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
+const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
 let dashboardBrandLastScrollY = Math.max(0, window.scrollY);
 let dashboardBrandScrollFrame = null;
 
@@ -1607,7 +1612,7 @@ function randomUniqueAccountColor() {
 
 function applyAccountTabScope(account) {
   const restricted = Boolean(account && !account.isDefault);
-  const allowed = new Set(['overview','chat','bot','kill-aura','obsidian','stone-miner','trader','pearl-loader','area-explorer','admin']);
+  const allowed = new Set(['overview','chat','bot','kill-aura','obsidian','stone-miner','trader','pearl-loader','mapartist','area-explorer','admin']);
   $$('.tab-button[data-tab]').forEach(button => button.classList.toggle('account-tab-restricted',restricted && !allowed.has(button.dataset.tab)));
   // Role and the user's Navigation choices decide which tabs are shown.
   applyNavigationVisibility();
@@ -1640,7 +1645,7 @@ function renderAccountSwitcher() {
     const uptime = account.startedAt ? formatDurationMs(Math.max(0, Date.now() - new Date(account.startedAt).getTime())) : 'not running';
     const roleLabel = account.role === 'pearl_loader'
       ? `Pearl Loader${account.pearlKeyword ? ` "${account.pearlKeyword}"` : ''}`
-      : 'General bot';
+      : account.role === 'mapartist' ? 'Mapartist' : 'General bot';
     const tooltip = `${account.username} · ${roleLabel} · ${account.status} · ${account.host}:${account.port} · ${account.task || 'idle'} · ${uptime}`;
     const avatarUsername = account.statusPayload?.username || account.username;
     const pinned = Boolean(account.isDefault);
@@ -1727,6 +1732,9 @@ async function selectAccount(accountId) {
   state.stoneMinerData = null;
   state.traderData = null;
   state.traderDraft = null;
+  state.mapartistData = null;
+  state.mapartistDraft = null;
+  state.mapartistSchematic = null;
   state.killAuraSelectedMobs = new Set();
   state.killAuraTargetsDirty = false;
   resetKillAuraRangeEditor();
@@ -1755,6 +1763,7 @@ const OVERVIEW_MODULES = Object.freeze([
   { key: 'obsidianFarm', task: 'obsidian', label: 'Obsidian Farm', tab: 'obsidian', icon: 'Obsidian', button: 'Open farm' },
   { key: 'stoneMiner', task: 'stone_miner', label: 'Stone Miner', tab: 'stone-miner', icon: 'Stone_Pickaxe', button: 'Open miner' },
   { key: 'trader', task: 'trader', label: 'Trader', tab: 'trader', icon: 'Emerald', button: 'Open trader' },
+  { key: 'mapartist', task: 'mapartist', label: 'Mapartist', tab: 'mapartist', icon: 'Filled_Map', button: 'Open Mapartist' },
   { key: 'killAura', task: 'kill_aura', label: 'Kill Aura', tab: 'kill-aura', icon: 'Diamond_Sword', button: 'Open Kill Aura' },
   { key: 'follow', task: 'follow', label: 'Following a player', tab: 'bot', icon: 'Compass', button: 'Open bot' }
 ]);
@@ -1813,7 +1822,7 @@ function overviewTimeLeft(days) {
 function overviewCondition(account) {
   if (overviewOnline(account)) {
     const task = overviewWork(account)?.task;
-    return { group: 'on', word: ['obsidian', 'stone_miner'].includes(task) ? 'Mining' : task === 'trader' ? 'Trading' : 'In game' };
+    return { group: 'on', word: ['obsidian', 'stone_miner'].includes(task) ? 'Mining' : task === 'trader' ? 'Trading' : task === 'mapartist' ? 'Building' : 'In game' };
   }
   if (account.role === 'pearl_loader' && account.status !== 'error') {
     if (account.statusPayload?.authState === 'waiting') return { group: 'bad', word: 'Needs sign-in' };
@@ -1854,6 +1863,9 @@ function overviewTask(account, condition) {
     obsidian: () => module.highPingPaused || account.statusPayload?.farmPausedForHighPing ? 'paused, the ping is too high' : perHour(info.obsidianPerHour),
     stone_miner: () => module.hopperFull ? 'waits, the hopper is full' : perHour(info.stonePerHour),
     trader: () => module.outputFull ? 'waits, the output is full' : 'watching the villagers',
+    mapartist: () => module.stage === 'build' && module.total
+      ? `${Math.floor(100 * (module.placed || 0) / module.total)}% of map ${(module.tile || 0) + 1}/${module.tileCount}`
+      : `map ${(module.tile || 0) + 1}/${module.tileCount || 1}`,
     kill_aura: () => info.killsToday == null ? 'on' : `${overviewCount(info.killsToday, 'kill')} today`,
     follow: () => module.targetUsername || account.statusPayload?.followTarget || 'on'
   };
@@ -1982,7 +1994,7 @@ function overviewBotRow(account) {
   const username = status.username || account.username;
   const info = state.overview?.bots?.[account.id];
   const [task, result] = overviewTask(account, condition);
-  const role = account.isDefault ? 'primary' : account.role === 'pearl_loader' ? 'pearl loader' : 'general';
+  const role = account.isDefault ? 'primary' : account.role === 'pearl_loader' ? 'pearl loader' : account.role === 'mapartist' ? 'mapartist' : 'general';
   const seen = info?.lastSeen || (online ? null : account.lastConnectedAt);
   const id = escapeHtml(account.id);
   const pending = state.overviewPending.get(account.id);
@@ -2474,6 +2486,9 @@ function applyCurrentUser(user) {
   state.stoneMinerData = null;
     state.traderData = null;
     state.traderDraft = null;
+    state.mapartistData = null;
+    state.mapartistDraft = null;
+    state.mapartistSchematic = null;
     state.killAuraSelectedMobs = new Set();
     state.killAuraTargetsDirty = false;
     resetKillAuraRangeEditor();
@@ -2555,7 +2570,7 @@ function loadNavigationVisibility() {
 }
 
 // A tab added later goes next to its neighbour in a saved order
-const NAV_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader' });
+const NAV_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader', mapartist: 'pearl-loader' });
 
 function completeNavigationOrder(order) {
   const complete = [...order];
@@ -2947,6 +2962,7 @@ function setActiveTab(tab, { history: addressMode = 'replace' } = {}) {
   if (tab === 'kill-aura') loadKillAura();
   if (tab === 'stone-miner') loadStoneMiner().catch(error => setBanner(`Could not load Stone Miner: ${error.message}`));
   if (tab === 'trader') loadTrader().catch(error => setBanner(`Could not load Trader: ${error.message}`));
+  if (tab === 'mapartist') loadMapartist().catch(error => setBanner(`Could not load Mapartist: ${error.message}`));
   if (tab === 'pearl-loader') loadPearlLoader().catch(error => setBanner(`Could not load Pearl Loader: ${error.message}`));
   if (tab === 'area-explorer') loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
   if (tab === 'chat') {
@@ -16770,6 +16786,309 @@ function renderTraderControl(trader) {
   }
 }
 
+// ---------- Mapartist
+
+const MAPARTIST_COLORS = [
+  ['white', '#dcdcdc'], ['orange', '#ba6d2c'], ['magenta', '#9941ba'], ['light_blue', '#5884ba'],
+  ['yellow', '#c5c52c'], ['lime', '#6db015'], ['pink', '#d06d8e'], ['gray', '#414141'],
+  ['light_gray', '#848484'], ['cyan', '#416d84'], ['purple', '#6d3699'], ['blue', '#2c4199'],
+  ['brown', '#58412c'], ['green', '#586d2c'], ['red', '#842c2c'], ['black', '#151515']
+];
+const MAPARTIST_PLACES = [
+  ['start', 'Start corner of the area', 'white_carpet'], ['end', 'End corner of the area', 'white_carpet'],
+  ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
+  ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
+];
+const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
+const MAPARTIST_PHASES = {
+  walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
+  locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
+  draining: 'Switching the water off', drying: 'Checking that the area is clear', retrying: 'Retrying'
+};
+
+function mapartistCurrent() {
+  return state.mapartistDraft || state.mapartistData?.config || {};
+}
+
+/** A draft holds what is typed, so half a coordinate survives the bot's updates. */
+function mapartistDraft() {
+  if (!state.mapartistDraft) {
+    const config = state.mapartistData?.config || {};
+    state.mapartistDraft = JSON.parse(JSON.stringify({ ...config, carpetChests: config.carpetChests || [] }));
+  }
+  return state.mapartistDraft;
+}
+
+function mapartistCoordinate(value) {
+  return value !== '' && value != null && Number.isInteger(Number(value)) ? Number(value) : null;
+}
+
+/** null when all three are empty, undefined when only some are given. */
+function mapartistPosition(input) {
+  const values = ['x', 'y', 'z'].map(axis => input?.[axis] ?? '');
+  if (values.every(value => value === '')) return null;
+  const [x, y, z] = values.map(mapartistCoordinate);
+  return [x, y, z].includes(null) ? undefined : { x, y, z };
+}
+
+function mapartistConfigurePayload() {
+  const draft = mapartistDraft();
+  const read = (value, label) => {
+    const position = mapartistPosition(value);
+    if (position === undefined) throw new Error(`${label}: give X, Y and Z as whole numbers.`);
+    return position;
+  };
+  const payload = {};
+  for (const [name, label] of MAPARTIST_PLACES) payload[name] = read(draft[name], label);
+  payload.carpetChests = draft.carpetChests.map((chest, index) => read(chest, `Carpet chest ${index + 1}`)).filter(Boolean);
+  payload.blocksPerSecond = Number(draft.blocksPerSecond ?? 8);
+  if (!Number.isInteger(payload.blocksPerSecond) || payload.blocksPerSecond < 1 || payload.blocksPerSecond > 20) {
+    throw new Error('Carpets per second: a whole number from 1 to 20.');
+  }
+  return payload;
+}
+
+/** What is wrong with the two corners, or which map they are. */
+function mapartistAreaNote(config) {
+  const start = mapartistPosition(config.start);
+  const end = mapartistPosition(config.end);
+  if (!start) return { text: 'The area is where the carpets lie: one block above the floor.' };
+  const first = value => Math.floor((value + 64) / 128) * 128 - 64;
+  const [x, z] = [first(start.x), first(start.z)];
+  const own = `from ${x} ${z} to ${x + 127} ${z + 127} (X Z)`;
+  if (!end) return { text: `The map around this corner runs ${own}.` };
+  const [minX, maxX] = [start.x, end.x].sort((a, b) => a - b);
+  const [minZ, maxZ] = [start.z, end.z].sort((a, b) => a - b);
+  if (start.y !== end.y) return { bad: true, text: 'Both corners need the same Y.' };
+  if (minX !== x || minZ !== z || maxX !== x + 127 || maxZ !== z + 127) {
+    return { bad: true, text: `These corners are not exactly one map. The map at the start corner runs ${own}.` };
+  }
+  return { text: `One map ${own}, carpets at Y ${start.y}.` };
+}
+
+function mapartistPlaceRow(key, label, icon, value, { removable = false, locked = false } = {}) {
+  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" inputmode="numeric" step="1" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
+  return `<div class="mapartist-place">
+    <div class="mapartist-place-head">${itemIcon({ name: icon })}<span>${escapeHtml(label)}</span>${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(label)}">Remove</button>` : ''}</div>
+    <div class="pearl-hatch-coordinate-row">${['x', 'y', 'z'].map(field).join('')}</div>
+  </div>`;
+}
+
+// With unsaved changes the rows are left alone, unless one was added or removed
+function renderMapartistSetup({ force = false } = {}) {
+  const mapartist = state.mapartistData;
+  if (!mapartist) return;
+  const config = mapartistCurrent();
+  const locked = Boolean(mapartist.enabled || !mapartist.connected);
+  if (!state.mapartistDraft || force) {
+    if (force) for (const id of ['#mapartistPlaces', '#mapartistChests']) delete state.renderSignatures[id];
+    renderStable('#mapartistPlaces', MAPARTIST_PLACES.map(([name, label, icon]) =>
+      mapartistPlaceRow(name, label, icon, config[name], { locked })).join(''), [config, locked]);
+    const chests = config.carpetChests || [];
+    renderStable('#mapartistChests', chests.length
+      ? chests.map((chest, index) => mapartistPlaceRow(String(index), `Carpet chest ${index + 1}`, 'chest', chest, { removable: true, locked })).join('')
+      : '<p class="trader-empty">Add the chests with carpets: one for each colour, or mixed.</p>', [chests, locked]);
+    const speed = $('#mapartistSpeed');
+    if (speed && document.activeElement !== speed) speed.value = config.blocksPerSecond ?? 8;
+  }
+  $('#mapartistSpeed').disabled = locked;
+  $('#mapartistAddChestButton').disabled = locked || (config.carpetChests?.length || 0) >= 32;
+  const note = mapartistAreaNote(config);
+  const area = $('#mapartistAreaNote');
+  area.textContent = mapartist.enabled ? 'Stop the Mapartist to change its setup.' : !mapartist.connected ? 'The setup can be changed while the bot is in game.' : note.text;
+  area.classList.toggle('is-bad', Boolean(note.bad && !locked));
+  $('#mapartistSaveRow').classList.toggle('is-dirty', Boolean(state.mapartistDraft));
+}
+
+function drawMapartistPreview(schematic) {
+  const canvas = $('#mapartistPreview');
+  if (!canvas || !schematic?.tiles || canvas.dataset.schematic === schematic.id) return;
+  canvas.dataset.schematic = schematic.id;
+  canvas.width = schematic.tilesX * 128;
+  canvas.height = schematic.tilesZ * 128;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(canvas.width, canvas.height);
+  const colors = MAPARTIST_COLORS.map(([, hex]) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)));
+  schematic.tiles.forEach((tile, number) => {
+    const left = (number % schematic.tilesX) * 128;
+    const top = Math.floor(number / schematic.tilesX) * 128;
+    for (let index = 0; index < tile.length; index += 1) {
+      const color = colors[parseInt(tile[index], 16)];
+      if (!color) continue;
+      const at = ((top + (index >> 7)) * canvas.width + left + (index & 127)) * 4;
+      image.data.set([...color, 255], at);
+    }
+  });
+  context.putImageData(image, 0, 0);
+}
+
+function renderMapartistSchematic(mapartist) {
+  const schematic = state.mapartistSchematic;
+  const maps = schematic ? schematic.tilesX * schematic.tilesZ : 0;
+  $('#mapartistSchematicStatus').textContent = schematic
+    ? `${schematic.name} · ${maps === 1 ? '1 map' : `${maps} maps (${schematic.tilesX}x${schematic.tilesZ}), built one after another`}`
+    : 'A flat carpet map art, 128x128 per map.';
+  $('#mapartistPreviewRow').hidden = !schematic;
+  const upload = $('#mapartistUploadButton');
+  upload.disabled = Boolean(mapartist.enabled || state.mapartistUploading);
+  upload.title = mapartist.enabled ? 'Stop the Mapartist first' : '';
+  upload.textContent = state.mapartistUploading ? 'Uploading...' : schematic ? 'Replace' : 'Upload';
+  if (!schematic) return;
+  drawMapartistPreview(schematic);
+  const missing = new Set(mapartist.missing || []);
+  const needed = (schematic.counts || []).map((count, color) => ({ count, name: `${MAPARTIST_COLORS[color]?.[0]}_carpet` }))
+    .filter(item => item.count > 0).sort((a, b) => b.count - a.count);
+  renderStable('#mapartistCarpets', needed.map(({ name, count }) => `
+    <div class="trader-supply">
+      ${traderSlot(name, traderCompactCount(count))}
+      <span class="trader-supply-name"><strong>${escapeHtml(traderItemName(name))}</strong><small>${missing.has(name) ? 'not in the chests' : `${formatNumber(count)} · ${formatNumber(Math.ceil(count / 64))} stacks`}</small></span>
+    </div>`).join(''), [schematic.id, [...missing]]);
+}
+
+function renderMapartist(payload = {}) {
+  const tab = $('#tab-mapartist');
+  if (!tab) return;
+  const mapartist = { ...(payload.state || {}), available: Boolean(payload.available) };
+  state.mapartistData = mapartist;
+  // The picture is sent once; later answers only name it
+  const known = state.mapartistSchematic;
+  state.mapartistSchematic = payload.schematic && (payload.schematic.tiles || known?.id !== payload.schematic.id)
+    ? payload.schematic
+    : payload.schematic ? { ...known, ...payload.schematic, tiles: known.tiles } : null;
+  if (!mapartist.available || mapartist.enabled) state.mapartistDraft = null;
+  const problem = mapartist.enabled && mapartist.lastErrorMessage;
+  tab.dataset.traderState = !mapartist.enabled ? 'stopped' : problem ? 'problem' : mapartist.running ? 'running' : 'waiting';
+  $('#mapartistState').textContent = !mapartist.available ? 'Not a Mapartist'
+    : mapartist.enabled ? (problem ? 'Retrying' : mapartist.running ? 'Running' : 'Waiting for the bot')
+      : mapartist.stage === 'done' && mapartist.tileCount ? 'Finished' : 'Stopped';
+  for (const element of tab.querySelectorAll('[data-mapartist-setup]')) element.hidden = !mapartist.available;
+  renderMapartistControl(mapartist);
+  if (!mapartist.available) {
+    $('#mapartistSaveRow').classList.remove('is-dirty');
+    return;
+  }
+  renderMapartistSetup();
+  renderMapartistSchematic(mapartist);
+}
+
+function renderMapartistControl(mapartist) {
+  const building = mapartist.tileCount && mapartist.stage !== 'done';
+  const which = mapartist.tileCount > 1 ? `Map ${Math.min(mapartist.tile + 1, mapartist.tileCount)} of ${mapartist.tileCount} · ` : '';
+  const count = mapartist.enabled && mapartist.stage === 'build' && mapartist.total
+    ? ` · ${formatNumber(mapartist.placed)} of ${formatNumber(mapartist.total)} carpets` : '';
+  let text;
+  if (!mapartist.available) text = 'Choose a bot with the Mapartist role, or give it the role in its account settings.';
+  else if (mapartist.enabled && !mapartist.connected) text = 'On · goes on when the bot is in game.';
+  else if (mapartist.enabled && mapartist.lastErrorMessage) text = mapartist.lastErrorMessage;
+  else if (mapartist.enabled) text = `${which}${MAPARTIST_PHASES[mapartist.phase] || 'Starting'}${count}.`;
+  else if (!mapartist.connected) text = 'The bot is not in game.';
+  else if (mapartist.stage === 'done' && mapartist.tileCount) text = 'All maps are done. Start builds them again.';
+  else if (!state.mapartistSchematic && mapartist.setupProblem) text = 'Upload a schematic first.';
+  else text = mapartist.setupProblem && !/schematic/.test(mapartist.setupProblem) ? mapartist.setupProblem
+    : `${which}Ready to start.`;
+  const status = $('#mapartistStatus');
+  status.textContent = text;
+  status.title = text;
+  $('#mapartistTotals').textContent = `maps made: ${formatNumber(mapartist.totalMaps || 0)} · carpets placed: ${formatNumber(mapartist.totalCarpets || 0)}`;
+  const progress = $('#mapartistProgress');
+  progress.hidden = !(mapartist.enabled && mapartist.stage === 'build' && mapartist.total);
+  progress.max = mapartist.total || 1;
+  progress.value = mapartist.placed || 0;
+
+  const hasDraft = Boolean(state.mapartistDraft);
+  const toggle = $('#mapartistToggleButton');
+  const started = Boolean(building && (mapartist.tile > 0 || mapartist.stage !== 'build' || mapartist.placed > 0));
+  toggle.hidden = !mapartist.available;
+  toggle.textContent = mapartist.enabled ? 'Stop Mapartist' : started ? 'Continue' : 'Start Mapartist';
+  toggle.dataset.power = mapartist.enabled ? 'on' : 'off';
+  toggle.disabled = !mapartist.enabled && (!mapartist.connected || hasDraft);
+  toggle.title = mapartist.enabled ? 'Stop the Mapartist; it goes on from the same place later'
+    : !mapartist.connected ? 'The bot is not in game' : hasDraft ? 'Save the setup first' : 'Start the Mapartist';
+  const reset = $('#mapartistResetButton');
+  reset.hidden = !(mapartist.available && started && !mapartist.enabled);
+  reset.disabled = !mapartist.connected;
+
+  const index = mapartist.enabled ? MAPARTIST_STEPS.indexOf(['drain', 'dry'].includes(mapartist.stage) ? 'wash' : mapartist.stage) : -1;
+  const steps = $('#mapartistPhases');
+  steps.classList.toggle('is-idle', !mapartist.enabled);
+  steps.querySelectorAll('[data-mapartist-step]').forEach((item, position) => {
+    item.dataset.state = index < 0 || position > index ? 'idle' : position < index ? 'done' : mapartist.lastErrorMessage ? 'problem' : 'active';
+    if (position === index) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  });
+}
+
+async function loadMapartist({ signal = null } = {}) {
+  if (!canOperateBots()) return;
+  await ensureItemIcons().catch(() => null);
+  const accountId = state.activeAccountId;
+  const known = state.mapartistSchematic?.tiles ? state.mapartistSchematic.id : null;
+  const payload = await fetchJson(`/api/mapartist${known ? `?schematic=${encodeURIComponent(known)}` : ''}`, { signal });
+  if (accountId !== state.activeAccountId) return;
+  renderMapartist(payload);
+  markPanelLoaded('mapartist');
+}
+
+function handleMapartistInput(event) {
+  const input = event.target;
+  const place = input.dataset?.mapartistPlace;
+  if (place === undefined && input.id !== 'mapartistSpeed') return;
+  const draft = mapartistDraft();
+  if (place === undefined) draft.blocksPerSecond = input.value;
+  else if (/^\d+$/.test(place)) draft.carpetChests[Number(place)][input.dataset.axis] = input.value;
+  else draft[place] = { ...(draft[place] || { x: '', y: '', z: '' }), [input.dataset.axis]: input.value };
+  renderMapartistSetup();
+  renderMapartistControl(state.mapartistData);
+}
+
+function handleMapartistClick(event) {
+  if (event.target.closest('#mapartistUploadButton')) {
+    $('#mapartistFile').click();
+    return;
+  }
+  const remove = event.target.closest('[data-mapartist-remove]');
+  if (event.target.closest('#mapartistAddChestButton')) mapartistDraft().carpetChests.push({ x: '', y: '', z: '' });
+  else if (remove) mapartistDraft().carpetChests.splice(Number(remove.dataset.mapartistRemove), 1);
+  else if (event.target.closest('#mapartistDiscardButton')) state.mapartistDraft = null;
+  else return;
+  renderMapartistSetup({ force: true });
+  renderMapartistControl(state.mapartistData);
+}
+
+async function handleMapartistUpload(event) {
+  const input = event.target;
+  const file = input.files?.[0];
+  if (input.id !== 'mapartistFile' || !file) return;
+  input.value = '';
+  const accountId = state.activeAccountId;
+  if (file.size > 10 * 1024 * 1024) {
+    setBanner('The schematic is larger than 10 MB.');
+    return;
+  }
+  const started = state.mapartistData?.stage !== 'done' && (state.mapartistData?.tile > 0 || state.mapartistData?.placed > 0);
+  if (started && !confirm('Another schematic starts from its first map. Upload it?')) return;
+  state.mapartistUploading = true;
+  renderMapartistSchematic(state.mapartistData || {});
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(new Error('The file could not be read.'));
+      reader.readAsDataURL(file);
+    });
+    const name = file.name.replace(/\.[^.]+$/, '');
+    const uploaded = await postJson('/api/mapartist/schematic', { accountId, name, file: data });
+    setBanner('');
+    // A bot that is off loads it at the next start
+    if (uploaded.command && state.mapartistData?.loaded && state.mapartistData.connected) await waitForAdminBotCommand(uploaded.command.id);
+  } catch (error) {
+    setBanner(`Could not upload the schematic: ${error.message}`);
+  } finally {
+    state.mapartistUploading = false;
+    if (accountId === state.activeAccountId) await loadMapartist().catch(() => {});
+  }
+}
+
 async function loadTrader() {
   if (!canOperateBots()) return;
   await ensureItemIcons().catch(() => null);
@@ -17115,6 +17434,16 @@ async function handleAdminBotCommand(event) {
   }
   if (commandType === 'stone_miner_clear' && !confirm('Forget the Stone Miner blocks? It stops until you teach it again.')) return;
   if (commandType === 'trader_toggle') body.payload = { enabled: !state.traderData?.enabled };
+  if (commandType === 'mapartist_toggle') body.payload = { enabled: !state.mapartistData?.enabled };
+  if (commandType === 'mapartist_reset' && !confirm('Forget the progress and start from the first map?')) return;
+  if (commandType === 'mapartist_configure') {
+    try {
+      body.payload = mapartistConfigurePayload();
+    } catch (err) {
+      setBanner(err.message);
+      return;
+    }
+  }
   // The same command saves the setup, switches the farm or sets its floors
   const traderMode = commandType === 'trader_configure' ? button.dataset.traderMode : undefined;
   const traderFloors = commandType === 'trader_configure' && button.hasAttribute('data-trader-floors');
@@ -17160,6 +17489,7 @@ async function handleAdminBotCommand(event) {
     } else if (commandType === 'trader_scan' || commandType === 'trader_configure') {
       state.traderDraft = null;
     }
+    if (commandType === 'mapartist_configure') state.mapartistDraft = null;
     if (commandType === 'obsidian_reset_coordinates') {
       state.obsidianCoordinateEditorOpen = true;
       clearObsidianCoordinateEditor();
@@ -17182,6 +17512,7 @@ async function handleAdminBotCommand(event) {
     scheduleAdminControlRefresh();
     if (commandType.startsWith('stone_miner_')) loadStoneMiner().catch(() => {});
     if (commandType.startsWith('trader_')) loadTrader().catch(() => {});
+    if (commandType.startsWith('mapartist_')) loadMapartist().catch(() => {});
     if (submitsKillAuraTargets) {
       setTimeout(() => {
         state.killAuraTargetsDirty = false;
@@ -18349,6 +18680,7 @@ async function refreshLiveDashboard() {
     if (liveObsidian) renderLiveObsidian(liveObsidian);
     if (state.activeTab === 'stone-miner') loadStoneMiner().catch(() => {});
     if (state.activeTab === 'trader') loadTrader().catch(() => {});
+    if (state.activeTab === 'mapartist') loadMapartist().catch(() => {});
     if (state.activeTab === 'pearl-loader') loadPearlLoader().catch(() => {});
   } catch {
     // SSE and the periodic full dashboard refresh remain as fallbacks.
@@ -18602,7 +18934,7 @@ async function loadAll({ force = false, switchGeneration = state.accountSwitchGe
           ? [fetchJson('/api/trader', { signal }).then(renderIfCurrent(payload => {
             renderTrader(payload);
             markPanelLoaded('trader');
-          }))]
+          })), loadMapartist({ signal })]
           : []),
         Promise.all([ensureItemIcons(), fetchJson(obsidianStatsPath(), { signal })]).then(([, payload]) => {
           if (!isCurrentSync()) return;
@@ -18995,6 +19327,9 @@ $('#adminPlaytimeCommands')?.addEventListener('click', event => {
 document.addEventListener('click', handleAdminBotCommand);
 document.addEventListener('click', handleLogSwitchClick);
 document.addEventListener('change', handleTraderSetupChange);
+$('#tab-mapartist')?.addEventListener('input', handleMapartistInput);
+$('#tab-mapartist')?.addEventListener('click', handleMapartistClick);
+$('#tab-mapartist')?.addEventListener('change', handleMapartistUpload);
 // A floor Y being typed is not overwritten by the next status update
 document.addEventListener('input', event => {
   if (event.target?.matches?.('#tab-trader [data-trader-floor]')) event.target.dataset.dirty = '1';

@@ -7066,6 +7066,17 @@ async function handleAccountWhisper(account, runtime, { username, message }) {
   await sendWhisperToDiscord(safeUsername, cleanedWhisper, { recipient: receiver?.username || account.username });
 }
 
+// The site keeps the uploaded schematic in the database: it is far too big for
+// a command. Loads it when the bot has another one
+async function syncMapartistSchematic(runtime, accountId) {
+  const { rows } = await pool.query(`SELECT id,name,tiles_x,tiles_z,tiles FROM mapartist_schematics WHERE account_id=$1::uuid`, [accountId]);
+  const stored = rows[0];
+  if (!stored || runtime.requireMapartist().getStatus().schematicId === String(stored.id)) return;
+  runtime.updateMapartist(mapartist => mapartist.setSchematic({
+    id: stored.id, name: stored.name, tilesX: stored.tiles_x, tilesZ: stored.tiles_z, tiles: stored.tiles
+  }));
+}
+
 async function executeManagedAccountCommand(command) {
   await multiAccountRegistry?.load();
   const runtime = multiBotManager?.get(command.account_id);
@@ -7339,6 +7350,25 @@ async function executeManagedAccountCommand(command) {
     const status = runtime.configureTrader(payload);
     await persistManagedRuntimeStatus(runtime.getStatus()).catch(() => {});
     return status;
+  }
+  if (type.startsWith('mapartist_')) {
+    if (type === 'mapartist_configure') runtime.updateMapartist(mapartist => mapartist.configure(payload));
+    else if (type === 'mapartist_schematic') await syncMapartistSchematic(runtime, command.account_id);
+    else if (type === 'mapartist_reset') runtime.updateMapartist(mapartist => mapartist.reset());
+    else if (type === 'mapartist_toggle') {
+      const enabled = typeof payload.enabled === 'boolean' ? payload.enabled : !runtime.mapartist?.getStatus?.().enabled;
+      if (enabled && !runtime.mapartist?.getStatus?.().enabled) {
+        // Uploaded while the bot was off
+        await syncMapartistSchematic(runtime, command.account_id);
+        const auraWasEnabled = runtime.killAura?.getStatus?.().enabled;
+        runtime.startMapartist();
+        if (auraWasEnabled) {
+          await persistKillAuraState(command.account_id, { desiredEnabled: false, selectedMobs: runtime.killAura.getStatus().targets });
+        }
+      } else if (!enabled) runtime.stopMapartist();
+    } else throw new Error(`Command ${type} is not supported.`);
+    await persistManagedRuntimeStatus(runtime.getStatus()).catch(() => {});
+    return runtime.mapartist.getStatus();
   }
   if (type === 'stone_miner_clear') {
     const status = runtime.clearStoneMinerBlocks();

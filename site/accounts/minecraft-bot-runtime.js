@@ -16,7 +16,7 @@ const {
   createFarmPingMonitor
 } = require('../../features/obsidianFarm/ping-protection');
 
-const TASKS = new Set(['obsidian','observe','follow','kill_aura','stone_miner','trader','pearl_loader','chat','idle','paused']);
+const TASKS = new Set(['obsidian','observe','follow','kill_aura','stone_miner','trader','mapartist','pearl_loader','chat','idle','paused']);
 const STABLE_CONNECTION_RESET_MS = 60_000;
 
 // The same Microsoft flow and cache files as minecraft-protocol, so a later
@@ -99,6 +99,8 @@ class MinecraftBotRuntime extends BotContext {
     this.follow = this.modules.follow;
     this.stoneMiner = this.modules.stoneMiner;
     this.trader = this.modules.trader;
+    // Only an account with the Mapartist role has it
+    this.mapartist = this.modules.mapartist;
   }
 
   canResumeFarmAt(dateParts) {
@@ -400,7 +402,7 @@ class MinecraftBotRuntime extends BotContext {
             ? 'obsidian'
             : this.killAura?.getStatus?.().enabled
               ? 'kill_aura'
-              : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : 'idle';
+              : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : 'idle';
         }
         this.emit('status', this.getStatus());
         this.startAfkMonitors();
@@ -548,6 +550,7 @@ class MinecraftBotRuntime extends BotContext {
     // Only the loop: an enabled Stone Miner starts again after the restart
     this.stoneMiner?.detachBot?.();
     this.trader?.detachBot?.();
+    this.mapartist?.detachBot?.();
     // Stop only the physical loop. Keep desiredEnabled intact so the
     // replacement process can reopen the protection lever and resume the farm
     // after its Minecraft connection and chunks are ready.
@@ -605,7 +608,7 @@ class MinecraftBotRuntime extends BotContext {
       ? 'kill_aura'
       : this.obsidianFarm?.getStatus?.().enabled
         ? 'obsidian'
-        : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : 'idle';
+        : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : 'idle';
     const status = this.getStatus();
     this.emit('status', status);
     return status;
@@ -634,6 +637,7 @@ class MinecraftBotRuntime extends BotContext {
       this.follow?.stop?.();
       this.stoneMiner?.stop?.();
       this.trader?.stop?.({ flush:false });
+      this.mapartist?.stop?.();
     }
     const status = this.killAura.setEnabled(enabled, this.bot);
     this.task = status.enabled ? 'kill_aura' : 'idle';
@@ -687,6 +691,7 @@ class MinecraftBotRuntime extends BotContext {
       this.follow?.stop?.();
       this.stoneMiner?.stop?.();
       this.trader?.stop?.({ flush:false });
+      this.mapartist?.stop?.();
       const farmStatus = this.obsidianFarm.start();
       if (!farmStatus?.enabled) throw new Error('Obsidian Farm cannot start: farm loop is not enabled.');
       this.task = 'obsidian';
@@ -715,7 +720,7 @@ class MinecraftBotRuntime extends BotContext {
     this.nextObsidianResumeAt = 0;
     this.task = this.killAura?.getStatus?.().enabled
       ? 'kill_aura'
-      : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : 'idle';
+      : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : 'idle';
     this.status = this.bot?.entity ? 'connected' : 'stopped';
     this.lastError = null;
     // The farm loop and reconnect intent are already disabled. Publish that
@@ -737,6 +742,7 @@ class MinecraftBotRuntime extends BotContext {
     this.killAura?.setEnabled(false);
     this.stoneMiner?.stop?.();
     this.trader?.stop?.({ flush:false });
+    this.mapartist?.stop?.();
     const result = this.follow.start(username, options);
     this.task = 'follow';
     this.emit('status', this.getStatus());
@@ -757,6 +763,7 @@ class MinecraftBotRuntime extends BotContext {
       this.killAura?.setEnabled(false);
       this.follow?.stop?.();
       this.trader?.stop?.({ flush:false });
+      this.mapartist?.stop?.();
     }
     const status = this.stoneMiner.setLearning(enabled);
     if (this.task === 'stone_miner') this.task = 'idle';
@@ -770,6 +777,7 @@ class MinecraftBotRuntime extends BotContext {
     }
     this.killAura?.setEnabled(false);
     this.follow?.stop?.();
+    this.mapartist?.stop?.();
     this.trader?.stop?.({ flush:false });
     const status = this.stoneMiner.start();
     this.task = 'stone_miner';
@@ -793,17 +801,20 @@ class MinecraftBotRuntime extends BotContext {
     const followStatus = this.follow?.getStatus?.() || {};
     const followTarget = followStatus.enabled ? followStatus.targetUsername : null;
     let minerWasRunning = false;
+    let mapartistWasRunning = false;
     let targetUsername = null;
     try {
       // Stops the farm loop but keeps its Start intent, so it resumes after
       if (farmWasEnabled) await this.obsidianFarm.pauseForServerRestart?.();
       if (followTarget) this.follow.stop();
       minerWasRunning = Boolean(await this.stoneMiner?.pause?.());
+      mapartistWasRunning = Boolean(await this.mapartist?.pause?.());
       await new Promise(resolve => setTimeout(resolve, 350));
       targetUsername = await tossToNearestPlayer(bot, item);
     } finally {
       if (this.bot === bot && bot.entity) {
         if (minerWasRunning) this.stoneMiner.resume();
+        if (mapartistWasRunning) this.mapartist.resume();
         if (followTarget) {
           try { this.follow.start(followTarget); } catch {}
         }
@@ -827,6 +838,7 @@ class MinecraftBotRuntime extends BotContext {
     this.killAura?.setEnabled(false);
     this.follow?.stop?.();
     this.stoneMiner?.stop?.();
+    this.mapartist?.stop?.();
   }
   async scanTrader() {
     this.prepareForTrader();
@@ -851,6 +863,36 @@ class MinecraftBotRuntime extends BotContext {
     if (!this.trader) throw new Error('Trader is unavailable for this runtime.');
     const status = this.trader.stop();
     if (this.task === 'trader') this.task = 'idle';
+    this.emit('status', this.getStatus());
+    return status;
+  }
+  requireMapartist() {
+    if (!this.mapartist) throw new Error('Give this account the Mapartist role first.');
+    return this.mapartist;
+  }
+  // Changes the setup, the schematic or the progress of the Mapartist
+  updateMapartist(change) {
+    const status = change(this.requireMapartist());
+    this.emit('status', this.getStatus());
+    return status;
+  }
+  startMapartist() {
+    this.requireMapartist();
+    if (this.obsidianFarm?.getStatus?.().desiredEnabled) {
+      throw new Error('Stop the Obsidian Farm before starting the Mapartist.');
+    }
+    const status = this.mapartist.start();
+    this.killAura?.setEnabled(false);
+    this.follow?.stop?.();
+    this.stoneMiner?.stop?.();
+    this.trader?.stop?.({ flush:false });
+    this.task = 'mapartist';
+    this.emit('status', this.getStatus());
+    return status;
+  }
+  stopMapartist() {
+    const status = this.requireMapartist().stop();
+    if (this.task === 'mapartist') this.task = 'idle';
     this.emit('status', this.getStatus());
     return status;
   }
@@ -884,7 +926,8 @@ class MinecraftBotRuntime extends BotContext {
         killAura:this.killAura?.getStatus?.() || null,
         follow:this.follow?.getStatus?.() || null,
         stoneMiner:this.stoneMiner?.getStatus?.() || null,
-        trader:this.trader?.getStatus?.() || null
+        trader:this.trader?.getStatus?.() || null,
+        mapartist:this.mapartist?.getStatus?.() || null
       },
       stoneMiner:this.stoneMiner?.getStatus?.() || null,
       trader:this.trader?.getStatus?.() || null,

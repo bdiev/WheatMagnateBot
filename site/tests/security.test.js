@@ -45,7 +45,7 @@ function testNavigationPreferencesAreNormalized() {
   assert.equal(new Set(value.order).size, value.order.length, 'navigation order must not contain duplicates');
   assert.equal(value.order.includes('unknown'), false);
   const saved = normalizeNavigationPreferences({ order: ['obsidian', 'chat', 'bot', 'kill-aura', 'server'] });
-  assert.deepEqual(saved.order.slice(0, 6), ['overview', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'chat'], 'Stone Miner joins a saved order after Obsidian Farm, Trader after it, and Pearl Loader after Trader');
+  assert.deepEqual(saved.order.slice(0, 7), ['overview', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'chat'], 'Stone Miner joins a saved order after Obsidian Farm, Trader after it, and Pearl Loader after Trader, Mapartist after Pearl Loader');
 }
 
 function testRateLimit() {

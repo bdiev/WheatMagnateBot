@@ -1,0 +1,1187 @@
+'use strict';
+
+/**
+ * Mapartist: the bot builds flat carpet map arts from a schematic and turns
+ * each into a locked map. A schematic of several maps is built tile by tile on
+ * the same platform. The stages of one tile:
+ *
+ *   build    carpets are fetched from the chests as they run out and placed in
+ *            a snake of small patches; every cell is read back from the world,
+ *            wrong carpets are broken and placed again
+ *   draw     an empty map is used in the area and held on a lap around it; the
+ *            picture the server sends is compared with the schematic
+ *   lock     the map is locked with a glass pane in the cartography table
+ *   store    the map goes into the output chest. Opening that chest also turns
+ *            the water on
+ *   wash     a lap around the area makes sure that the water took every carpet
+ *   drain    the output chest is opened again, which turns the water off
+ *   dry      the bot waits for the water to go and breaks leftover carpets
+ *
+ * The stage is saved before anything it cannot repeat, so a restart goes on
+ * where it was and never opens the output chest once too often.
+ * It never stops on its own before the last tile: every error is retried.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { Vec3 } = require('vec3');
+const { STORAGE_REACH, containerInteraction, sendContainerClick } = require('../../minecraft/container-interaction');
+const { findSafeFood } = require('../../minecraft/food-safety');
+const {
+  CELLS, MAP_SIZE, PATCHES,
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, planCarpets
+} = require('./plan');
+
+const MAPARTIST_ROLE = 'mapartist';
+// The dispensers that flood the platform are part of its floor: a plain click
+// opens them, a sneaking one places the carpet
+const INTERACTIVE_FLOOR = /^(dispenser|dropper|hopper|note_block|crafter|barrel|crafting_table|cartography_table|.*(chest|shulker_box|furnace|smoker|_button|repeater|comparator|trapdoor))$/;
+const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'done'];
+const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest'];
+const MAX_CARPET_CHESTS = 32;
+
+// What a cell holds besides a colour number
+const AIR = -1;
+const WATER = -2;
+const OTHER = -3;
+const UNKNOWN = -4;
+
+const PLACE_REACH = 4.4;
+// Placements waiting for the server's answer at once
+const MAX_IN_FLIGHT = 4;
+const PLACE_ANSWER_MS = 1_500;
+const MAX_PLACE_ATTEMPTS = 4;
+// For empty maps and glass panes, which stay with the bot between tiles, and
+// the map being drawn
+const RESERVED_SLOTS = 3;
+const MAX_PICTURES = 64;
+const SAVE_EVERY_MS = 30_000;
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const key = pos => `${pos.x} ${pos.y} ${pos.z}`;
+
+function withTimeout(promise, ms, message) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
+
+function supplyError(message) {
+  return Object.assign(new Error(message), { code: 'MAPARTIST_SUPPLY' });
+}
+
+/** The number of a filled map, in the item format of any version. */
+function mapIdOf(item) {
+  if (item?.name !== 'filled_map') return null;
+  const component = item.componentMap?.get?.('map_id')?.data;
+  const id = component ?? item.nbt?.value?.map?.value;
+  return Number.isInteger(id) ? id : null;
+}
+
+// Walking with mineflayer-pathfinder; nothing is dug or placed on the way
+function createNavigator() {
+  const movementsOf = new WeakMap();
+  async function go(current, goal, message) {
+    if (!current.pathfinder) throw new Error('The bot cannot walk: pathfinder is not loaded.');
+    const { Movements } = require('mineflayer-pathfinder');
+    let movements = movementsOf.get(current);
+    if (!movements) {
+      movements = new Movements(current);
+      movements.canDig = false;
+      movements.allow1by1towers = false;
+      movements.allowParkour = false;
+      // Round the water rather than through it
+      movements.liquidCost = 20;
+      movements.scafoldingBlocks = [];
+      movementsOf.set(current, movements);
+    }
+    current.pathfinder.setMovements(movements);
+    try {
+      await withTimeout(current.pathfinder.goto(goal), 60_000, message);
+    } catch (error) {
+      throw new Error(error.message === message ? message : `${message} ${error.message}`);
+    } finally {
+      try { current.pathfinder.setGoal(null); } catch {}
+      current.clearControlStates?.();
+    }
+  }
+  return {
+    near(current, { x, y, z }, range) {
+      const { goals } = require('mineflayer-pathfinder');
+      const goal = range > 0 ? new goals.GoalNear(x, y, z, range) : new goals.GoalBlock(x, y, z);
+      return go(current, goal, `Could not walk to ${x} ${y} ${z}.`);
+    },
+    nearXZ(current, { x, z }, range) {
+      const { goals } = require('mineflayer-pathfinder');
+      return go(current, new goals.GoalNearXZ(x, z, range), `Could not walk to ${x} ~ ${z}.`);
+    },
+    toBlock(current, pos) {
+      const { goals } = require('mineflayer-pathfinder');
+      return go(current, new goals.GoalLookAtBlock(new Vec3(pos.x, pos.y, pos.z), current.world, { reach: 4 }),
+        `Could not walk to the block at ${key(pos)}.`);
+    }
+  };
+}
+
+function normalizeConfig(input = {}, previous = {}) {
+  const config = { ...previous };
+  for (const name of POINTS) {
+    if (input[name] === undefined) continue;
+    if (input[name] !== null && !isPosition(input[name])) throw new Error('Coordinates must be whole numbers.');
+    config[name] = input[name] && { x: input[name].x, y: input[name].y, z: input[name].z };
+  }
+  if (input.carpetChests !== undefined) {
+    if (!Array.isArray(input.carpetChests) || !input.carpetChests.every(isPosition)) throw new Error('Carpet chests must be block positions.');
+    if (input.carpetChests.length > MAX_CARPET_CHESTS) throw new Error(`At most ${MAX_CARPET_CHESTS} carpet chests.`);
+    config.carpetChests = input.carpetChests.map(({ x, y, z }) => ({ x, y, z }));
+  }
+  const number = (name, min, max, fallback) => {
+    const value = input[name] ?? previous[name] ?? fallback;
+    if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${name} must be a whole number from ${min} to ${max}.`);
+    config[name] = value;
+  };
+  number('lapInset', -16, 32, -2);
+  number('blocksPerSecond', 1, 20, 8);
+  config.carpetChests ||= [];
+  if (config.start && config.end) mapArea(config.start, config.end);
+  return config;
+}
+
+function createMapartist({
+  stateFile = null, log = () => {}, onChange = () => {}, navigator = createNavigator(),
+  retryMs = 3_000, supplyRetryMs = 20_000, stallMs = 60_000, pollMs = 1_000, settleMs = 250,
+  containerTimeoutMs = 5_000, drawTimeoutMs = 20_000
+} = {}) {
+  const saved = loadState();
+  let config = {};
+  try { config = normalizeConfig(saved.config || {}); } catch { config = normalizeConfig({}); }
+  let schematic = null;
+  if (saved.schematic) {
+    try { schematic = checkSchematic(saved.schematic); } catch (error) { log(`[Mapartist] ${error.message}`, 'warn'); }
+  }
+  const job = {
+    enabled: Boolean(saved.job?.enabled),
+    stage: STAGES.includes(saved.job?.stage) ? saved.job.stage : 'build',
+    tile: Math.max(0, Number(saved.job?.tile) || 0),
+    // The map being drawn, and the ids of the maps the bot had before it
+    mapId: saved.job?.mapId ?? null,
+    knownMaps: Array.isArray(saved.job?.knownMaps) ? saved.job.knownMaps : [],
+    // Locked maps not in the output chest yet
+    toStore: Array.isArray(saved.job?.toStore) ? saved.job.toStore : [],
+    totalMaps: Math.max(0, Number(saved.job?.totalMaps) || 0),
+    totalCarpets: Math.max(0, Number(saved.job?.totalCarpets) || 0)
+  };
+  let bot = null;
+  let running = false;
+  let generation = 0;
+  let loopDone = null;
+  let phase = 'idle';
+  let lastErrorMessage = null;
+  let sessionStartedAt = null;
+  let sessionCarpets = 0;
+  let lastSavedAt = 0;
+  let progress = { placed: 0, total: 0 };
+  let stateCodes = null;
+  // What each carpet chest held when last opened: key -> Map colour -> count
+  const chestStock = new Map();
+  // Colours no chest had, looked for again after a while
+  const missingColors = new Map();
+  // Pictures of maps as the server sends them, by map id
+  const pictures = new Map();
+  const openingCancels = new Set();
+
+  // ---------- State
+
+  function loadState() {
+    if (!stateFile) return {};
+    try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { return {}; }
+  }
+
+  // Written aside and renamed: a crash in between must not lose the stage
+  function saveState() {
+    lastSavedAt = Date.now();
+    if (!stateFile) return;
+    try {
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify({ config, job, schematic }), 'utf8');
+      fs.renameSync(`${stateFile}.tmp`, stateFile);
+    } catch (error) {
+      log(`[Mapartist] Could not save state: ${error.message}`, 'error');
+    }
+  }
+
+  function checkSchematic(input) {
+    const { name, tilesX, tilesZ, tiles } = input || {};
+    if (!Array.isArray(tiles) || !tiles.length || tiles.length !== tilesX * tilesZ) throw new Error('The schematic is damaged: upload it again.');
+    tiles.forEach(decodeTile);
+    return { id: input.id ? String(input.id) : null, name: String(name || 'schematic').slice(0, 120), tilesX, tilesZ, tiles };
+  }
+
+  function notifyChange() {
+    try { Promise.resolve(onChange(getStatus())).catch(() => {}); } catch {}
+  }
+
+  function setupProblem() {
+    if (!schematic) return 'Upload a schematic first.';
+    const names = {
+      start: 'the start corner', end: 'the end corner', mapChest: 'the empty maps chest',
+      paneChest: 'the glass panes chest', table: 'the cartography table', outputChest: 'the finished maps chest'
+    };
+    const missing = POINTS.find(name => !config[name]);
+    if (missing) return `Set ${names[missing]} first.`;
+    if (!config.carpetChests.length) return 'Add at least one carpet chest first.';
+    return null;
+  }
+
+  function getStatus() {
+    return {
+      enabled: job.enabled, desiredEnabled: job.enabled, running, phase, stage: job.stage,
+      tile: job.tile, tileCount: schematic?.tiles.length || 0, schematicName: schematic?.name || null, schematicId: schematic?.id || null,
+      placed: progress.placed, total: progress.total,
+      missing: [...missingColors.keys()].map(carpetName),
+      totalMaps: job.totalMaps, totalCarpets: job.totalCarpets, sessionCarpets, sessionStartedAt,
+      unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage,
+      config: JSON.parse(JSON.stringify(config))
+    };
+  }
+
+  function setStage(stage) {
+    job.stage = stage;
+    saveState();
+    notifyChange();
+  }
+
+  function assertStopped() {
+    if (job.enabled) throw new Error('Stop the Mapartist before changing its setup.');
+  }
+
+  function configure(input) {
+    assertStopped();
+    config = normalizeConfig(input, config);
+    chestStock.clear();
+    missingColors.clear();
+    saveState();
+    notifyChange();
+    return getStatus();
+  }
+
+  function setSchematic(input) {
+    assertStopped();
+    schematic = checkSchematic(input);
+    log(`[Mapartist] New schematic "${schematic.name}": ${schematic.tilesX}x${schematic.tilesZ} maps.`);
+    return reset();
+  }
+
+  /** Back to the first tile. Maps already locked are still put away. */
+  function reset() {
+    assertStopped();
+    job.stage = 'build';
+    job.tile = 0;
+    job.mapId = null;
+    progress = { placed: 0, total: 0 };
+    saveState();
+    notifyChange();
+    return getStatus();
+  }
+
+  // ---------- Running
+
+  function start() {
+    const problem = setupProblem();
+    if (problem) throw new Error(problem);
+    mapArea(config.start, config.end);
+    if (job.stage === 'done' || job.tile >= schematic.tiles.length) reset();
+    job.enabled = true;
+    lastErrorMessage = null;
+    missingColors.clear();
+    chestStock.clear();
+    saveState();
+    if (bot?.entity && !running) startLoop();
+    notifyChange();
+    return getStatus();
+  }
+
+  function stop() {
+    job.enabled = false;
+    lastErrorMessage = null;
+    haltLoop();
+    saveState();
+    return getStatus();
+  }
+
+  function onBotSpawn() {
+    if (job.enabled && !running && bot?.entity) startLoop();
+  }
+
+  function attachBot(nextBot) {
+    if (bot === nextBot) return;
+    detachBot();
+    bot = nextBot || null;
+    bot?.on?.('spawn', onBotSpawn);
+    bot?._client?.on?.('map', onMapPacket);
+  }
+
+  function detachBot() {
+    haltLoop();
+    bot?.removeListener?.('spawn', onBotSpawn);
+    bot?._client?.removeListener?.('map', onMapPacket);
+    pictures.clear();
+    stateCodes = null;
+    bot = null;
+  }
+
+  function onSpawn(spawnedBot = bot) {
+    if (spawnedBot && spawnedBot !== bot) attachBot(spawnedBot);
+    onBotSpawn();
+    return getStatus();
+  }
+
+  function dispose() {
+    saveState();
+    detachBot();
+  }
+
+  // Holds still for an item drop without turning the job off
+  async function pause(timeoutMs = 5_000) {
+    if (!running) return false;
+    const finished = loopDone;
+    haltLoop();
+    if (finished) await Promise.race([finished, sleep(timeoutMs)]);
+    return true;
+  }
+
+  function resume() {
+    onBotSpawn();
+    return getStatus();
+  }
+
+  function haltLoop() {
+    generation += 1;
+    for (const cancel of openingCancels) cancel();
+    if (running) {
+      try { bot?.pathfinder?.setGoal?.(null); } catch {}
+      try { bot?.stopDigging?.(); } catch {}
+      try { if (bot?.currentWindow) bot.closeWindow(bot.currentWindow); } catch {}
+    }
+    running = false;
+    phase = 'idle';
+  }
+
+  function startLoop() {
+    const own = ++generation;
+    const current = bot;
+    running = true;
+    sessionCarpets = 0;
+    sessionStartedAt = new Date().toISOString();
+    const context = {
+      current,
+      area: mapArea(config.start, config.end),
+      active: () => own === generation && running && bot === current && Boolean(current?.entity)
+    };
+    log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
+    loopDone = loop(context).catch(error => log(`[Mapartist] Loop crashed: ${error.message}`, 'error'));
+  }
+
+  async function loop(context) {
+    const { current, active } = context;
+    if (typeof current.waitForChunksToLoad === 'function') {
+      await Promise.race([Promise.resolve(current.waitForChunksToLoad()).catch(() => {}), sleep(15_000)]);
+    }
+    const steps = { build, draw, lock, store, wash, drain, dry };
+    while (active()) {
+      try {
+        await steps[job.stage](context);
+        if (lastErrorMessage && active()) {
+          lastErrorMessage = null;
+          notifyChange();
+        }
+        if (job.stage === 'done') break;
+      } catch (error) {
+        if (!active()) break;
+        const changed = lastErrorMessage !== error.message;
+        lastErrorMessage = error.message;
+        phase = 'retrying';
+        if (changed) {
+          log(`[Mapartist] ${error.message} Retrying.`, 'warn');
+          notifyChange();
+        }
+        await sleep(error.code === 'MAPARTIST_SUPPLY' ? supplyRetryMs : retryMs);
+      }
+    }
+  }
+
+  // ---------- Reading the area
+
+  function codeOfState(current, stateId) {
+    if (!stateCodes) {
+      stateCodes = new Map();
+      const add = (name, code) => {
+        const block = current.registry.blocksByName[name];
+        if (block) for (let id = block.minStateId; id <= block.maxStateId; id += 1) stateCodes.set(id, code);
+      };
+      for (const name of ['air', 'cave_air', 'void_air']) add(name, AIR);
+      for (const name of ['water', 'bubble_column']) add(name, WATER);
+      for (let color = 0; color < 16; color += 1) add(carpetName(color), color);
+    }
+    return stateCodes.get(stateId) ?? OTHER;
+  }
+
+  function readCell({ current, area }, index) {
+    const x = area.minX + index % MAP_SIZE;
+    const z = area.minZ + Math.floor(index / MAP_SIZE);
+    const position = new Vec3(x, area.y, z);
+    if (!current.world.getColumnAt(position)) return UNKNOWN;
+    return codeOfState(current, current.world.getBlockStateId(position));
+  }
+
+  function readArea(context) {
+    const cells = new Int8Array(CELLS);
+    for (let index = 0; index < CELLS; index += 1) cells[index] = readCell(context, index);
+    return cells;
+  }
+
+  const cellPosition = (area, index) => ({ x: area.minX + index % MAP_SIZE, y: area.y, z: area.minZ + Math.floor(index / MAP_SIZE) });
+
+  // ---------- Walking
+
+  const isLoaded = (current, x, z) => Boolean(current.world.getColumnAt(new Vec3(x, 0, z)));
+
+  // Chunks far away are not loaded and cannot be planned through: the bot goes
+  // towards them in legs, over the platform or the path around it
+  async function approach(context, x, z) {
+    const { current, area, active } = context;
+    for (let leg = 0; leg < 16 && active() && !isLoaded(current, x, z); leg += 1) {
+      const from = current.entity.position;
+      const dx = x - from.x;
+      const dz = z - from.z;
+      const share = Math.min(1, 32 / Math.hypot(dx, dz));
+      const inset = Math.min(2, config.lapInset);
+      const clamp = (value, min) => Math.max(min + inset, Math.min(min + MAP_SIZE - 1 - inset, Math.round(value)));
+      await navigator.nearXZ(current, {
+        x: clamp(from.x + dx * share, area.minX),
+        z: clamp(from.z + dz * share, area.minZ)
+      }, 2);
+      await sleep(settleMs);
+    }
+  }
+
+  async function walkTo(context, position, range = 0) {
+    const { current } = context;
+    const own = current.entity.position;
+    if (Math.floor(own.x) === position.x && Math.floor(own.z) === position.z && Math.abs(own.y - position.y) < 1) return;
+    await approach(context, position.x, position.z);
+    if (!context.active()) return;
+    await navigator.near(current, position, range);
+  }
+
+  // Once around the area, lapInset blocks inside its edge (outside if negative)
+  async function lap(context, onCorner = () => {}) {
+    const { current, area, active } = context;
+    const low = config.lapInset;
+    const high = MAP_SIZE - 1 - config.lapInset;
+    const middle = MAP_SIZE / 2;
+    const points = [[low, low], [middle, low], [high, low], [high, middle], [high, high], [middle, high], [low, high], [low, middle], [low, low]];
+    let missed = 0;
+    for (const [x, z] of points) {
+      if (!active()) return missed;
+      try {
+        await approach(context, area.minX + x, area.minZ + z);
+        if (active()) await navigator.nearXZ(current, { x: area.minX + x, z: area.minZ + z }, 2);
+      } catch {
+        missed += 1;
+      }
+      await sleep(settleMs);
+      onCorner();
+    }
+    return missed;
+  }
+
+  // ---------- Containers
+
+  async function openWindow(context, position, names, label) {
+    const { current, active } = context;
+    phase = 'walking';
+    if (!isLoaded(current, position.x, position.z)) {
+      await approach(context, position.x, position.z);
+      if (active() && !isLoaded(current, position.x, position.z)) await navigator.nearXZ(current, position, 8);
+    }
+    const target = new Vec3(position.x, position.y, position.z);
+    const blockHere = () => {
+      const block = current.blockAt(target);
+      if (block && !names(block.name)) throw new Error(`There is no ${label} at ${key(position)}, but ${block.name}.`);
+      return block;
+    };
+    const eye = current.entity.position.offset(0, 1.62, 0);
+    let aim = null;
+    if (blockHere() && eye.distanceTo(target.offset(0.5, 0.5, 0.5)) <= STORAGE_REACH) {
+      try { aim = containerInteraction(current, blockHere()); } catch {}
+    }
+    if (!aim) {
+      await navigator.toBlock(current, position);
+      if (!active()) throw new Error('Stopped.');
+      if (!blockHere()) throw new Error(`The ${label} at ${key(position)} is not loaded.`);
+      await sleep(settleMs);
+      aim = containerInteraction(current, blockHere());
+    }
+    const block = blockHere();
+    await untilFed(current);
+    if (current.currentWindow) current.closeWindow(current.currentWindow);
+    await current.lookAt(target.plus(aim.cursor), true);
+    if (current.waitForTicks) await current.waitForTicks(2);
+    if (!active()) throw new Error('Stopped.');
+    let onOpen;
+    let cancel;
+    try {
+      const opened = new Promise((resolve, reject) => {
+        onOpen = resolve;
+        cancel = () => reject(new Error('Stopped.'));
+        openingCancels.add(cancel);
+        current.on('windowOpen', onOpen);
+        sendContainerClick(current, block, aim.direction, aim.cursor);
+      });
+      const window = await withTimeout(opened, containerTimeoutMs, `The ${label} at ${key(position)} did not open.`);
+      return window;
+    } finally {
+      current.removeListener('windowOpen', onOpen);
+      openingCancels.delete(cancel);
+    }
+  }
+
+  async function withWindow(context, position, names, label, work, onOpen = () => {}) {
+    const window = await openWindow(context, position, names, label);
+    try {
+      onOpen();
+      await sleep(settleMs);
+      return await work(window);
+    } finally {
+      try { if (context.current.currentWindow === window) context.current.closeWindow(window); } catch {}
+      await sleep(settleMs);
+    }
+  }
+
+  const isChest = name => /^(chest|trapped_chest|barrel|.*shulker_box|.*copper_chest)$/.test(name);
+  const chestItems = window => window.slots.slice(0, window.inventoryStart).filter(Boolean);
+  const ownItems = window => window.slots.slice(window.inventoryStart, window.inventoryEnd).filter(Boolean);
+
+  async function waitFor(check, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (!check()) {
+      if (Date.now() >= deadline) return false;
+      await sleep(50);
+    }
+    return true;
+  }
+
+  // Returns how many items left the slot
+  async function shiftClick(current, window, slot) {
+    const before = window.slots[slot];
+    if (!before) return 0;
+    const { name, count } = before;
+    const left = () => {
+      const item = window.slots[slot];
+      return item?.name === name ? item.count : 0;
+    };
+    await current.clickWindow(slot, 0, 1);
+    await waitFor(() => left() < count, 1_000);
+    // The server corrects a move it refused a moment later
+    await sleep(Math.min(100, settleMs));
+    return count - left();
+  }
+
+  /** The item from the bot's own stock, or one stack of it from a chest. */
+  async function fetchItem(context, name, position, label) {
+    const { current } = context;
+    const carried = () => current.inventory.items().find(item => item.name === name);
+    if (carried()) return carried();
+    phase = 'restocking';
+    await withWindow(context, position, isChest, label, async window => {
+      const stack = chestItems(window).filter(item => item.name === name).sort((a, b) => a.count - b.count)[0];
+      if (!stack) throw supplyError(`The ${label} at ${key(position)} has no ${name.replaceAll('_', ' ')}.`);
+      if (!await shiftClick(current, window, stack.slot)) throw new Error(`Could not take ${name.replaceAll('_', ' ')}: the bot's inventory is full.`);
+    });
+    if (!carried()) throw new Error(`The ${name.replaceAll('_', ' ')} did not arrive in the inventory.`);
+    return carried();
+  }
+
+  // The runtime feeds the bot by itself; its hands are left alone meanwhile
+  async function untilFed(current) {
+    await waitFor(() => !current.usingHeldItem, 5_000);
+  }
+
+  // ---------- Build
+
+  function carriedCarpets(current) {
+    const carried = new Map();
+    for (const item of current.inventory.items()) {
+      const color = carpetColor(item.name);
+      if (color < 0) continue;
+      const entry = carried.get(color) || { count: 0, stacks: 0 };
+      entry.count += item.count;
+      entry.stacks += 1;
+      carried.set(color, entry);
+    }
+    return carried;
+  }
+
+  function isMissing(color) {
+    const until = missingColors.get(color);
+    if (until === undefined) return false;
+    if (Date.now() < until) return true;
+    missingColors.delete(color);
+    return false;
+  }
+
+  async function build(context) {
+    const { current, area, active } = context;
+    const tile = decodeTile(schematic.tiles[job.tile]);
+    const goal = index => tile[index] >= 0 ? tile[index] : AIR;
+    while (active()) {
+      const cells = readArea(context);
+      let placed = 0;
+      let total = 0;
+      let wet = 0;
+      for (let index = 0; index < CELLS; index += 1) {
+        if (tile[index] >= 0) {
+          total += 1;
+          if (cells[index] === tile[index]) placed += 1;
+        }
+        if (cells[index] === WATER) wet += 1;
+        if (cells[index] === OTHER) {
+          const position = cellPosition(area, index);
+          const name = current.blockAt(new Vec3(position.x, position.y, position.z))?.name;
+          throw new Error(`There is ${name || 'a block'} in the way at ${key(position)}. Clear it, or check the height of the area.`);
+        }
+      }
+      progress = { placed, total };
+      if (Date.now() - lastSavedAt > SAVE_EVERY_MS) saveState();
+      if (wet) {
+        phase = 'drying';
+        throw new Error('There is water on the map area: waiting for it to go.');
+      }
+
+      const open = PATCHES.filter(patch => patch.cells.some(index => cells[index] !== goal(index)));
+      if (!open.length) {
+        log(`[Mapartist] Map ${job.tile + 1}: all ${total} carpets are in place.`);
+        setStage('draw');
+        return;
+      }
+      const carried = carriedCarpets(current);
+      const todo = color => color >= 0 && !isMissing(color);
+      const next = open.find(patch => patch.cells.some(index => cells[index] !== goal(index)
+        && (cells[index] !== AIR || todo(tile[index]) || carried.has(tile[index]))));
+      if (!next) {
+        const names = [...missingColors.keys()].map(carpetName).join(', ').replaceAll('_', ' ');
+        missingColors.clear();
+        throw supplyError(`The carpet chests have no more ${names}.`);
+      }
+      if (next.cells.some(index => cells[index] === AIR && todo(tile[index]) && !carried.has(tile[index]))) {
+        const order = open.flatMap(patch => patch.cells
+          .filter(index => tile[index] >= 0 && cells[index] !== tile[index] && !isMissing(tile[index]))
+          .map(index => tile[index]));
+        await restock(context, order);
+        continue;
+      }
+      await workPatch(context, next, tile);
+    }
+  }
+
+  // Colours not needed any more go back where that colour is kept
+  async function putCarpetsBack(current, window, keep) {
+    const kept = new Set(chestItems(window).map(item => item.name));
+    for (const item of ownItems(window)) {
+      const color = carpetColor(item.name);
+      if (color >= 0 && !keep.has(color) && kept.has(item.name)) await shiftClick(current, window, item.slot);
+    }
+  }
+
+  // A drawn map falls to the ground when the inventory is full
+  async function makeRoom(context) {
+    const { current, active } = context;
+    for (const position of config.carpetChests) {
+      if (!active() || current.inventory.emptySlotCount() > 0) return;
+      phase = 'restocking';
+      await withWindow(context, position, isChest, 'carpet chest', window => putCarpetsBack(current, window, new Set()));
+    }
+    if (active() && !current.inventory.emptySlotCount()) throw new Error("The bot's inventory is full: there is no room for the map.");
+  }
+
+  async function restock(context, order) {
+    const { current, active } = context;
+    phase = 'restocking';
+    const carried = carriedCarpets(current);
+    const others = current.inventory.items().filter(item => carpetColor(item.name) < 0);
+    const reserved = Math.max(0, RESERVED_SLOTS - others.filter(item => ['map', 'glass_pane'].includes(item.name)).length);
+    const wanted = planCarpets(order, 36 - others.length - reserved, carried);
+    const upcoming = new Set(order);
+    const lacking = () => {
+      const now = carriedCarpets(current);
+      return new Map([...wanted].map(([color, count]) => [color, count - (now.get(color)?.count || 0)]).filter(([, count]) => count > 0));
+    };
+    if (!wanted.size) throw new Error("The bot's inventory is full of other items: there is no room for carpets.");
+
+    const at = current.entity.position;
+    const distance = pos => Math.hypot(pos.x - at.x, pos.z - at.z);
+    const errors = [];
+    for (const position of [...config.carpetChests].sort((a, b) => distance(a) - distance(b))) {
+      if (!active()) return;
+      const lack = lacking();
+      if (!lack.size) break;
+      const stock = chestStock.get(key(position));
+      if (stock && ![...lack.keys()].some(color => stock.get(color) > 0)) continue;
+      try {
+        await withWindow(context, position, isChest, 'carpet chest', async window => {
+          const held = color => chestItems(window).filter(item => carpetColor(item.name) === color);
+          await putCarpetsBack(current, window, upcoming);
+          for (const [color, count] of lack) {
+            let left = count;
+            while (left > 0 && active()) {
+              const stacks = held(color).sort((a, b) => b.count - a.count);
+              const stack = stacks.filter(item => item.count >= left).at(-1) || stacks[0];
+              const moved = stack ? await shiftClick(current, window, stack.slot) : 0;
+              if (!moved) break;
+              left -= moved;
+            }
+          }
+          if (!findSafeFood(current)) {
+            const food = findSafeFood({ inventory: { items: () => chestItems(window) } });
+            if (food) await shiftClick(current, window, food.slot);
+          }
+          const contents = new Map();
+          for (const item of chestItems(window)) {
+            const color = carpetColor(item.name);
+            if (color >= 0) contents.set(color, (contents.get(color) || 0) + item.count);
+          }
+          chestStock.set(key(position), contents);
+        });
+      } catch (error) {
+        if (!active()) return;
+        errors.push(error);
+      }
+    }
+    if (!active()) return;
+    const after = carriedCarpets(current);
+    const absent = [...lacking().keys()].filter(color => !after.has(color));
+    // A chest that did not open may hold the colour: that is not a shortage yet
+    if (absent.length && errors.length) throw errors[0];
+    if (absent.length) {
+      for (const color of absent) missingColors.set(color, Date.now() + supplyRetryMs * 3);
+      chestStock.clear();
+      log(`[Mapartist] No ${absent.map(carpetName).join(', ').replaceAll('_', ' ')} in the carpet chests; building on with the others.`, 'warn');
+      notifyChange();
+    }
+  }
+
+  // The nearest point of a cell's floor to the bot's eye
+  function aimAtFloor(current, position) {
+    const eye = current.entity.position.offset(0, current.entity.eyeHeight || 1.62, 0);
+    const near = (value, low) => Math.max(low + 0.2, Math.min(low + 0.8, value));
+    const point = new Vec3(near(eye.x, position.x), position.y, near(eye.z, position.z));
+    return { point, distance: eye.distanceTo(point) };
+  }
+
+  // The server refuses a carpet where a player stands
+  function isUnderBot(current, position) {
+    const { x, z } = current.entity.position;
+    return Math.abs(position.x + 0.5 - x) < 0.82 && Math.abs(position.z + 0.5 - z) < 0.82;
+  }
+
+  async function workPatch(context, patch, tile) {
+    const { current, area, active } = context;
+    const attempts = new Map();
+    const goal = index => tile[index] >= 0 ? tile[index] : AIR;
+    for (const [dx, dz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      if (!active()) return;
+      const carried = carriedCarpets(current);
+      const left = patch.cells.filter(index => {
+        const cell = readCell(context, index);
+        return cell === UNKNOWN || (cell >= 0 && cell !== goal(index)) || (cell === AIR && carried.has(tile[index]));
+      });
+      if (!left.length) return;
+      phase = 'building';
+      const clamp = value => Math.max(0, Math.min(MAP_SIZE - 1, value));
+      await walkTo(context, { x: area.minX + clamp(patch.centerX + dx), y: area.y, z: area.minZ + clamp(patch.centerZ + dz) });
+      await sleep(Math.min(150, settleMs));
+      await breakWrong(context, patch, goal);
+      await placeCells(context, patch, tile, attempts);
+    }
+  }
+
+  async function breakWrong(context, patch, goal) {
+    const { current, area, active } = context;
+    for (const index of patch.cells) {
+      const cell = readCell(context, index);
+      if (!active() || cell < 0 || cell === goal(index)) continue;
+      const position = cellPosition(area, index);
+      if (aimAtFloor(current, position).distance > PLACE_REACH) continue;
+      const block = current.blockAt(new Vec3(position.x, position.y, position.z));
+      await untilFed(current);
+      await withTimeout(current.dig(block, true), 5_000, `Could not break the wrong carpet at ${key(position)}.`);
+    }
+  }
+
+  async function placeCells(context, patch, tile, attempts) {
+    try {
+      await placeReachable(context, patch, tile, attempts);
+    } finally {
+      context.current.setControlState('sneak', false);
+    }
+  }
+
+  async function placeReachable(context, patch, tile, attempts) {
+    const { current, area, active } = context;
+    let sneaking = false;
+    const pending = new Map();
+    const ticks = Math.max(1, Math.round(20 / config.blocksPerSecond));
+    const confirm = () => {
+      for (const [index, sent] of pending) {
+        if (readCell(context, index) === tile[index]) {
+          pending.delete(index);
+          progress.placed += 1;
+          job.totalCarpets += 1;
+          sessionCarpets += 1;
+        } else if (Date.now() - sent > PLACE_ANSWER_MS) {
+          pending.delete(index);
+          const tries = (attempts.get(index) || 0) + 1;
+          attempts.set(index, tries);
+          if (tries >= MAX_PLACE_ATTEMPTS) {
+            const position = cellPosition(area, index);
+            const floor = current.blockAt(new Vec3(position.x, position.y - 1, position.z))?.name;
+            throw new Error(`The server does not accept a carpet at ${key(position)} (on ${floor || 'an unknown block'}).`);
+          }
+        }
+      }
+    };
+    while (active()) {
+      confirm();
+      const waiting = new Map();
+      for (const index of pending.keys()) waiting.set(tile[index], (waiting.get(tile[index]) || 0) + 1);
+      const carried = carriedCarpets(current);
+      const heldColor = carpetColor(current.heldItem?.name);
+      let next = -1;
+      for (const index of patch.cells) {
+        const color = tile[index];
+        if (color < 0 || pending.has(index) || readCell(context, index) !== AIR) continue;
+        if ((carried.get(color)?.count || 0) <= (waiting.get(color) || 0)) continue;
+        const position = cellPosition(area, index);
+        if (isUnderBot(current, position) || aimAtFloor(current, position).distance > PLACE_REACH) continue;
+        if (next < 0 || color === heldColor || (tile[next] !== heldColor && color < tile[next])) next = index;
+        if (color === heldColor) break;
+      }
+      if (next < 0 && !pending.size) return;
+      if (next < 0 || pending.size >= MAX_IN_FLIGHT) {
+        await sleep(25);
+        continue;
+      }
+      await untilFed(current);
+      const color = tile[next];
+      if (!await holdCarpet(current, color, waiting.get(color) || 0, patch, tile)) {
+        await sleep(25);
+        continue;
+      }
+      const position = cellPosition(area, next);
+      const floor = current.blockAt(new Vec3(position.x, position.y - 1, position.z));
+      if (!floor || floor.boundingBox === 'empty') throw new Error(`There is no floor under ${key(position)}: check the height of the area.`);
+      if (sneaking !== INTERACTIVE_FLOOR.test(floor.name)) {
+        sneaking = !sneaking;
+        current.setControlState('sneak', sneaking);
+        await current.waitForTicks(2);
+      }
+      const { point } = aimAtFloor(current, position);
+      await current.lookAt(point, true);
+      await current.waitForTicks(1);
+      if (!active()) return;
+      if (carpetColor(current.heldItem?.name) !== color) continue;
+      sendContainerClick(current, floor, new Vec3(0, 1, 0), point.minus(floor.position));
+      pending.set(next, Date.now());
+      if (ticks > 1) await current.waitForTicks(ticks - 1);
+    }
+  }
+
+  // Takes a stack of the colour in hand. The stack in hand may be used up by
+  // placements still on their way; then they are waited for
+  async function holdCarpet(current, color, waiting, patch, tile) {
+    const name = carpetName(color);
+    if (current.heldItem?.name === name) return current.heldItem.count > waiting;
+    if (waiting) return false;
+    const stacks = current.inventory.items().filter(item => item.name === name).sort((a, b) => a.count - b.count);
+    const hotbar = stacks.find(item => item.slot >= 36 && item.slot <= 44);
+    if (hotbar) {
+      current.setQuickBarSlot(hotbar.slot - 36);
+      return true;
+    }
+    if (!stacks.length) return false;
+    const soon = new Set(patch.cells.map(index => tile[index]));
+    const slots = Array.from({ length: 9 }, (_, slot) => ({ slot, item: current.inventory.slots[36 + slot] }));
+    const free = slots.find(({ item }) => !item)
+      || slots.find(({ item }) => carpetColor(item.name) >= 0 && !soon.has(carpetColor(item.name)))
+      || slots.find(({ item }) => carpetColor(item.name) >= 0) || slots[0];
+    // The number key: one click, and nothing ever hangs on the cursor
+    await current.clickWindow(stacks[0].slot, free.slot, 2);
+    await current.waitForTicks(1);
+    current.setQuickBarSlot(free.slot);
+    return current.heldItem?.name === name;
+  }
+
+  // ---------- Draw
+
+  function onMapPacket(packet) {
+    if (!packet.columns || !packet.data) return;
+    let pixels = pictures.get(packet.itemDamage);
+    if (!pixels) {
+      // Maps in item frames around are sent too
+      const oldest = [...pictures.keys()].find(id => id !== job.mapId);
+      if (pictures.size >= MAX_PICTURES) pictures.delete(oldest);
+      pictures.set(packet.itemDamage, pixels = new Uint8Array(CELLS));
+    }
+    const [columns, rows, left, top] = [packet.columns & 255, packet.rows & 255, packet.x & 255, packet.y & 255];
+    for (let z = 0; z < rows; z += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        if (left + x < MAP_SIZE && top + z < MAP_SIZE) pixels[(top + z) * MAP_SIZE + left + x] = packet.data[z * columns + x];
+      }
+    }
+  }
+
+  const findMap = (current, id) => id === null ? null : current.inventory.items().find(item => mapIdOf(item) === id) || null;
+  const mapIds = items => items.map(mapIdOf).filter(id => id !== null);
+
+  async function draw(context) {
+    const { current, area, active } = context;
+    const tile = decodeTile(schematic.tiles[job.tile]);
+    // Used but not saved yet when the connection went: the new map is known by its number
+    if (!findMap(current, job.mapId)) job.mapId = null;
+    if (job.mapId === null) {
+      await makeRoom(context);
+      if (active()) await fetchItem(context, 'map', config.mapChest, 'empty maps chest');
+      if (!active()) return;
+      phase = 'drawing';
+      await walkTo(context, { x: area.minX + 64, y: area.y, z: area.minZ + 64 });
+      if (!active()) return;
+      await untilFed(current);
+      const known = mapIds(current.inventory.items());
+      job.knownMaps = known;
+      await current.equip(current.inventory.items().find(item => item.name === 'map'), 'hand');
+      current.activateItem();
+      const fresh = () => mapIds(current.inventory.items()).find(id => !known.includes(id));
+      const drawn = await waitFor(() => fresh() !== undefined, containerTimeoutMs);
+      // Not food: nothing is being used any longer
+      current.usingHeldItem = false;
+      if (!drawn) throw new Error('The empty map did not turn into a drawn one.');
+      job.mapId = fresh();
+      saveState();
+      log(`[Mapartist] Drawing map #${job.mapId}.`);
+    }
+    phase = 'drawing';
+    await untilFed(current);
+    await current.equip(findMap(current, job.mapId), 'hand');
+    await lap(context);
+    if (!active()) return;
+    await walkTo(context, { x: area.minX + 64, y: area.y, z: area.minZ + 64 });
+    // Eating on the way takes the map out of the hand
+    await untilFed(current);
+    if (!active()) return;
+    if (mapIdOf(current.heldItem) !== job.mapId) await current.equip(findMap(current, job.mapId), 'hand');
+    const errors = () => pictures.has(job.mapId) ? countMapErrors(tile, pictures.get(job.mapId)) : CELLS;
+    if (!await waitFor(() => !active() || errors() === 0, drawTimeoutMs)) {
+      const cells = readArea(context);
+      if (tile.some((color, index) => cells[index] !== UNKNOWN && cells[index] !== (color >= 0 ? color : AIR))) {
+        log('[Mapartist] Carpets changed while the map was drawn; fixing them first.', 'warn');
+        setStage('build');
+        return;
+      }
+      throw new Error(pictures.has(job.mapId)
+        ? `${errors()} pixels of map #${job.mapId} do not match the schematic yet.`
+        : `The server sends no picture of map #${job.mapId}.`);
+    }
+    if (!active()) return;
+    log(`[Mapartist] Map #${job.mapId} matches the schematic.`);
+    setStage('lock');
+  }
+
+  // ---------- Lock
+
+  async function lock(context) {
+    const { current, active } = context;
+    const isNew = id => id !== null && id !== job.mapId && !job.knownMaps.includes(id) && !job.toStore.includes(id);
+    const finish = id => {
+      job.toStore.push(id);
+      job.mapId = null;
+      log(`[Mapartist] Locked map #${id}.`);
+      setStage('store');
+    };
+    if (!findMap(current, job.mapId)) {
+      // Locking makes a new map: it may have been done right before a restart
+      const locked = mapIds(current.inventory.items()).find(isNew);
+      if (locked !== undefined) return finish(locked);
+      log(`[Mapartist] Map #${job.mapId} is gone from the inventory; drawing another.`, 'warn');
+      job.mapId = null;
+      return setStage('draw');
+    }
+    await fetchItem(context, 'glass_pane', config.paneChest, 'glass panes chest');
+    if (!active()) return;
+    phase = 'locking';
+    const result = await withWindow(context, config.table, name => name === 'cartography_table', 'cartography table', async window => {
+      const map = ownItems(window).find(item => mapIdOf(item) === job.mapId);
+      const panes = ownItems(window).find(item => item.name === 'glass_pane');
+      if (!map || !panes) throw new Error('The map or the glass pane is not in the inventory.');
+      await shiftClick(current, window, map.slot);
+      await shiftClick(current, window, panes.slot);
+      if (!await waitFor(() => window.slots[2]?.name === 'filled_map', containerTimeoutMs)) {
+        throw new Error('The cartography table does not lock the map.');
+      }
+      await shiftClick(current, window, 2);
+      const lockedId = () => mapIds(ownItems(window)).find(isNew);
+      await waitFor(() => lockedId() !== undefined, containerTimeoutMs);
+      const id = lockedId();
+      if (window.slots[1]) await shiftClick(current, window, 1);
+      return id;
+    });
+    if (result === undefined) throw new Error('The locked map did not arrive in the inventory.');
+    finish(result);
+  }
+
+  // ---------- Store and wash
+
+  async function putMapsAway(context, window) {
+    for (const id of [...job.toStore]) {
+      const item = ownItems(window).find(own => mapIdOf(own) === id);
+      if (item && !await shiftClick(context.current, window, item.slot)) continue;
+      job.toStore = job.toStore.filter(other => other !== id);
+      if (item) job.totalMaps += 1;
+      saveState();
+      log(item ? `[Mapartist] Map #${id} is in the output chest.` : `[Mapartist] Map #${id} is not in the inventory any more.`, item ? 'info' : 'warn');
+    }
+  }
+
+  // Each opening of the output chest switches the water, so the next stage is
+  // saved the moment it is open, whatever happens to the map after that
+  async function openOutput(context, nextStage) {
+    await withWindow(context, config.outputChest, isChest, 'finished maps chest',
+      async window => {
+        await putMapsAway(context, window);
+        // Long enough for the redstone behind a trapped chest to notice
+        await sleep(settleMs * 4);
+      }, () => { if (nextStage) setStage(nextStage); });
+  }
+
+  async function store(context) {
+    phase = 'storing';
+    await openOutput(context, 'wash');
+    if (job.toStore.length) log('[Mapartist] The output chest is full: the map stays with the bot until there is room.', 'warn');
+  }
+
+  /**
+   * Watches the area until count() is 0 or has not changed for stallMs.
+   * Returns what is left.
+   */
+  async function untilGone(context, count) {
+    let left = count();
+    let changedAt = Date.now();
+    while (context.active() && left > 0 && Date.now() - changedAt < stallMs) {
+      await sleep(pollMs);
+      const now = count();
+      if (now !== left) changedAt = Date.now();
+      left = now;
+    }
+    return left;
+  }
+
+  // What was last seen on each cell: chunks unload as the bot walks away
+  function watchArea(context) {
+    const seen = new Int8Array(CELLS).fill(UNKNOWN);
+    const view = {
+      waterCame: false,
+      look() {
+        for (let index = 0; index < CELLS; index += 1) {
+          const cell = readCell(context, index);
+          if (cell !== UNKNOWN) seen[index] = cell;
+          if (cell === WATER) view.waterCame = true;
+        }
+      },
+      count(check) {
+        view.look();
+        return seen.reduce((sum, cell) => sum + (check(cell) ? 1 : 0), 0);
+      },
+      carpets: () => view.count(cell => cell >= 0),
+      water: () => view.count(cell => cell === WATER),
+      unseen: () => view.count(cell => cell === UNKNOWN)
+    };
+    return view;
+  }
+
+  async function wash(context) {
+    const { active } = context;
+    phase = 'washing';
+    const view = watchArea(context);
+    let left = await untilGone(context, view.carpets);
+    // The far side may have been out of sight: look again before giving up
+    for (let laps = 0; active() && (laps === 0 || (left && view.waterCame && laps < 3)); laps += 1) {
+      const missed = await lap(context, view.look);
+      if (missed) log(`[Mapartist] ${missed} points of the lap around the area could not be reached.`, 'warn');
+      left = await untilGone(context, view.carpets);
+    }
+    if (!active()) return;
+    if (view.unseen()) throw new Error(`${view.unseen()} blocks of the map area could not be looked at.`);
+    if (left && !view.waterCame) {
+      log('[Mapartist] No water came: opening the output chest again.', 'warn');
+      await openOutput(context, null);
+      return;
+    }
+    if (left) log(`[Mapartist] The water left ${left} carpets; the bot will break them.`, 'warn');
+    else log('[Mapartist] The water took every carpet.');
+    setStage('drain');
+  }
+
+  async function drain(context) {
+    phase = 'draining';
+    await openOutput(context, 'dry');
+  }
+
+  async function dry(context) {
+    const { active } = context;
+    phase = 'drying';
+    const view = watchArea(context);
+    const wet = await untilGone(context, view.water);
+    if (!active()) return;
+    if (wet) {
+      log('[Mapartist] The water does not go: opening the output chest again.', 'warn');
+      await openOutput(context, null);
+      return;
+    }
+    if (view.unseen()) {
+      await lap(context, view.look);
+      if (!active()) return;
+      if (view.water()) throw new Error('There is still water on the map area.');
+    }
+    const cells = readArea(context);
+    for (const patch of PATCHES) {
+      if (!active()) return;
+      if (patch.cells.some(index => cells[index] >= 0)) await workPatch(context, patch, new Int8Array(CELLS).fill(-1));
+    }
+    if (!active()) return;
+    if (readArea(context).some(cell => cell >= 0)) return;
+
+    job.tile += 1;
+    progress = { placed: 0, total: 0 };
+    if (job.tile < schematic.tiles.length) {
+      log(`[Mapartist] Next: map ${job.tile + 1} of ${schematic.tiles.length}.`);
+      setStage('build');
+      return;
+    }
+    job.enabled = false;
+    running = false;
+    phase = 'idle';
+    lastErrorMessage = null;
+    log(`[Mapartist] "${schematic.name}" is finished: ${schematic.tiles.length} maps.${job.toStore.length ? ` The output chest was full, ${job.toStore.length} of them stay with the bot.` : ''}`,
+      job.toStore.length ? 'warn' : 'info');
+    setStage('done');
+  }
+
+  return {
+    attachBot, detachBot, onSpawn, dispose, start, stop, pause, resume,
+    configure, setSchematic, reset, getStatus
+  };
+}
+
+module.exports = { MAPARTIST_ROLE, createMapartist, mapIdOf };

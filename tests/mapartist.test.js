@@ -1,0 +1,357 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Vec3 } = require('vec3');
+const { createMapartist } = require('../features/mapartist');
+const plan = require('../features/mapartist/plan');
+
+const registry = require('minecraft-data')('1.21.4');
+const stateFile = path.join(os.tmpdir(), `mapartist-test-${process.pid}.json`);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// ---------- Plan
+{
+  const seen = new Set(plan.PATCHES.flatMap(patch => patch.cells));
+  assert.equal(seen.size, plan.CELLS, 'the patches cover every cell once');
+  assert.equal(plan.PATCHES.reduce((sum, patch) => sum + patch.cells.length, 0), plan.CELLS);
+  assert.deepEqual(plan.mapArea({ x: 63, y: 70, z: -65 }, { x: -64, y: 70, z: -192 }), { minX: -64, minZ: -192, y: 70 });
+  assert.throws(() => plan.mapArea({ x: 0, y: 70, z: 0 }, { x: 127, y: 70, z: 127 }), /exactly one map/, 'an area off the map grid is refused');
+  assert.throws(() => plan.mapArea({ x: -64, y: 70, z: -64 }, { x: 63, y: 71, z: 63 }), /same height/);
+  assert.deepEqual([...plan.planCarpets([0, 0, 1], 1)], [[0, 2]], 'a colour without a free slot ends the trip');
+  assert.equal(plan.planCarpets(new Array(200).fill(3), 2).get(3), 128);
+  assert.equal(plan.planCarpets(new Array(200).fill(3), 2, new Map([[3, { count: 10, stacks: 1 }]])).get(3), 74, 'carried stacks take slots too');
+}
+
+// ---------- A server with one platform
+const MIN = { x: -64, z: -64 };
+const Y = 70;
+const POINTS = {
+  carpetsA: { x: -70, y: 71, z: 0 }, carpetsB: { x: -70, y: 71, z: 4 }, mapChest: { x: -70, y: 71, z: 8 },
+  paneChest: { x: -70, y: 71, z: 12 }, table: { x: -70, y: 71, z: 16 }, outputChest: { x: -70, y: 71, z: 20 }
+};
+const key = pos => `${pos.x},${pos.y},${pos.z}`;
+const block = name => registry.blocksByName[name];
+const stack = (name, count, extra = {}) => ({ name, count, type: registry.itemsByName[name].id, ...extra });
+const mapItem = id => stack('filled_map', 1, { componentMap: new Map([['map_id', { type: 'map_id', data: id }]]) });
+
+function createServer() {
+  const cells = new Int32Array(plan.CELLS).fill(block('air').defaultState);
+  const containers = new Map(Object.values(POINTS).map(pos => [key(pos), new Array(54).fill(null)]));
+  const server = {
+    cells, containers, inventory: new Array(46).fill(null), water: false, waterWorks: true, opens: 0,
+    nextMap: 100, placed: 0, dispenserMenus: 0, refuse: 0, washLeaves: 0, lag: 3
+  };
+  server.isDispenser = index => index % 128 % 14 === 0 && Math.floor(index / 128) % 16 === 0;
+  server.toggleWater = () => {
+    server.opens += 1;
+    if (!server.waterWorks) return;
+    server.water = !server.water;
+    const on = server.water;
+    setTimeout(() => {
+      for (let index = 0; index < plan.CELLS; index += 1) {
+        if (on && index < server.washLeaves) continue;
+        if (on) cells[index] = block('water').defaultState;
+        else if (cells[index] === block('water').defaultState) cells[index] = block('air').defaultState;
+      }
+    }, 10);
+  };
+  return server;
+}
+
+function connect(server) {
+  const bot = new EventEmitter();
+  const position = new Vec3(-68.5, 71, 0.5);
+  const items = () => server.inventory.slice(9, 45).filter(Boolean);
+  const put = item => {
+    const slot = [...Array(9).keys()].map(i => i + 36).concat([...Array(27).keys()].map(i => i + 9)).find(i => !server.inventory[i]);
+    server.inventory[slot] = Object.assign(item, { slot });
+  };
+  const indexOf = pos => {
+    const [x, z] = [pos.x - MIN.x, pos.z - MIN.z];
+    return x >= 0 && x < 128 && z >= 0 && z < 128 ? z * 128 + x : -1;
+  };
+  const stateAt = pos => pos.y === Y && indexOf(pos) >= 0 ? server.cells[indexOf(pos)] : block('air').defaultState;
+  let sneaking = false;
+  Object.assign(bot, {
+    registry, entity: { position, eyeHeight: 1.62 }, quickBarSlot: 0, usingHeldItem: false, currentWindow: null,
+    inventory: { slots: server.inventory, items, emptySlotCount: () => 36 - items().length },
+    supportFeature: name => name === 'blockPlaceHasInsideBlock',
+    world: { getColumnAt: () => ({}), getBlockStateId: stateAt },
+    blockAt(pos) {
+      let name = 'air';
+      if (key(pos) === key(POINTS.table)) name = 'cartography_table';
+      else if (key(pos) === key(POINTS.outputChest)) name = 'trapped_chest';
+      else if (server.containers.has(key(pos))) name = 'chest';
+      else if (pos.y === Y - 1) name = indexOf(pos) >= 0 && server.isDispenser(indexOf(pos)) ? 'dispenser' : 'obsidian';
+      else if (pos.y === Y && indexOf(pos) >= 0) name = registry.blocksByStateId[stateAt(pos)].name;
+      return { name, position: pos, boundingBox: name === 'air' ? 'empty' : 'block' };
+    },
+    async lookAt() {},
+    waitForTicks: ticks => new Promise(resolve => (ticks > 0 ? setImmediate(resolve) : resolve())),
+    setControlState(name, value) { if (name === 'sneak') sneaking = value; },
+    clearControlStates() {},
+    swingArm() {},
+    setQuickBarSlot(slot) { bot.quickBarSlot = slot; },
+    async equip(item) {
+      const target = 36 + bot.quickBarSlot;
+      const other = server.inventory[target];
+      const from = item.slot;
+      server.inventory[target] = Object.assign(item, { slot: target });
+      if (from !== target) server.inventory[from] = other && Object.assign(other, { slot: from });
+    },
+    async dig(target) {
+      server.broken = (server.broken || 0) + 1;
+      server.cells[indexOf(target.position)] = block('air').defaultState;
+    },
+    activateItem() {
+      bot.usingHeldItem = true;
+      const held = bot.heldItem;
+      assert.equal(held.name, 'map');
+      if (--held.count === 0) server.inventory[held.slot] = null;
+      const id = server.nextMap++;
+      setTimeout(() => put(mapItem(id)), 5);
+    },
+    closeWindow() { bot.currentWindow = null; server.closeWindow?.(); server.closeWindow = null; },
+    async clickWindow(slot, button, mode) {
+      if (mode === 2) {
+        const target = 36 + button;
+        const [a, b] = [server.inventory[slot], server.inventory[target]];
+        server.inventory[slot] = b && Object.assign(b, { slot });
+        server.inventory[target] = a && Object.assign(a, { slot: target });
+        return;
+      }
+      assert.equal(mode, 1);
+      server.shift(slot);
+    }
+  });
+  Object.defineProperty(bot, 'heldItem', { get: () => server.inventory[36 + bot.quickBarSlot] });
+
+  function open(pos) {
+    const here = key(pos);
+    const isTable = here === key(POINTS.table);
+    const store = isTable ? [null, null, null] : server.containers.get(here);
+    const size = store.length;
+    if (here === key(POINTS.outputChest)) server.toggleWater();
+    const window = { inventoryStart: size, inventoryEnd: size + 36, slots: [] };
+    const sync = () => {
+      window.slots = [...store, ...server.inventory.slice(9, 45)];
+      window.slots.forEach((item, slot) => { if (item) window.slots[slot] = Object.assign(Object.create(Object.getPrototypeOf(item)), item, { slot }); });
+    };
+    server.shift = slot => {
+      const own = slot >= size;
+      const item = own ? server.inventory[slot - size + 9] : store[slot];
+      if (!item) return;
+      if (own) {
+        const target = isTable ? (item.name === 'filled_map' ? 0 : 1) : store.findIndex(other => !other);
+        if (target < 0 || store[target]) return;
+        store[target] = item;
+        server.inventory[slot - size + 9] = null;
+      } else {
+        if (items().length >= 36) return;
+        store[slot] = null;
+        put(isTable && slot === 2 ? mapItem(server.nextMap++) : item);
+        if (isTable && slot === 2) { store[0] = null; if (--store[1].count === 0) store[1] = null; }
+      }
+      if (isTable) store[2] = store[0] && store[1] ? { ...store[0] } : null;
+      sync();
+    };
+    server.closeWindow = () => { if (isTable) for (const item of store.slice(0, 2)) if (item) put(item); };
+    sync();
+    bot.currentWindow = window;
+    bot.emit('windowOpen', window);
+  }
+
+  bot._client = new EventEmitter();
+  bot._client.write = (name, packet) => {
+    assert.equal(name, 'block_place');
+    const pos = packet.location;
+    if (server.containers.has(key(pos))) { setTimeout(() => open(pos), 2); return; }
+    const index = indexOf(pos);
+    assert.ok(index >= 0 && pos.y === Y - 1 && packet.direction === 1, `a click on the floor of the area, not ${key(pos)}`);
+    if (server.isDispenser(index) && !sneaking) { server.dispenserMenus += 1; return; }
+    const held = bot.heldItem;
+    const color = plan.carpetColor(held?.name);
+    setTimeout(() => {
+      if (color < 0 || server.refuse-- > 0 || server.cells[index] !== block('air').defaultState || held.count < 1) return;
+      assert.ok(Math.hypot(pos.x + 0.5 - position.x, pos.z + 0.5 - position.z) < 5, 'only cells in reach are clicked');
+      assert.ok(Math.abs(pos.x + 0.5 - position.x) >= 0.8 || Math.abs(pos.z + 0.5 - position.z) >= 0.8, 'never under the bot itself');
+      server.cells[index] = block(held.name).defaultState;
+      if (--held.count === 0) server.inventory[held.slot] = null;
+      server.placed += 1;
+      server.onPlaced?.();
+    }, server.lag);
+  };
+  // The map in hand shows what lies around, as the game draws it
+  server.sendMap = () => {
+    const id = bot.heldItem?.componentMap?.get('map_id')?.data;
+    if (id === undefined) return;
+    const data = Buffer.alloc(plan.CELLS);
+    for (let index = 0; index < plan.CELLS; index += 1) {
+      const color = plan.carpetColor(registry.blocksByStateId[server.cells[index]].name);
+      data[index] = (color < 0 ? 29 : plan.MAP_BASE_COLORS[color]) * 4 + 1;
+    }
+    bot._client.emit('map', { itemDamage: id, columns: 128, rows: 128, x: 0, y: 0, data });
+  };
+  return bot;
+}
+
+const walks = [];
+function navigatorOf(server) {
+  const move = (bot, x, y, z) => {
+    bot.entity.position.x = x + 0.5;
+    bot.entity.position.y = y;
+    bot.entity.position.z = z + 0.5;
+    walks.push([x, z]);
+    server.sendMap();
+  };
+  return {
+    async near(bot, pos) { move(bot, pos.x, pos.y, pos.z); },
+    async nearXZ(bot, pos) { move(bot, pos.x, Y + 1, pos.z); },
+    async toBlock(bot, pos) { move(bot, pos.x + 2, Y + 1, pos.z); }
+  };
+}
+
+const schematicOf = (...tiles) => ({ name: 'test', tilesX: tiles.length, tilesZ: 1, tiles });
+const tileText = colorAt => Array.from({ length: plan.CELLS }, (_, index) => colorAt(index % 128, Math.floor(index / 128))).join('');
+const CONFIG = {
+  start: { x: -64, y: Y, z: -64 }, end: { x: 63, y: Y, z: 63 }, blocksPerSecond: 20,
+  carpetChests: [POINTS.carpetsA, POINTS.carpetsB], mapChest: POINTS.mapChest, paneChest: POINTS.paneChest,
+  table: POINTS.table, outputChest: POINTS.outputChest
+};
+
+function fillChest(server, pos, name, stacks) {
+  const store = server.containers.get(key(pos));
+  for (let left = stacks; left > 0; left -= 1) store[store.findIndex(item => !item)] = stack(name, 64);
+}
+
+function make(server, logs, extra = {}) {
+  return createMapartist({
+    stateFile, navigator: navigatorOf(server), log: message => logs.push(message),
+    retryMs: 20, supplyRetryMs: 40, stallMs: 80, pollMs: 5, settleMs: 1, containerTimeoutMs: 300, drawTimeoutMs: 100, ...extra
+  });
+}
+
+async function until(check, what, logs, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${what}\n${logs.slice(-15).join('\n')}`);
+    await sleep(5);
+  }
+}
+
+(async () => {
+  try {
+    // Two maps in a row, with small islands of carpet so the test stays quick
+    const first = tileText((x, z) => x < 40 && z < 40 ? ((x >> 1) + z) % 5 === 0 ? 'e' : '0' : '.');
+    const second = tileText((x, z) => x > 100 && z > 100 ? 'b' : '.');
+    const server = createServer();
+    const logs = [];
+    fillChest(server, POINTS.carpetsA, 'white_carpet', 40);
+    fillChest(server, POINTS.carpetsB, 'red_carpet', 10);
+    fillChest(server, POINTS.carpetsB, 'blue_carpet', 14);
+    fillChest(server, POINTS.mapChest, 'map', 1);
+    fillChest(server, POINTS.paneChest, 'glass_pane', 1);
+    // Wrong carpets lie there already, and the server refuses a few placements
+    server.cells[0] = block('black_carpet').defaultState;
+    server.cells[128 * 100 + 5] = block('red_carpet').defaultState;
+    server.refuse = 2;
+    // The bot has something of its own with it, including another map
+    server.inventory[20] = Object.assign(mapItem(7), { slot: 20 });
+
+    let mapartist = make(server, logs);
+    assert.throws(() => mapartist.start(), /Upload a schematic/);
+    mapartist.setSchematic(schematicOf(first, second));
+    assert.throws(() => mapartist.start(), /Set the start corner/);
+    assert.throws(() => mapartist.configure({ start: { x: 0, y: 1, z: 0 }, end: { x: 5, y: 1, z: 5 } }), /exactly one map/);
+    mapartist.configure(CONFIG);
+    let bot = connect(server);
+    mapartist.attachBot(bot);
+    mapartist.start();
+    assert.throws(() => mapartist.configure({}), /Stop the Mapartist/);
+
+    // The connection drops in the middle of the build; a new process goes on
+    await until(() => server.placed > 300, 'the first carpets', logs);
+    mapartist.detachBot();
+    mapartist.dispose();
+    const before = server.placed;
+    mapartist = make(server, logs);
+    assert.equal(mapartist.getStatus().enabled, true, 'the job survives a restart');
+    bot = connect(server);
+    mapartist.attachBot(bot);
+    bot.emit('spawn');
+
+    // A restart right after the output chest was opened must not open it again
+    await until(() => mapartist.getStatus().stage === 'wash', 'the first map in the chest', logs);
+    assert.ok(server.placed > before);
+    assert.equal(server.opens, 1);
+    mapartist.detachBot();
+    mapartist = make(server, logs);
+    bot = connect(server);
+    mapartist.attachBot(bot);
+    bot.emit('spawn');
+
+    await until(() => mapartist.getStatus().stage === 'done', 'both maps', logs);
+    const status = mapartist.getStatus();
+    assert.equal(status.enabled, false);
+    assert.equal(status.running, false);
+    assert.equal(server.opens, 4, 'the output chest is opened twice per map: water on, water off');
+    assert.equal(server.water, false);
+    assert.equal(server.dispenserMenus, 0, 'carpets on dispensers are placed sneaking');
+    assert.equal(server.broken, 2, 'both wrong carpets were broken');
+    assert.ok(server.cells.every(state => state === block('air').defaultState), 'the platform is empty in the end');
+    const stored = server.containers.get(key(POINTS.outputChest)).filter(Boolean).map(item => item.componentMap.get('map_id').data);
+    assert.equal(stored.length + status.unstoredMaps, 2);
+    assert.ok(server.inventory.some(item => item?.componentMap?.get('map_id')?.data === 7), 'the map the bot came with stays with it');
+    assert.ok(!stored.includes(7));
+    assert.ok(walks.some(([x, z]) => x === -66 && z === -66) && walks.some(([x, z]) => x === 65 && z === 65), 'the lap runs outside the platform');
+    assert.ok(logs.some(line => /matches the schematic/.test(line)));
+
+    // Without red carpets the rest is built, and the bot waits instead of stopping
+    const poor = createServer();
+    const poorLogs = [];
+    fillChest(poor, POINTS.carpetsA, 'white_carpet', 3);
+    fs.rmSync(stateFile, { force: true });
+    const waiting = make(poor, poorLogs);
+    waiting.configure(CONFIG);
+    waiting.setSchematic(schematicOf(tileText((x, z) => z === 0 ? (x < 100 ? '0' : 'e') : '.')));
+    const poorBot = connect(poor);
+    waiting.attachBot(poorBot);
+    waiting.start();
+    await until(() => /no more red carpet/.test(waiting.getStatus().lastErrorMessage || ''), 'the shortage', poorLogs);
+    assert.equal(poor.placed, 100, 'everything else is in place');
+    assert.equal(waiting.getStatus().enabled, true);
+    fillChest(poor, POINTS.carpetsB, 'red_carpet', 1);
+    fillChest(poor, POINTS.mapChest, 'map', 1);
+    fillChest(poor, POINTS.paneChest, 'glass_pane', 1);
+    // Water that does not come is asked for again; carpets it leaves are broken
+    poor.waterWorks = false;
+    poor.washLeaves = 3;
+    await until(() => poor.opens >= 2, 'the second opening', poorLogs);
+    poor.waterWorks = true;
+    await until(() => waiting.getStatus().stage === 'done', 'the map after the shortage', poorLogs);
+    assert.equal(poor.broken, 3);
+    assert.equal(poor.water, false);
+    waiting.dispose();
+
+    // A block in the area is named, not built around
+    const blocked = createServer();
+    const blockedLogs = [];
+    blocked.cells[5] = block('stone').defaultState;
+    const stuck = make(blocked, blockedLogs);
+    stuck.start();
+    stuck.attachBot(connect(blocked));
+    stuck.onSpawn();
+    await until(() => /stone in the way at -59 70 -64/.test(stuck.getStatus().lastErrorMessage || ''), 'the block in the way', blockedLogs);
+    stuck.stop();
+    assert.equal(stuck.getStatus().enabled, false);
+    stuck.dispose();
+    console.log('Mapartist tests passed.');
+  } finally {
+    fs.rmSync(stateFile, { force: true });
+    fs.rmSync(`${stateFile}.tmp`, { force: true });
+  }
+})().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
