@@ -205,6 +205,7 @@ function createModulesForBot(context, {
   stoneMinerHooks = {},
   traderFactory = createTrader,
   mapartistFactory = createMapartist,
+  mapartistStorage = null,
   notify = null,
   systemLogger = null,
   obsidianState = null,
@@ -274,6 +275,7 @@ function createModulesForBot(context, {
   if (context.account?.role === MAPARTIST_ROLE) {
     modules.mapartist = mapartistFactory({
       stateFile: path.join(accountRoot, 'mapartist.json'),
+      storage: mapartistStorage,
       log: moduleLog('mapartist'),
       onChange: status => {
         // The last map is done: the module turns itself off

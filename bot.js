@@ -88,6 +88,7 @@ const { chooseObserver } = require('./features/serverObserver');
 const { createFollowFeature } = require('./features/follow');
 const { createStoneMiner } = require('./features/stoneMiner');
 const { createTrader } = require('./features/trader');
+const { createMapartistStorage, loadMapartistStates } = require('./features/mapartist/storage');
 const { GEMINI_API_KEY, GEMINI_MODEL, GEMINI_MODELS, askGemini, classifyGeminiError } = require('./features/gemini');
 const { createLogSwitches } = require('./features/logSwitches');
 const { createKillAuraFeature } = require('./features/killAura');
@@ -6780,7 +6781,12 @@ async function resetAccountRuntimeStatusesForBoot() {
       last_error=NULL,
       started_at=NULL,
       updated_at=NOW(),
-      status_payload=EXCLUDED.status_payload
+      -- The Mapartist may have to go on from its last published progress
+      status_payload=EXCLUDED.status_payload || CASE
+        WHEN jsonb_typeof(bot_account_runtime_state.status_payload#>'{modules,mapartist}')='object'
+        THEN jsonb_build_object('modules',jsonb_build_object('mapartist',bot_account_runtime_state.status_payload#>'{modules,mapartist}'))
+        ELSE '{}'::jsonb
+      END
   `);
 }
 
@@ -6788,9 +6794,10 @@ async function initializeMultiAccountManager() {
   if (!pool || multiBotManager) return;
   multiAccountRegistry = new AccountRegistry(new AccountRepository(pool));
   const accounts = await multiAccountRegistry.load();
-  const [killAuraStatesResult, managedFarmStates] = await Promise.all([
+  const [killAuraStatesResult, managedFarmStates, mapartistStates] = await Promise.all([
     pool.query('SELECT account_id,desired_enabled,selected_mobs,attack_range,criticals_enabled FROM kill_aura_state'),
-    loadManagedFarmStates(pool)
+    loadManagedFarmStates(pool),
+    loadMapartistStates(pool)
   ]);
   const killAuraStates = new Map(killAuraStatesResult.rows.map(row => [
     row.account_id,
@@ -6817,6 +6824,10 @@ async function initializeMultiAccountManager() {
           .catch(error => console.error(`[Obsidian Stats] ${label} failed for ${account.displayName}:`, error.message));
         return managedFarmWriteQueue;
       };
+      const mapartistStorage = createMapartistStorage(pool, account.id, {
+        initial: mapartistStates.get(account.id) || null,
+        onError: error => console.error(`[Mapartist] Could not save the progress of ${account.displayName}:`, error.message)
+      });
       runtime = new MinecraftBotRuntime({
         account,
         authCacheRoot: MINECRAFT_PROFILES_FOLDER,
@@ -6836,7 +6847,8 @@ async function initializeMultiAccountManager() {
             ...entry,
             accountId: account.id
           }),
-          stoneMinerHooks: stoneMinerStatsHooks(account.id, account.displayName)
+          stoneMinerHooks: stoneMinerStatsHooks(account.id, account.displayName),
+          mapartistStorage
         },
         killAuraFactory: () => createKillAuraFeature({
           attackRange: killAuraStates.get(account.id)?.attackRange,
@@ -6858,7 +6870,7 @@ async function initializeMultiAccountManager() {
       });
       // Shutdown waits for this queue after the runtime has published its
       // paused physical loop while preserving desired_enabled=true for resume.
-      runtime.flushFarmPersistence = () => managedFarmWriteQueue;
+      runtime.flushFarmPersistence = () => Promise.all([managedFarmWriteQueue, mapartistStorage.flush()]);
       runtime.obsidianFarm.configureRuntime({
         onMined: () => enqueueManagedFarmWrite('Mining persistence', () => recordManagedObsidianMined(pool, account.id)),
         onPickaxeRetired: details => enqueueManagedFarmWrite('Pickaxe persistence', () => recordManagedPickaxeRetired(pool, account.id, details)),

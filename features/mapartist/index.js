@@ -5,7 +5,8 @@
  * each into a locked map. A schematic of several maps is built tile by tile on
  * the same platform. The stages of one tile:
  *
- *   build    carpets are fetched from the chests as they run out and placed in
+ *   build    the bot looks at the whole area first and goes on from what stands
+ *            there; carpets are fetched from the chests as they run out and placed in
  *            a snake of small patches; every cell is read back from the world,
  *            wrong carpets are broken and placed again
  *   draw     an empty map is used in the area and held on a lap around it; the
@@ -56,12 +57,16 @@ const PLACE_REACH = 4.4;
 // Placements waiting for the server's answer at once
 const MAX_IN_FLIGHT = 4;
 const PLACE_ANSWER_MS = 1_500;
-const MAX_PLACE_ATTEMPTS = 4;
+const MAX_PLACE_ATTEMPTS = 6;
+const STANDING_EYE = 1.62;
+const SNEAKING_EYE = 1.27;
 // For empty maps and glass panes, which stay with the bot between tiles, and
 // the map being drawn
 const RESERVED_SLOTS = 3;
 const MAX_PICTURES = 64;
 const SAVE_EVERY_MS = 30_000;
+// Fewer carpets than this do not tell which map they belong to
+const MIN_STANDING = 64;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const key = pos => `${pos.x} ${pos.y} ${pos.z}`;
@@ -83,6 +88,14 @@ function setSneak(current, sneaking) {
   current._client.write('entity_action', {
     entityId: current.entity.id, actionId: sneaking ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
   });
+}
+
+const eyeHeight = current => current.getControlState('sneak') ? SNEAKING_EYE : current.entity.eyeHeight || STANDING_EYE;
+
+// mineflayer always looks from the height of a standing player. Sneaking, the
+// eyes are lower, and the look would land short of the block that is clicked
+function lookAtPoint(current, point) {
+  return current.lookAt(point.offset(0, (current.entity.eyeHeight || STANDING_EYE) - eyeHeight(current), 0), true);
 }
 
 function supplyError(message) {
@@ -167,7 +180,7 @@ function normalizeConfig(input = {}, previous = {}) {
 }
 
 function createMapartist({
-  stateFile = null, log = () => {}, onChange = () => {}, navigator = createNavigator(),
+  stateFile = null, storage = null, log = () => {}, onChange = () => {}, navigator = createNavigator(),
   retryMs = 3_000, supplyRetryMs = 20_000, stallMs = 60_000, pollMs = 1_000, settleMs = 250,
   containerTimeoutMs = 5_000, drawTimeoutMs = 20_000
 } = {}) {
@@ -182,6 +195,8 @@ function createMapartist({
     enabled: Boolean(saved.job?.enabled),
     stage: STAGES.includes(saved.job?.stage) ? saved.job.stage : 'build',
     tile: Math.max(0, Number(saved.job?.tile) || 0),
+    // The schematic is new here: the platform may hold a later map of it
+    locate: Boolean(saved.job?.locate),
     // The map being drawn, and the ids of the maps the bot had before it
     mapId: saved.job?.mapId ?? null,
     knownMaps: Array.isArray(saved.job?.knownMaps) ? saved.job.knownMaps : [],
@@ -198,7 +213,7 @@ function createMapartist({
   let lastErrorMessage = null;
   let sessionStartedAt = null;
   let sessionCarpets = 0;
-  let lastSavedAt = 0;
+  let lastSavedAt = Number(saved.savedAt) || 0;
   // What readPlatform found around the area, and which of the plain chests
   // turned out to hold the maps and the panes
   let found = null;
@@ -216,17 +231,40 @@ function createMapartist({
   // ---------- State
 
   function loadState() {
-    if (!stateFile) return {};
-    try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { return {}; }
+    let local = {};
+    if (stateFile) try { local = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch {}
+    const stored = storage?.initial;
+    return stored && (!local.job || (Number(stored.savedAt) || 0) > (Number(local.savedAt) || 0))
+      ? { ...stored, schematic: stored.schematic || (local.schematic?.id === stored.schematicId ? local.schematic : null) }
+      : local;
+  }
+
+  // The process this one replaces may have gone on until this bot logged in
+  async function takeOver() {
+    if (!storage) return;
+    try {
+      const stored = await storage.load();
+      if (!stored || !(Number(stored.savedAt) > lastSavedAt)) return;
+      const next = stored.schematic ? checkSchematic(stored.schematic) : schematic;
+      if ((next?.id || null) !== (stored.schematicId || null)) return;
+      config = normalizeConfig(stored.config || {});
+      schematic = next;
+      Object.assign(job, stored.job);
+      lastSavedAt = Number(stored.savedAt);
+      log(`[Mapartist] Goes on from the saved progress: map ${job.tile + 1}, ${job.stage}.`);
+    } catch (error) {
+      log(`[Mapartist] Could not read the saved progress from the database: ${error.message}`, 'warn');
+    }
   }
 
   // Written aside and renamed: a crash in between must not lose the stage
   function saveState() {
-    lastSavedAt = Date.now();
+    lastSavedAt = Math.max(Date.now(), lastSavedAt + 1);
+    storage?.save({ savedAt: lastSavedAt, config, job: JSON.parse(JSON.stringify(job)), schematicId: schematic?.id || null });
     if (!stateFile) return;
     try {
       fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-      fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify({ config, job, schematic }), 'utf8');
+      fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify({ savedAt: lastSavedAt, config, job, schematic }), 'utf8');
       fs.renameSync(`${stateFile}.tmp`, stateFile);
     } catch (error) {
       log(`[Mapartist] Could not save state: ${error.message}`, 'error');
@@ -290,14 +328,15 @@ function createMapartist({
     assertStopped();
     schematic = checkSchematic(input);
     log(`[Mapartist] New schematic "${schematic.name}": ${schematic.tilesX}x${schematic.tilesZ} maps.`);
-    return reset();
+    return reset({ locate: true });
   }
 
   /** Back to the first tile. Maps already locked are still put away. */
-  function reset() {
+  function reset({ locate = false } = {}) {
     assertStopped();
     job.stage = 'build';
     job.tile = 0;
+    job.locate = locate;
     job.mapId = null;
     progress = { placed: 0, total: 0 };
     saveState();
@@ -318,7 +357,7 @@ function createMapartist({
     missingColors.clear();
     chestStock.clear();
     saveState();
-    if (bot?.entity && !running) startLoop();
+    if (bot?.entity && !running) startLoop({ fresh: true });
     notifyChange();
     return getStatus();
   }
@@ -332,7 +371,7 @@ function createMapartist({
   }
 
   function onBotSpawn() {
-    if (job.enabled && !running && bot?.entity) startLoop();
+    if (job.enabled && !running && bot?.entity && !setupProblem()) startLoop();
   }
 
   function attachBot(nextBot) {
@@ -358,8 +397,8 @@ function createMapartist({
     return getStatus();
   }
 
+  // Saves nothing: the process that replaces this one may be further already
   function dispose() {
-    saveState();
     detachBot();
   }
 
@@ -389,7 +428,7 @@ function createMapartist({
     phase = 'idle';
   }
 
-  function startLoop() {
+  function startLoop({ fresh = false } = {}) {
     const own = ++generation;
     const current = bot;
     running = true;
@@ -397,15 +436,23 @@ function createMapartist({
     sessionStartedAt = new Date().toISOString();
     const context = {
       current,
-      area: areaOf(config),
+      area: null,
       active: () => own === generation && running && bot === current && Boolean(current?.entity)
     };
-    log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
-    loopDone = loop(context).catch(error => log(`[Mapartist] Loop crashed: ${error.message}`, 'error'));
+    loopDone = loop(context, fresh).catch(error => log(`[Mapartist] Loop crashed: ${error.message}`, 'error'));
   }
 
-  async function loop(context) {
+  async function loop(context, fresh) {
     const { current, active } = context;
+    if (!fresh) await takeOver();
+    if (!active()) return;
+    if (!job.enabled) {
+      haltLoop();
+      notifyChange();
+      return;
+    }
+    context.area = areaOf(config);
+    log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
     if (typeof current.waitForChunksToLoad === 'function') {
       await Promise.race([Promise.resolve(current.waitForChunksToLoad()).catch(() => {}), sleep(15_000)]);
     }
@@ -717,14 +764,56 @@ function createMapartist({
     return false;
   }
 
+  // Before the first carpet: walks around the area until every cell was seen,
+  // so that the build goes on from what stands there. Kept over retries
+  async function surveyArea(context) {
+    const view = watchArea(context);
+    view.look();
+    if (view.unseen()) {
+      phase = 'checking';
+      notifyChange();
+      await lap(context, () => !view.unseen());
+    }
+    if (!context.active()) return;
+    if (job.locate) {
+      job.tile = standingTile(view.cells);
+      job.locate = false;
+      saveState();
+      if (job.tile) log(`[Mapartist] The carpets on the platform belong to map ${job.tile + 1}: going on with that one.`);
+    }
+    const tile = decodeTile(schematic.tiles[job.tile]);
+    const sum = check => tile.reduce((total, color, index) => total + (check(color, view.cells[index]) ? 1 : 0), 0);
+    log(`[Mapartist] Checked the platform: ${sum((color, cell) => color >= 0 && cell === color)} of ${sum(color => color >= 0)} carpets of map ${job.tile + 1} are in place, ${sum((color, cell) => cell >= 0 && cell !== color)} are wrong.`);
+    context.view = view;
+  }
+
+  // The map nearly all carpets on the platform fit, or else the first one
+  function standingTile(cells) {
+    const standing = [...cells.keys()].filter(index => cells[index] >= 0);
+    if (standing.length < MIN_STANDING) return 0;
+    let best = 0;
+    let most = -1;
+    schematic.tiles.forEach((text, number) => {
+      const tile = decodeTile(text);
+      const fitting = standing.filter(index => cells[index] === tile[index]).length;
+      if (fitting > most) [best, most] = [number, fitting];
+    });
+    return most >= standing.length * 0.95 ? best : 0;
+  }
+
   async function build(context) {
     const { current, area, active } = context;
+    if (!context.view) await surveyArea(context);
+    if (!active()) return;
     const tile = decodeTile(schematic.tiles[job.tile]);
     const goal = index => tile[index] >= 0 ? tile[index] : AIR;
     // Patches with a cell the server refused, left for the end
     const refused = new Map();
     while (active()) {
-      const cells = readArea(context);
+      if (!context.view) await surveyArea(context);
+      if (!active()) return;
+      context.view.look();
+      const { cells } = context.view;
       let placed = 0;
       let total = 0;
       let wet = 0;
@@ -735,6 +824,7 @@ function createMapartist({
         }
         if (cells[index] === WATER) wet += 1;
         if (cells[index] === OTHER) {
+          context.view = null;
           const position = cellPosition(area, index);
           const name = current.blockAt(new Vec3(position.x, position.y, position.z))?.name;
           throw new Error(`There is ${name || 'a block'} in the way at ${key(position)}. Clear it, or check the height of the area.`);
@@ -743,6 +833,7 @@ function createMapartist({
       progress = { placed, total };
       if (Date.now() - lastSavedAt > SAVE_EVERY_MS) saveState();
       if (wet) {
+        context.view = null;
         await clearWater(context);
         continue;
       }
@@ -753,6 +844,7 @@ function createMapartist({
       if (!open.length && unfinished.length) throw refused.get(unfinished[0]);
       if (!open.length) {
         log(`[Mapartist] Map ${job.tile + 1}: all ${total} carpets are in place.`);
+        context.view = null;
         setStage('draw');
         return;
       }
@@ -957,10 +1049,30 @@ function createMapartist({
 
   // The nearest point of a cell's floor to the bot's eye
   function aimAtFloor(current, position) {
-    const eye = current.entity.position.offset(0, current.getControlState('sneak') ? 1.27 : current.entity.eyeHeight || 1.62, 0);
+    const eye = current.entity.position.offset(0, eyeHeight(current), 0);
     const near = (value, low) => Math.max(low + 0.2, Math.min(low + 0.8, value));
     const point = new Vec3(near(eye.x, position.x), position.y, near(eye.z, position.z));
     return { point, distance: eye.distanceTo(point) };
+  }
+
+  // Another way onto a floor that opens when clicked: against the side of a
+  // carpet lying behind the cell, seen from the bot. Null without such a carpet
+  function aimAtNeighbour(context, index) {
+    const { current, area } = context;
+    const position = cellPosition(area, index);
+    const eye = current.entity.position.offset(0, eyeHeight(current), 0);
+    const [dx, dz] = [position.x + 0.5 - eye.x, position.z + 0.5 - eye.z];
+    const sides = [[Math.sign(dx), 0, Math.abs(dx)], [0, Math.sign(dz), Math.abs(dz)]].sort((a, b) => b[2] - a[2]);
+    for (const [sx, sz] of sides) {
+      const [x, z] = [index % MAP_SIZE + sx, Math.floor(index / MAP_SIZE) + sz];
+      if ((!sx && !sz) || x < 0 || z < 0 || x >= MAP_SIZE || z >= MAP_SIZE) continue;
+      if (readCell(context, z * MAP_SIZE + x) < 0) continue;
+      const block = current.blockAt(new Vec3(area.minX + x, area.y, area.minZ + z));
+      const cursor = new Vec3(sx ? (sx > 0 ? 0 : 1) : 0.5, 0.03, sz ? (sz > 0 ? 0 : 1) : 0.5);
+      const point = block.position.plus(cursor);
+      if (eye.distanceTo(point) <= PLACE_REACH) return { block, direction: new Vec3(-sx, 0, -sz), cursor, point };
+    }
+    return null;
   }
 
   // The server refuses a carpet where a player stands
@@ -1071,13 +1183,17 @@ function createMapartist({
         setSneak(current, sneak);
         await current.waitForTicks(2);
       }
-      const { point } = aimAtFloor(current, position);
-      await current.lookAt(point, true);
+      const { point: onFloor } = aimAtFloor(current, position);
+      const aim = (sneak && attempts.get(next) % 2 && aimAtNeighbour(context, next))
+        || { block: floor, direction: new Vec3(0, 1, 0), cursor: onFloor.minus(floor.position), point: onFloor };
+      await lookAtPoint(current, aim.point);
       await current.waitForTicks(1);
       if (!active()) return;
       if (carpetColor(current.heldItem?.name) !== color) continue;
-      sendContainerClick(current, floor, new Vec3(0, 1, 0), point.minus(floor.position));
+      sendContainerClick(current, aim.block, aim.direction, aim.cursor);
       pending.set(next, Date.now());
+      // Stays down until the answer
+      if (sneak) await waitFor(() => !active() || readCell(context, next) !== AIR, PLACE_ANSWER_MS);
       if (ticks > 1) await current.waitForTicks(ticks - 1);
     }
   }
@@ -1292,6 +1408,7 @@ function createMapartist({
   function watchArea(context) {
     const seen = new Int8Array(CELLS).fill(UNKNOWN);
     const view = {
+      cells: seen,
       waterCame: false,
       look() {
         for (let index = 0; index < CELLS; index += 1) {

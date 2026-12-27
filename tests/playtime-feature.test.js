@@ -288,7 +288,7 @@ async function run() {
     'redeploy shutdown must protect the primary farm while preserving its resume intent');
   assert.match(botSource, /ensureObsidianFarmRunning\(createdBot[\s\S]*?!obsidianStats\.desiredEnabled[\s\S]*?setProtectionLeverState\(false\)[\s\S]*?farm\.prepareStart\(createdBot\)[\s\S]*?farm\.resume\(createdBot, farmNotification\)/,
     'the primary farm must reopen its lever and resume after the replacement process reconnects');
-  assert.match(botSource, /runtime\.flushFarmPersistence = \(\) => managedFarmWriteQueue[\s\S]*?managedPersistence[\s\S]*?context\.flushFarmPersistence\(\)/,
+  assert.match(botSource, /runtime\.flushFarmPersistence = \(\) => Promise\.all\(\[managedFarmWriteQueue, mapartistStorage\.flush\(\)\]\)[\s\S]*?managedPersistence[\s\S]*?context\.flushFarmPersistence\(\)/,
     'redeploy shutdown must flush the preserved resume intent for managed farms');
   assert.match(botSource, /SHUTDOWN_FARM_SETTLE_MS = 3_000[\s\S]*?farmSettlePromise[\s\S]*?sleep\(SHUTDOWN_FARM_SETTLE_MS\)[\s\S]*?await Promise\.all\(\[managedPersistencePromise, farmSettlePromise\]\)[\s\S]*?safelyCloseMinecraftBot\(bot, 'Process shutdown'\)/,
     'protected farm levers must remain engaged for at least three seconds before Minecraft disconnects');

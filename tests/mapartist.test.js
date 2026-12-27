@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { Vec3 } = require('vec3');
 const { createMapartist } = require('../features/mapartist');
+const { createMapartistStorage, loadMapartistStates } = require('../features/mapartist/storage');
 const plan = require('../features/mapartist/plan');
 
 const registry = require('minecraft-data')('1.21.4');
@@ -89,6 +90,7 @@ function connect(server) {
   // The server's own idea of it: a 1.21.4 one goes by entity_action only
   let sneaking = false;
   const controls = { sneak: false };
+  let look = null;
   Object.assign(bot, {
     registry, entities: server.entities,
     async tossStack(item) {
@@ -100,7 +102,7 @@ function connect(server) {
     inventory: { slots: server.inventory, items, emptySlotCount: () => 36 - items().length },
     supportFeature: name => registry.supportFeature(name),
     getControlState: name => name === 'sneak' && controls.sneak,
-    world: { getColumnAt: () => ({}), getBlockStateId: stateAt },
+    world: { getColumnAt: pos => Math.max(Math.abs(pos.x - position.x), Math.abs(pos.z - position.z)) <= (server.view || Infinity) ? {} : null, getBlockStateId: stateAt },
     blockAt(pos) {
       let name = 'air';
       if (key(pos) === key(POINTS.table)) name = 'cartography_table';
@@ -110,7 +112,7 @@ function connect(server) {
       else if (pos.y === Y && indexOf(pos) >= 0) name = registry.blocksByStateId[stateAt(pos)].name;
       return { name, position: pos, boundingBox: name === 'air' ? 'empty' : 'block' };
     },
-    async lookAt() {},
+    async lookAt(point) { look = point.minus(position.offset(0, 1.62, 0)).unit(); },
     waitForTicks: ticks => new Promise(resolve => (ticks > 0 ? setImmediate(resolve) : resolve())),
     setControlState(name, value) { controls[name] = value; },
     clearControlStates() {},
@@ -195,9 +197,19 @@ function connect(server) {
     assert.equal(name, 'block_place');
     const pos = packet.location;
     if (server.containers.has(key(pos))) { setTimeout(() => open(pos), 2); return; }
-    const index = indexOf(pos);
-    assert.ok(index >= 0 && pos.y === Y - 1 && packet.direction === 1, `a click on the floor of the area, not ${key(pos)}`);
-    if (server.isDispenser(index) && !sneaking) { server.dispenserMenus += 1; return; }
+    // A click counts only where the player really looks
+    const eye = position.offset(0, sneaking ? 1.27 : 1.62, 0);
+    const aim = pos.offset(packet.cursorX, packet.cursorY, packet.cursorZ).minus(eye).unit();
+    assert.ok(aim.distanceTo(look) < 0.001, `the bot looks at what it clicks at ${key(pos)}`);
+    let index = indexOf(pos);
+    const onSide = pos.y === Y;
+    if (onSide) {
+      assert.ok(plan.carpetColor(registry.blocksByStateId[server.cells[index]].name) >= 0, 'a side click needs a carpet');
+      index += { 2: -128, 3: 128, 4: -1, 5: 1 }[packet.direction];
+      server.sideClicks = (server.sideClicks || 0) + 1;
+    } else assert.ok(index >= 0 && pos.y === Y - 1 && packet.direction === 1, `a click on the floor of the area, not ${key(pos)}`);
+    if (!onSide && index === server.stubborn) return;
+    if (!onSide && server.isDispenser(index) && !sneaking) { server.dispenserMenus += 1; return; }
     const held = bot.heldItem;
     const color = plan.carpetColor(held?.name);
     setTimeout(() => {
@@ -344,6 +356,89 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     assert.ok(walks.some(([x, z]) => x === -66 && z === -66) && walks.some(([x, z]) => x === 65 && z === 65), 'the lap runs outside the platform');
     assert.ok(logs.some(line => /matches the schematic/.test(line)));
 
+    // A redeploy that loses the file and overlaps with the old process: the
+    // new one starts from an older copy and takes the newer stage at login
+    {
+      const db = { state: null, savedAt: 0 };
+      const pool = { async query(sql, [, state, savedAt] = []) {
+        await sleep(1);
+        if (/^INSERT/.test(sql)) {
+          if (!db.state || db.savedAt <= savedAt) Object.assign(db, { state: JSON.parse(state), savedAt });
+          return { rows: [] };
+        }
+        return { rows: [{ account_id: 'a', state: db.state, id: 9, name: 'test', tiles_x: 1, tiles_z: 1, tiles: [first] }] };
+      } };
+      const moved = createServer();
+      const movedLogs = [];
+      fillChest(moved, POINTS.carpetsA, 'white_carpet', 40);
+      fillChest(moved, POINTS.carpetsB, 'red_carpet', 10);
+      fillChest(moved, POINTS.mapChest, 'map', 1);
+      fillChest(moved, POINTS.paneChest, 'glass_pane', 1);
+      const old = make(moved, movedLogs, { stateFile: null, storage: createMapartistStorage(pool, 'a') });
+      old.configure(CONFIG);
+      old.setSchematic({ ...schematicOf(first), id: 9 });
+      old.attachBot(connect(moved));
+      old.start();
+      await until(() => moved.placed > 100, 'the old process building', movedLogs);
+      const initial = (await loadMapartistStates(pool)).get('a');
+      assert.equal(initial.job.stage, 'build');
+      const next = make(moved, movedLogs, { stateFile: null, storage: createMapartistStorage(pool, 'a', { initial }) });
+      assert.equal(next.getStatus().enabled, true);
+      await until(() => old.getStatus().stage === 'wash' && !old.getStatus().unstoredMaps, 'the old process storing the map', movedLogs);
+      old.detachBot();
+      assert.equal(moved.opens, 1);
+      const nextBot = connect(moved);
+      next.attachBot(nextBot);
+      nextBot.emit('spawn');
+      await until(() => next.getStatus().stage === 'done', 'the new process finishing', movedLogs);
+      assert.equal(moved.opens, 2, 'the new process knew that the map was stored');
+      assert.equal(next.getStatus().totalMaps, 1);
+      assert.equal(next.getStatus().schematicId, '9');
+      await until(() => db.state.job.enabled === false, 'the finished state in the database', movedLogs);
+    }
+
+    // Nothing is saved but the schematic, and the far end of the platform is
+    // out of sight: the bot looks around first and goes on with what stands
+    {
+      const half = createServer();
+      const halfLogs = [];
+      half.view = 70;
+      fillChest(half, POINTS.carpetsB, 'blue_carpet', 14);
+      let standing = 0;
+      for (let index = 0; index < plan.CELLS && standing < 680; index += 1) {
+        if (second[index] !== 'b') continue;
+        half.cells[index] = block('blue_carpet').defaultState;
+        standing += 1;
+      }
+      const looking = make(half, halfLogs, { stateFile: null });
+      looking.configure(CONFIG);
+      looking.setSchematic(schematicOf(first, second));
+      looking.attachBot(connect(half));
+      looking.start();
+      const total = [...second].filter(cell => cell === 'b').length;
+      await until(() => half.placed === total - 680, 'the rest of the second map', halfLogs);
+      await until(() => looking.getStatus().stage === 'draw', 'the finished second map', halfLogs);
+      assert.equal(looking.getStatus().tile, 1);
+      assert.equal(half.broken || 0, 0, 'nothing that stands is taken down');
+      assert.equal(half.placed, total - 680);
+      assert.ok(halfLogs.some(line => line.includes(`680 of ${total} carpets of map 2 are in place, 0 are wrong`)), halfLogs.join('\n'));
+      looking.stop();
+      // Reset asks for the first map, whatever stands there
+      looking.reset();
+      looking.start();
+      await until(() => halfLogs.some(line => /of map 1 are in place, 729 are wrong/.test(line)), 'the first map after a reset', halfLogs);
+      assert.equal(looking.getStatus().tile, 0);
+      looking.stop();
+      looking.dispose();
+
+      // The version before this one kept its progress in its status only
+      const published = { enabled: true, stage: 'build', tile: 1, totalMaps: 3, totalCarpets: 9, schematicId: '9', config: CONFIG };
+      const row = { account_id: 'a', state: null, published, id: 9, name: 'test', tiles_x: 2, tiles_z: 1, tiles: [first, second] };
+      const initial = (await loadMapartistStates({ query: async () => ({ rows: [row] }) })).get('a');
+      const adopted = make(half, halfLogs, { stateFile: null, storage: { initial, load: async () => initial, save() {} } }).getStatus();
+      assert.deepEqual([adopted.enabled, adopted.stage, adopted.tile, adopted.totalMaps, adopted.setupProblem], [true, 'build', 1, 3, null]);
+    }
+
     // Without red carpets the rest is built, and the bot waits instead of stopping
     const poor = createServer();
     const poorLogs = [];
@@ -392,6 +487,8 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     const floodedLogs = [];
     // One cell the server never accepts: everything else is still built
     flooded.refusedCell = 3;
+    // A dispenser that takes no carpet from above gets it from the side
+    flooded.stubborn = 14;
     flooded.water = true;
     flooded.cells.fill(block('water').defaultState);
     fillChest(flooded, POINTS.carpetsA, 'white_carpet', 1);
@@ -404,6 +501,7 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     await until(() => /does not accept a carpet at -61 70 -64/.test(drained.getStatus().lastErrorMessage || ''), 'the refused cell', floodedLogs);
     assert.equal(flooded.placed, 63, 'all the other cells, also those the bot stood on');
     assert.equal(flooded.dispenserMenus, 0);
+    assert.ok(flooded.sideClicks > 0);
     assert.equal(flooded.opens, 1);
     assert.equal(flooded.water, false);
     drained.stop();

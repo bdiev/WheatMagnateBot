@@ -16802,7 +16802,7 @@ const MAPARTIST_PLACES = [
 ];
 const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
 const MAPARTIST_PHASES = {
-  searching: 'Looking for the chests around the area', dropping: 'Throwing leftover carpets into the water',
+  searching: 'Looking for the chests around the area', checking: 'Checking what is already built', dropping: 'Throwing leftover carpets into the water',
   collecting: 'Picking up what the washed map left',
   walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
   locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
