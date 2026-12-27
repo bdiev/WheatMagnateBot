@@ -9,6 +9,7 @@ const { Vec3 } = require('vec3');
 const { createMapartist } = require('../features/mapartist');
 const { createMapartistStorage, loadMapartistStates } = require('../features/mapartist/storage');
 const plan = require('../features/mapartist/plan');
+const { readPlatform } = require('../features/mapartist/platform');
 
 const registry = require('minecraft-data')('1.21.4');
 const stateFile = path.join(os.tmpdir(), `mapartist-test-${process.pid}.json`);
@@ -437,6 +438,43 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       const initial = (await loadMapartistStates({ query: async () => ({ rows: [row] }) })).get('a');
       const adopted = make(half, halfLogs, { stateFile: null, storage: { initial, load: async () => initial, save() {} } }).getStatus();
       assert.deepEqual([adopted.enabled, adopted.stage, adopted.tile, adopted.totalMaps, adopted.setupProblem], [true, 'build', 1, 3, null]);
+    }
+
+    // A chest labelled after the start, and one without any label
+    {
+      const later = createServer();
+      const laterLogs = [];
+      later.labels.set('-70,72,0', 'white_carpet');
+      fillChest(later, POINTS.carpetsA, 'white_carpet', 1);
+      const searching = make(later, laterLogs, { stateFile: null });
+      searching.configure({ start: { x: 10, y: Y, z: 10 }, blocksPerSecond: 20 });
+      searching.setSchematic(schematicOf(tileText((x, z) => z === 0 && x < 80 ? '0' : z === 1 && x < 10 ? 'e' : '.')));
+      searching.attachBot(connect(later));
+      later.onPlaced = () => {
+        if (later.placed !== 20) return;
+        later.labels.set('-70,72,4', 'white_carpet');
+        fillChest(later, POINTS.carpetsB, 'white_carpet', 1);
+      };
+      fillChest(later, POINTS.paneChest, 'red_carpet', 1);
+      searching.start();
+      await until(() => searching.getStatus().stage === 'draw', 'carpets from the other chests', laterLogs);
+      assert.equal(later.placed, 90);
+      assert.equal(later.opens, 0, 'the chest that switches the water is never searched');
+      assert.ok(laterLogs.some(line => /-70 71 12 has no carpet on top/.test(line)), laterLogs.join('\n'));
+      searching.stop();
+      searching.dispose();
+    }
+
+    // What was seen before its chunk was unloaded is remembered
+    {
+      const seen = new Map();
+      const far = connect(createServer());
+      const area = { minX: MIN.x, minZ: MIN.z, y: Y };
+      assert.ok(readPlatform(far, area, seen).table);
+      far.world.getColumnAt = () => null;
+      assert.ok(readPlatform(far, area, seen).table);
+      assert.equal(readPlatform(far, area).table, null);
+      assert.ok(readPlatform(far, area).unseen > 0);
     }
 
     // Without red carpets the rest is built, and the bot waits instead of stopping

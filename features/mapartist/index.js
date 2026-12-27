@@ -65,6 +65,8 @@ const SNEAKING_EYE = 1.27;
 const RESERVED_SLOTS = 3;
 const MAX_PICTURES = 64;
 const SAVE_EVERY_MS = 30_000;
+// Chests without a label the bot looks into for a colour that ran out
+const MAX_LOOSE_CHESTS = 24;
 // Fewer carpets than this do not tell which map they belong to
 const MIN_STANDING = 64;
 
@@ -217,6 +219,9 @@ function createMapartist({
   // What readPlatform found around the area, and which of the plain chests
   // turned out to hold the maps and the panes
   let found = null;
+  // Columns around the area as last seen, for readPlatform
+  const columns = new Map();
+  let searchedAt = 0;
   let waterSwitched = false;
   let progress = { placed: 0, total: 0 };
   let stateCodes = null;
@@ -317,6 +322,7 @@ function createMapartist({
     assertStopped();
     config = normalizeConfig(input, config);
     found = null;
+    columns.clear();
     chestStock.clear();
     missingColors.clear();
     saveState();
@@ -351,6 +357,8 @@ function createMapartist({
     if (problem) throw new Error(problem);
     areaOf(config);
     found = null;
+    columns.clear();
+    searchedAt = 0;
     if (job.stage === 'done' || job.tile >= schematic.tiles.length) reset();
     job.enabled = true;
     lastErrorMessage = null;
@@ -574,14 +582,14 @@ function createMapartist({
   // Chests set by hand may hold any colour, the found ones hold their label's
   // Opening the one that switches the water is never a way to look for carpets
   const switchesWater = chest => [place('outputChest'), ...(found?.trappedChests || [])].some(other => other && key(other) === key(chest));
-  const carpetChests = () => [...config.carpetChests, ...(found?.carpetChests || [])].filter(chest => !switchesWater(chest));
+  const carpetChests = () => [...config.carpetChests, ...(found?.carpetChests || []), ...(found?.extraChests || [])].filter(chest => !switchesWater(chest));
 
   async function findPlatform(context) {
     const { current, area, active } = context;
     phase = 'searching';
     let seen = null;
     const look = () => {
-      seen = readPlatform(current, area);
+      seen = readPlatform(current, area, columns);
       const colors = new Set(seen.carpetChests.map(chest => chest.color));
       return Boolean((config.table || seen.table) && (config.outputChest || seen.outputChest)
         && (config.carpetChests.length || colors.size === COLORS.length));
@@ -599,6 +607,55 @@ function createMapartist({
     }
     log(`[Mapartist] Found ${found.carpetChests.length} carpet chests in ${new Set(found.carpetChests.map(chest => chest.color)).size} colours around the area.`);
     notifyChange();
+  }
+
+  /**
+   * A colour ran out in every chest known to hold it. Chests may have been
+   * added or labelled since, or stood out of sight, so the bot looks around
+   * again, and after that into the chests without a carpet on top.
+   * Returns whether there is another chest to take the colour from.
+   */
+  async function findMoreCarpets(context, absent) {
+    const { current, area, active } = context;
+    if (!found) await findPlatform(context);
+    if (!active()) return false;
+    const known = new Set(carpetChests().map(key));
+    const look = () => {
+      const seen = readPlatform(current, area, columns);
+      const { mapChest, paneChest, extraChests } = found;
+      found = { ...seen, table: seen.table || found.table, outputChest: seen.outputChest || found.outputChest, mapChest, paneChest, extraChests };
+      return found.unseen === 0;
+    };
+    const more = () => found.carpetChests.some(chest => absent.includes(chest.color) && !known.has(key(chest)) && !switchesWater(chest));
+    look();
+    if (more()) return true;
+    // A walk around everything, so not on every retry
+    if (Date.now() - searchedAt < supplyRetryMs * 15) return false;
+    searchedAt = Date.now();
+    phase = 'searching';
+    log(`[Mapartist] No ${absent.map(carpetName).join(', ').replaceAll('_', ' ')} in the known chests: looking for others around the area.`);
+    notifyChange();
+    if (found.unseen) await lap(context, () => look() || more());
+    if (!active()) return false;
+    if (more()) return true;
+    const from = current.entity.position.clone();
+    const far = chest => Math.hypot(chest.x - from.x, chest.y - from.y, chest.z - from.z);
+    const loose = found.looseChests.filter(chest => !switchesWater(chest) && !known.has(key(chest)))
+      .sort((a, b) => far(a) - far(b)).slice(0, MAX_LOOSE_CHESTS);
+    for (const position of loose) {
+      if (!active() || !found) return false;
+      try {
+        const has = await withWindow(context, position, isChest, 'chest', window =>
+          chestItems(window).some(item => absent.includes(carpetColor(item.name))));
+        if (!has) continue;
+        found.extraChests = [...(found.extraChests || []), position];
+        log(`[Mapartist] The chest at ${key(position)} has no carpet on top, but holds what is missing.`);
+        return true;
+      } catch (error) {
+        if (active()) log(`[Mapartist] ${error.message}`, 'warn');
+      }
+    }
+    return false;
   }
 
   // ---------- Containers
@@ -866,6 +923,11 @@ function createMapartist({
       }
       try {
         await workPatch(context, next, tile);
+        // Building goes on, so what was wrong before is over
+        if (lastErrorMessage && active()) {
+          lastErrorMessage = null;
+          notifyChange();
+        }
       } catch (error) {
         if (error.code !== 'MAPARTIST_REFUSED') throw error;
         refused.set(next, error);
@@ -997,13 +1059,18 @@ function createMapartist({
     const at = current.entity.position;
     const distance = pos => Math.hypot(pos.x - at.x, pos.z - at.z);
     const errors = [];
+    let remembered = false;
     for (const position of carpetChests().sort((a, b) => distance(a) - distance(b))) {
       if (!active()) return;
       const lack = lacking();
       if (!lack.size) break;
       const stock = chestStock.get(key(position));
-      if (position.color !== undefined && !lack.has(position.color)) continue;
-      if (stock && ![...lack.keys()].some(color => stock.get(color) > 0)) continue;
+      // A label may be wrong: what was seen inside counts more
+      if (!stock && position.color !== undefined && !lack.has(position.color)) continue;
+      if (stock && ![...lack.keys()].some(color => stock.get(color) > 0)) {
+        remembered = true;
+        continue;
+      }
       try {
         await withWindow(context, position, isChest, 'carpet chest', async window => {
           const held = color => chestItems(window).filter(item => carpetColor(item.name) === color);
@@ -1040,6 +1107,17 @@ function createMapartist({
     // A chest that did not open may hold the colour: that is not a shortage yet
     if (absent.length && errors.length) throw errors[0];
     if (absent.length) {
+      // Chests that were empty before may have been filled since: look again
+      if (remembered) {
+        chestStock.clear();
+        return;
+      }
+      const more = await findMoreCarpets(context, absent);
+      if (!active()) return;
+      if (more) {
+        chestStock.clear();
+        return;
+      }
       for (const color of absent) missingColors.set(color, Date.now() + supplyRetryMs * 3);
       chestStock.clear();
       log(`[Mapartist] No ${absent.map(carpetName).join(', ').replaceAll('_', ' ')} in the carpet chests; building on with the others.`, 'warn');
