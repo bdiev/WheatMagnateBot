@@ -360,9 +360,15 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     // A redeploy that loses the file and overlaps with the old process: the
     // new one starts from an older copy and takes the newer stage at login
     {
-      const db = { state: null, savedAt: 0 };
-      const pool = { async query(sql, [, state, savedAt] = []) {
+      const db = { state: null, savedAt: 0, archive: [], archiveDown: 1 };
+      const pool = { async query(sql, params = []) {
+        const [, state, savedAt] = params;
         await sleep(1);
+        if (/^INSERT INTO mapart_archive/.test(sql)) {
+          if (db.archiveDown-- > 0) throw new Error('no database');
+          db.archive.push(params);
+          return { rows: [], rowCount: 1 };
+        }
         if (/^INSERT/.test(sql)) {
           if (!db.state || db.savedAt <= savedAt) Object.assign(db, { state: JSON.parse(state), savedAt });
           return { rows: [] };
@@ -395,6 +401,11 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       assert.equal(moved.opens, 2, 'the new process knew that the map was stored');
       assert.equal(next.getStatus().totalMaps, 1);
       assert.equal(next.getStatus().schematicId, '9');
+      // The database refused it at first: the next process archived the map
+      assert.equal(db.archive.length, 1);
+      const [, run, schematicId, tile, map] = db.archive[0];
+      assert.deepEqual([run, schematicId, tile], [next.getStatus().run, '9', '0']);
+      assert.ok(JSON.parse(map).id >= 100 && JSON.parse(map).at);
       await until(() => db.state.job.enabled === false, 'the finished state in the database', movedLogs);
     }
 

@@ -199,6 +199,9 @@ function createMapartist({
     tile: Math.max(0, Number(saved.job?.tile) || 0),
     // The schematic is new here: the platform may hold a later map of it
     locate: Boolean(saved.job?.locate),
+    // One time this schematic is built, and its maps still to be archived
+    run: Number(saved.job?.run) || null,
+    unarchived: Array.isArray(saved.job?.unarchived) ? saved.job.unarchived : [],
     // The map being drawn, and the ids of the maps the bot had before it
     mapId: saved.job?.mapId ?? null,
     knownMaps: Array.isArray(saved.job?.knownMaps) ? saved.job.knownMaps : [],
@@ -295,7 +298,7 @@ function createMapartist({
   function getStatus() {
     return {
       enabled: job.enabled, desiredEnabled: job.enabled, running, phase, stage: job.stage,
-      tile: job.tile, tileCount: schematic?.tiles.length || 0, schematicName: schematic?.name || null, schematicId: schematic?.id || null,
+      run: job.run, tile: job.tile, tileCount: schematic?.tiles.length || 0, schematicName: schematic?.name || null, schematicId: schematic?.id || null,
       placed: progress.placed, total: progress.total,
       missing: [...missingColors.keys()].map(carpetName),
       totalMaps: job.totalMaps, totalCarpets: job.totalCarpets, sessionCarpets, sessionStartedAt,
@@ -343,6 +346,7 @@ function createMapartist({
     job.stage = 'build';
     job.tile = 0;
     job.locate = locate;
+    job.run = Date.now();
     job.mapId = null;
     progress = { placed: 0, total: 0 };
     saveState();
@@ -460,6 +464,7 @@ function createMapartist({
       return;
     }
     context.area = areaOf(config);
+    sendToArchive();
     log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
     if (typeof current.waitForChunksToLoad === 'function') {
       await Promise.race([Promise.resolve(current.waitForChunksToLoad()).catch(() => {}), sleep(15_000)]);
@@ -1376,6 +1381,31 @@ function createMapartist({
     setStage('lock');
   }
 
+  // ---------- Archive
+
+  function archiveMap(tile, mapId, at) {
+    if (storage?.archiveMap && schematic?.id) job.unarchived.push({ run: job.run, schematicId: schematic.id, tile, mapId, at });
+  }
+
+  // What the database did not take stays in the state for the next time
+  let sending = false;
+  async function sendToArchive() {
+    if (sending || !storage?.archiveMap) return;
+    sending = true;
+    try {
+      while (job.unarchived.length) {
+        const [entry] = job.unarchived;
+        if (!await storage.archiveMap(entry)) log(`[Mapartist] Map #${entry.mapId} is not in the archive: its schematic is gone.`, 'warn');
+        job.unarchived = job.unarchived.slice(1);
+        saveState();
+      }
+    } catch (error) {
+      log(`[Mapartist] The archive does not answer, the map is added later: ${error.message}`, 'warn');
+    } finally {
+      sending = false;
+    }
+  }
+
   // ---------- Lock
 
   async function lock(context) {
@@ -1384,8 +1414,15 @@ function createMapartist({
     const finish = id => {
       job.toStore.push(id);
       job.mapId = null;
+      if (!job.run) {
+        // Begun by a version without an archive: its maps are made, their numbers are not known
+        job.run = Date.now();
+        for (let tile = 0; tile < job.tile; tile += 1) archiveMap(tile, null, null);
+      }
+      archiveMap(job.tile, id, new Date().toISOString());
       log(`[Mapartist] Locked map #${id}.`);
       setStage('store');
+      sendToArchive();
     };
     if (!findMap(current, job.mapId)) {
       // Locking makes a new map: it may have been done right before a restart

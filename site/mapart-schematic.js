@@ -16,6 +16,12 @@ const COLORS = Object.freeze([
   'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'
 ]);
 
+// The colours carpets have on a map, as MAPARTIST_COLORS in public/app.js
+const RGB = Object.freeze([
+  0xdcdcdc, 0xba6d2c, 0x9941ba, 0x5884ba, 0xc5c52c, 0x6db015, 0xd06d8e, 0x414141,
+  0x848484, 0x416d84, 0x6d3699, 0x2c4199, 0x58412c, 0x586d2c, 0x842c2c, 0x151515
+]);
+
 const invalid = message => Object.assign(new Error(message), { statusCode: 400 });
 
 /** NBT as plain values; long arrays stay buffers, since they are bit fields. */
@@ -218,4 +224,22 @@ function parseMapartSchematic(file) {
   return { tilesX, tilesZ, tiles: tiles.map(tile => tile.toString('latin1')), counts };
 }
 
-module.exports = { COLORS, openSchematic, parseMapartSchematic, readBlocks };
+/** The picture of a schematic as raw RGBA, a pixel for each carpet. */
+function drawMapart({ tilesX, tilesZ, tiles }) {
+  const width = tilesX * MAP_SIZE;
+  const height = tilesZ * MAP_SIZE;
+  const data = Buffer.alloc(width * height * 4);
+  tiles.forEach((tile, number) => {
+    const left = (number % tilesX) * MAP_SIZE;
+    const top = Math.floor(number / tilesX) * MAP_SIZE;
+    for (let index = 0; index < tile.length; index += 1) {
+      const color = RGB[parseInt(tile[index], 16)];
+      if (color === undefined) continue;
+      const at = (top + (index >> 7)) * width + left + (index & 127);
+      data.writeUInt32BE(color * 256 + 255, at * 4);
+    }
+  });
+  return { width, height, data };
+}
+
+module.exports = { COLORS, RGB, drawMapart, openSchematic, parseMapartSchematic, readBlocks };

@@ -105,6 +105,59 @@ assert.match(server, /async function getMapartistState\(currentUser, url\) \{\s*
 assert.match(server, /'\/api\/mapartist\/schematic' && req\.method === 'POST'\) \{\s*assertBotOperator\(currentUser\);/);
 assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
 
+// ---------- The archive
+{
+  const { RGB, drawMapart } = require('../mapart-schematic');
+  const shown = [...app.slice(app.indexOf('const MAPARTIST_COLORS'), app.indexOf('const MAPARTIST_PLACES')).matchAll(/'#([0-9a-f]{6})'/g)].map(match => parseInt(match[1], 16));
+  assert.deepEqual([...RGB], shown, 'archived pictures have the colours of the preview');
+  const empty = '.'.repeat(128 * 128);
+  const picture = drawMapart({ tilesX: 2, tilesZ: 1, tiles: [empty, `e${empty.slice(1)}`] });
+  assert.deepEqual([picture.width, picture.height], [256, 128]);
+  assert.equal(picture.data.readUInt32BE(128 * 4), 0x842c2cff);
+  assert.equal(picture.data.readUInt32BE(0), 0, 'a cell without a carpet is clear');
+  assert.match(server, /async function getMapartArchive\(currentUser, url\) \{\s*assertDatabase\(\);\s*assertBotOperator\(currentUser\);/);
+  assert.match(server, /async function sendMapartPicture\(res, currentUser, id\) \{\s*assertDatabase\(\);\s*assertBotOperator\(currentUser\);/);
+  for (const id of app.match(/#mapart(?:Dialog|Archive)\w*/g)) assert.ok(html.includes(`id="${id.slice(1)}"`), `the page has ${id}`);
+  const scripts = [...app.matchAll(/loadMapartScript\('(\/[\w-]+\.js)\?v=\d+'\)/g)].map(match => match[1]);
+  assert.deepEqual(scripts.sort(), ['/mapart-image.js', '/mapart-render.js']);
+  for (const script of scripts) assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', script)), `${script} is served`);
+}
+
+// ---------- A picture becomes a schematic the server reads back
+{
+  const page = { TextEncoder };
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8'), page);
+  const { buildLitematic, matchCarpets } = page.mapartImage;
+  const { RGB } = require('../mapart-schematic');
+  const palette = RGB.map(color => [color >> 16, color >> 8 & 255, color & 255]);
+  const all = palette.map((_, color) => color);
+  // The colours of the carpets stay what they are, with any dithering
+  const [wide, high] = [256, 128];
+  const drawn = Uint8Array.from({ length: wide * high }, (_, index) => ((index % wide >> 4) + (Math.floor(index / wide) >> 4)) % 16);
+  const pixels = new Uint8ClampedArray(wide * high * 4);
+  drawn.forEach((color, index) => pixels.set([...palette[color], 255], index * 4));
+  for (const dither of ['none', 'smooth']) assert.deepEqual([...matchCarpets(pixels, wide, high, { palette, allowed: all, dither })], [...drawn], dither);
+  // Only allowed colours are used, and dithering keeps the average
+  const grey = new Uint8ClampedArray(128 * 128 * 4).fill(120);
+  for (const dither of ['none', 'smooth', 'pattern']) assert.ok(matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither }).every(color => color === 0 || color === 15));
+  const cells = matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither: 'smooth' });
+  const average = cells.reduce((sum, color) => sum + palette[color][0], 0) / cells.length;
+  assert.ok(Math.abs(average - 120) < 3, `dithered to ${average}`);
+  assert.throws(() => matchCarpets(grey, 128, 128, { palette, allowed: [] }), /at least one/);
+  const names = COLORS.map(color => `${color}_carpet`);
+  for (const [picture, width] of [[drawn, wide], [cells, 128]]) {
+    const { tilesX, tiles, counts } = parseMapartSchematic(zlib.gzipSync(buildLitematic(picture, width, 128, names, 'Закат')));
+    assert.equal(tilesX, width / 128);
+    assert.equal(counts.reduce((sum, count) => sum + count, 0), picture.length);
+    picture.forEach((color, index) => {
+      const x = index % width;
+      if (tiles[x >> 7][Math.floor(index / width) * 128 + (x & 127)] !== color.toString(16)) assert.fail(`cell ${index}`);
+    });
+  }
+  for (const id of app.match(/#mapartImage[A-Z]\w*/g)) assert.ok(html.includes(`id="${id.slice(1)}"`), `the converter has ${id}`);
+}
+
 // ---------- What the setup form sends
 const start = app.indexOf('const MAPARTIST_COLORS');
 const context = { state: { mapartistData: { config: {} }, mapartistDraft: null } };

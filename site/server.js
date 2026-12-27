@@ -21,7 +21,7 @@ const { EVENT_TYPES: PUSH_EVENT_TYPES, PUSH_TEST_TYPES, WebPushService } = requi
 const { buildPlayerMilestones } = require('./player-milestones');
 const { buildPlayerActivityPattern, resolveTimeZone } = require('./player-activity-pattern');
 const { KILL_AURA_MOBS, normalizeKillAuraTargets } = require('./kill-aura-catalog');
-const { parseMapartSchematic } = require('./mapart-schematic');
+const { drawMapart, parseMapartSchematic } = require('./mapart-schematic');
 const { isValidKillAuraRange, normalizeKillAuraRange } = require('./kill-aura-range');
 const { createResourceRequestService } = require('./resource-requests');
 const { createAreaExplorerService } = require('./area-explorer');
@@ -3956,6 +3956,39 @@ async function uploadMapartistSchematic(currentUser, body) {
   return { id: String(rows[0].id), name, tilesX: parsed.tilesX, tilesZ: parsed.tilesZ, command: queued?.command || null };
 }
 
+async function getMapartArchive(currentUser, url) {
+  assertDatabase();
+  assertBotOperator(currentUser);
+  const scoped = await scopedAccountRuntime(url, currentUser);
+  const accountId = scoped?.account?.id || DEFAULT_MINECRAFT_ACCOUNT_ID;
+  const { rows } = await pool.query(`SELECT id,run,name,tiles_x,tiles_z,maps,started_at,finished_at
+    FROM mapart_archive WHERE account_id=$1::uuid ORDER BY COALESCE(finished_at,started_at) DESC,id DESC LIMIT 200`, [accountId]);
+  return {
+    accountId,
+    maparts: rows.map(row => ({
+      id: String(row.id), run: Number(row.run), name: row.name, tilesX: row.tiles_x, tilesZ: row.tiles_z,
+      maps: Object.entries(row.maps || {}).map(([tile, map]) => ({ tile: Number(tile), id: map?.id ?? null, at: map?.at || null }))
+        .sort((a, b) => a.tile - b.tile),
+      startedAt: row.started_at, finishedAt: row.finished_at
+    }))
+  };
+}
+
+/** The picture of an archived map art. A record keeps its picture, so it may be cached for good. */
+async function sendMapartPicture(res, currentUser, id) {
+  assertDatabase();
+  assertBotOperator(currentUser);
+  const { rows } = await pool.query('SELECT tiles_x,tiles_z,tiles FROM mapart_archive WHERE id=$1::bigint', [id]);
+  if (!rows[0]) throw Object.assign(new Error('This map art is not in the archive.'), { statusCode:404 });
+  const { width, height, data } = drawMapart({ tilesX: rows[0].tiles_x, tilesZ: rows[0].tiles_z, tiles: rows[0].tiles });
+  const body = await require('sharp')(data, { raw: { width, height, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer();
+  res.writeHead(200, {
+    'Content-Type': 'image/png', 'Content-Length': body.length,
+    'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff'
+  });
+  res.end(body);
+}
+
 function normalizeTraderPosition(value, label) {
   const position = { x: Number(value?.x), y: Number(value?.y), z: Number(value?.z) };
   if (![position.x, position.y, position.z].every(coordinate => Number.isInteger(coordinate) && Math.abs(coordinate) <= 30_000_000)) {
@@ -7575,6 +7608,15 @@ async function handleApi(req, res, url) {
     }
     if (url.pathname === '/api/mapartist' && req.method === 'GET') {
       sendJson(res, 200, await getMapartistState(currentUser, url));
+      return;
+    }
+    if (url.pathname === '/api/mapartist/archive' && req.method === 'GET') {
+      sendJson(res, 200, await getMapartArchive(currentUser, url));
+      return;
+    }
+    const mapartPicture = /^\/api\/mapartist\/archive\/(\d{1,18})\.png$/.exec(url.pathname);
+    if (mapartPicture && req.method === 'GET') {
+      await sendMapartPicture(res, currentUser, mapartPicture[1]);
       return;
     }
     if (url.pathname === '/api/mapartist/schematic' && req.method === 'POST') {

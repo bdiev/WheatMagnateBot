@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=384">
+  <link rel="stylesheet" href="/styles.css?v=386">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -243,6 +243,57 @@
           <div id="playerSignsContent" class="player-signs-content"></div>
         </article>
       </div>
+      <dialog id="mapartImageDialog" class="mapart-dialog mapart-image-dialog" aria-labelledby="mapartImageTitle">
+        <div class="admin-player-actions-heading">
+          <div><p class="eyebrow">Mapartist</p><h2 id="mapartImageTitle">Picture to Map Art</h2></div>
+          <button id="mapartImageClose" class="ghost-button" type="button" aria-label="Close the converter">&times;</button>
+        </div>
+        <div class="mapart-image-layout">
+          <div class="mapart-image-view">
+            <div id="mapartImageFrame" class="mapart-image-frame">
+              <canvas id="mapartImagePreview" tabindex="0" role="img" aria-label="The picture in carpet colours"></canvas>
+              <span class="mapart-image-grid" aria-hidden="true"></span>
+            </div>
+            <p id="mapartImageStatus" class="mapart-dialog-meta" aria-live="polite"></p>
+          </div>
+          <div id="mapartImageForm" class="mapart-image-form">
+            <label class="account-field">Name<input id="mapartImageName" type="text" maxlength="120" autocomplete="off"></label>
+            <div class="mapart-image-size">
+              <label class="account-field">Maps wide<input id="mapartImageWide" type="number" inputmode="numeric" min="1" max="64" step="1"></label>
+              <label class="account-field">Maps high<input id="mapartImageHigh" type="number" inputmode="numeric" min="1" max="64" step="1"></label>
+            </div>
+            <div class="mapart-image-size">
+              <label class="account-field">Picture<select id="mapartImageFit"><option value="crop">Fill and crop</option><option value="whole">Whole picture</option><option value="stretch">Stretch</option></select></label>
+              <label class="account-field">Dithering<select id="mapartImageDither"><option value="smooth">Smooth</option><option value="pattern">Pattern</option><option value="none">None</option></select></label>
+            </div>
+            <label id="mapartImageBackgroundRow" class="account-field">Background<select id="mapartImageBackground"><option value="#ffffff">White</option><option value="#000000">Black</option><option value="#808080">Gray</option></select></label>
+            <label id="mapartImageZoomRow" class="mapart-slider"><span>Zoom</span><input id="mapartImageZoom" type="range" min="1" max="5" step="0.1" value="1"></label>
+            <label class="mapart-slider"><span>Brightness</span><input id="mapartImageBrightness" type="range" min="-100" max="100" step="5" value="0"></label>
+            <label class="mapart-slider"><span>Contrast</span><input id="mapartImageContrast" type="range" min="-100" max="100" step="5" value="0"></label>
+            <label class="mapart-slider"><span>Saturation</span><input id="mapartImageSaturation" type="range" min="-100" max="100" step="5" value="0"></label>
+            <fieldset class="mapart-image-colors"><legend>Carpets to use</legend><div id="mapartImageColors"></div></fieldset>
+          </div>
+        </div>
+        <div class="mapart-dialog-actions">
+          <button id="mapartImageUse" class="trader-primary-button" type="button">Send to Bot</button>
+          <button id="mapartImageDownload" class="ghost-button" type="button">Download .litematic</button>
+          <button id="mapartImageReset" class="ghost-button" type="button">Reset</button>
+        </div>
+      </dialog>
+      <dialog id="mapartDialog" class="mapart-dialog" aria-labelledby="mapartDialogName">
+        <div class="admin-player-actions-heading">
+          <div><p class="eyebrow">Archive</p><h2 id="mapartDialogName"></h2></div>
+          <button id="mapartDialogClose" class="ghost-button" type="button" aria-label="Close the map art" autofocus>&times;</button>
+        </div>
+        <img id="mapartDialogImage" class="mapart-dialog-image" src="" alt="">
+        <p id="mapartDialogMeta" class="mapart-dialog-meta"></p>
+        <div class="mapart-dialog-actions">
+          <button id="mapartDialogRender" class="ghost-button" type="button">Download PNG</button>
+          <a id="mapartDialogPicture" class="mapart-dialog-link" href="" download>Picture only</a>
+        </div>
+        <p id="mapartDialogStatus" class="mapart-dialog-meta" aria-live="polite"></p>
+        <div id="mapartDialogMaps" class="mapart-dialog-maps"></div>
+      </dialog>
       <dialog id="adminPlayerActionsDialog" class="admin-player-actions-dialog" aria-labelledby="adminPlayerActionsTitle">
         <div class="admin-player-actions-heading">
           <div><p class="eyebrow">Player actions</p><h2 id="adminPlayerActionsTitle"></h2></div>
@@ -1055,7 +1106,14 @@
       </section>
 
       <section id="tab-mapartist" class="tab-panel" data-panel="mapartist" data-trader-state="stopped">
-        <section class="panel trader-hero" aria-labelledby="mapartistState">
+        <section class="panel trader-hero mapartist-hero" aria-labelledby="mapartistState">
+          <div class="mapartist-stage">
+            <div id="mapartistPicture" class="mapartist-picture" hidden>
+              <canvas id="mapartistPreview" class="mapartist-preview" role="img" aria-label="The map art"></canvas>
+              <div id="mapartistTiles" class="mapartist-tiles"></div>
+            </div>
+            <div id="mapartistNoPicture" class="mapartist-no-picture"><img src="/items/Map.png" alt=""><span>No schematic yet</span></div>
+          </div>
           <div class="trader-hero-main">
             <div class="trader-hero-head">
               <span class="trader-hero-icon" aria-hidden="true"><img src="/items/Filled_Map.png" alt=""></span>
@@ -1064,8 +1122,13 @@
                 <div class="trader-state-value"><i aria-hidden="true"></i><strong id="mapartistState">-</strong></div>
               </div>
             </div>
+            <h2 id="mapartistName" class="mapartist-name" hidden></h2>
             <p id="mapartistStatus" class="trader-hero-status" aria-live="polite">Builds map arts from a schematic.</p>
-            <progress id="mapartistProgress" class="mapartist-progress" max="1" value="0" aria-label="Carpets placed"></progress>
+            <div id="mapartistProgressRow" class="mapartist-progress-row" hidden>
+              <progress id="mapartistProgress" class="mapartist-progress" max="1" value="0" aria-label="Carpets placed"></progress>
+              <strong id="mapartistPercent">0%</strong>
+              <small id="mapartistCount"></small>
+            </div>
             <ol id="mapartistPhases" class="trader-phases" aria-label="Making one map">
               <li data-mapartist-step="build"><span class="trader-phase-icon" aria-hidden="true"><img src="/items/White_Carpet.png" alt=""></span><span>Build</span></li>
               <li data-mapartist-step="draw"><span class="trader-phase-icon" aria-hidden="true"><img src="/items/Map.png" alt=""></span><span>Draw</span></li>
@@ -1092,16 +1155,36 @@
                 <p id="mapartistSchematicStatus" aria-live="polite">A flat carpet map art, 128x128 per map.</p>
               </div>
             </div>
-            <button id="mapartistUploadButton" class="ghost-button" type="button">Upload</button>
+            <div class="mapartist-schematic-buttons">
+              <button id="mapartistImageButton" class="ghost-button" type="button">From Picture</button>
+              <button id="mapartistUploadButton" class="ghost-button" type="button">Upload</button>
+            </div>
+            <input id="mapartistImageFile" type="file" accept="image/*" aria-label="Picture to turn into a map art" hidden>
             <input id="mapartistFile" type="file" accept=".litematic,.schem,.schematic,.nbt" aria-label="Schematic file" hidden>
           </div>
-          <div id="mapartistPreviewRow" class="mapartist-preview-row" hidden>
-            <canvas id="mapartistPreview" class="mapartist-preview" role="img" aria-label="Preview of the map art"></canvas>
-            <div id="mapartistCarpets" class="trader-supplies"></div>
-          </div>
+          <div id="mapartistCarpets" class="trader-supplies" hidden></div>
         </section>
 
         <section class="panel" data-mapartist-setup>
+          <div class="panel-head">
+            <div class="aura-control-title">
+              <span class="aura-control-icon" aria-hidden="true"><img src="/items/Filled_Map.png" alt=""></span>
+              <div>
+                <h2>Archive</h2>
+                <p id="mapartArchiveSummary">Every map art this bot has built.</p>
+              </div>
+            </div>
+          </div>
+          <div id="mapartArchive" class="mapart-archive"></div>
+        </section>
+
+        <details id="mapartistSetup" class="collapsible-section mapartist-setup" data-collapse-key="mapartist-setup" data-mapartist-setup>
+          <summary>
+            <span><strong>Setup</strong><small id="mapartistSetupMeta">Places, chests and speed</small></span>
+            <span class="collapse-indicator" aria-hidden="true"></span>
+          </summary>
+          <div class="collapsible-content">
+        <section class="panel">
           <div class="panel-head">
             <div class="aura-control-title">
               <span class="aura-control-icon" aria-hidden="true"><img src="/items/Compass.png" alt=""></span>
@@ -1115,7 +1198,7 @@
           <p id="mapartistAreaNote" class="trader-note mapartist-note" aria-live="polite"></p>
         </section>
 
-        <section class="panel" data-mapartist-setup>
+        <section class="panel">
           <div class="panel-head">
             <div class="aura-control-title">
               <span class="aura-control-icon" aria-hidden="true"><img src="/items/Barrel.png" alt=""></span>
@@ -1129,6 +1212,8 @@
           <div id="mapartistChests" class="mapartist-places"></div>
           <label class="mapartist-speed">Carpets per second<input id="mapartistSpeed" type="number" inputmode="numeric" min="1" max="20" step="1"></label>
         </section>
+          </div>
+        </details>
 
         <div id="mapartistSaveRow" class="trader-save-row" aria-live="polite">
           <p class="trader-note">You have unsaved changes.</p>
@@ -2222,6 +2307,6 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=448" defer></script>
+    <script src="/app.js?v=450" defer></script>
   </body>
 </html>

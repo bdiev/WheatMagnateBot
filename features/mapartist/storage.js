@@ -53,7 +53,21 @@ function createMapartistStorage(pool, accountId, { initial = null, onError = () 
         WHERE mapartist_states.saved_at <= EXCLUDED.saved_at`, [accountId, JSON.stringify(state), state.savedAt])).catch(onError);
       return queue;
     },
-    flush: () => queue
+    flush: () => queue,
+    // A finished map joins the archive with a copy of its schematic. Safe to
+    // repeat. Resolves to false when that schematic is gone
+    async archiveMap({ run, schematicId, tile, mapId, at }) {
+      const { rowCount } = await pool.query(`INSERT INTO mapart_archive AS archive(account_id,run,name,tiles_x,tiles_z,tiles,maps,started_at,finished_at)
+        SELECT account_id,$2::bigint,name,tiles_x,tiles_z,tiles,jsonb_build_object($4::text,$5::jsonb),$6::timestamptz,
+          CASE WHEN tiles_x*tiles_z=1 THEN $6::timestamptz END
+        FROM mapartist_schematics WHERE account_id=$1::uuid AND id=$3::bigint
+        ON CONFLICT(account_id,run) DO UPDATE SET maps=archive.maps||EXCLUDED.maps,
+          finished_at=COALESCE(archive.finished_at,CASE
+            WHEN (SELECT COUNT(*) FROM jsonb_object_keys(archive.maps||EXCLUDED.maps))>=archive.tiles_x*archive.tiles_z
+            THEN EXCLUDED.started_at END)`,
+      [accountId, run, schematicId, String(tile), JSON.stringify({ id: mapId, at }), at || new Date().toISOString()]);
+      return rowCount > 0;
+    }
   };
 }
 

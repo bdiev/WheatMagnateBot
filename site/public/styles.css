@@ -19185,11 +19185,77 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 }
 
 /* ---------- Mapartist: the Trader's cards with a picture and coordinate rows */
-.mapartist-progress { display: block; width: 100%; height: 10px; accent-color: var(--accent); }
-.mapartist-progress[hidden] { display: none; }
-.mapartist-preview-row { display: grid; grid-template-columns: minmax(160px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; padding: 0 0 4px 18px; }
-.mapartist-preview-row[hidden] { display: none; }
-.mapartist-preview { width: 100%; margin-top: 18px; border: 2px solid var(--line); border-radius: var(--card-radius); background: var(--panel-soft); image-rendering: pixelated; }
+#tab-mapartist .mapartist-hero { grid-template-columns: minmax(240px, 380px) minmax(0, 1fr); gap: 18px 24px; }
+#tab-mapartist .mapartist-hero > .trader-hero-foot { grid-column: 1 / -1; }
+#tab-mapartist .mapartist-hero > .trader-hero-main { align-content: center; }
+.mapartist-stage { display: grid; place-items: center; min-width: 0; padding: 12px; border: 2px solid var(--line); border-radius: var(--card-radius); background: var(--panel-soft); box-shadow: var(--shadow-inset); }
+.mapartist-picture { position: relative; width: min(100%, calc(340px * var(--mapart-ratio, 1))); aspect-ratio: var(--mapart-ratio, 1); }
+.mapartist-picture[hidden], .mapartist-no-picture[hidden] { display: none; }
+.mapartist-preview { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+.mapartist-tiles { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--mapart-columns, 1), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.mapartist-tiles span { display: grid; place-items: center; min-width: 0; min-height: 0; transition: background 400ms ease; }
+.mapartist-tiles [data-state="later"] { background: color-mix(in srgb, var(--panel-soft) 72%, transparent); }
+.mapartist-tiles [data-state="current"] { outline: 3px solid var(--accent); outline-offset: -3px; background: color-mix(in srgb, var(--panel-soft) 30%, transparent); }
+.mapartist-tiles b { padding: 2px 6px; border-radius: 3px; color: #fff; background: rgb(0 0 0 / .68); font-size: 13px; font-variant-numeric: tabular-nums; }
+.mapartist-no-picture { display: grid; justify-items: center; gap: 10px; padding: 48px 12px; color: var(--muted); font-size: 14px; }
+.mapartist-no-picture img { width: 64px; height: 64px; opacity: .7; image-rendering: pixelated; }
+.mapartist-name { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.mapartist-name[hidden] { display: none; }
+.mapartist-progress-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.mapartist-progress-row[hidden] { display: none; }
+.mapartist-progress-row strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.mapartist-progress-row small { flex: 1 0 100%; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mapartist-progress { flex: 1 1 140px; min-width: 0; height: 16px; overflow: hidden; border: 2px solid var(--line); border-radius: var(--card-radius); background: var(--panel-soft); appearance: none; }
+.mapartist-progress::-webkit-progress-bar { background: var(--panel-soft); }
+.mapartist-progress::-webkit-progress-value { background: var(--accent); transition: width 500ms ease; }
+.mapartist-progress::-moz-progress-bar { background: var(--accent); }
+#tab-mapartist #mapartistCarpets[hidden] { display: none; }
+#tab-mapartist .mapartist-setup .collapsible-content { display: grid; gap: 16px; }
+.mapart-archive { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; padding: 16px 18px 18px; }
+.mapart-archive > .trader-empty { grid-column: 1 / -1; }
+.mapart-card { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr); gap: 4px; min-width: 0; height: auto; padding: 8px 8px 10px; border: 2px solid var(--line-soft); border-radius: var(--card-radius); color: var(--text); background: var(--panel); box-shadow: none; text-align: left; justify-content: stretch; justify-items: stretch; align-items: start; cursor: pointer; }
+.mapart-card:hover, .mapart-card:focus-visible { border-color: var(--accent); }
+.mapart-card-image { display: grid; place-items: center; aspect-ratio: 1; margin-bottom: 4px; padding: 6px; border-radius: 3px; background: var(--panel-soft); }
+.mapart-card-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; image-rendering: pixelated; }
+.mapart-card strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.mapart-card small { color: var(--muted); font-size: 12px; font-weight: 500; white-space: normal; }
+.mapart-card .is-building { color: var(--accent-strong); font-weight: 700; }
+.mapart-dialog { width: min(720px, calc(100% - 24px)); max-height: calc(100svh - 32px); margin: auto; padding: 16px; overflow-y: auto; overscroll-behavior: contain; border: 2px solid var(--line); border-radius: 4px; color: var(--text); background: var(--panel); box-shadow: var(--shadow); }
+.mapartist-schematic-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.mapart-image-dialog .trader-primary-button { border: 2px solid var(--accent-strong); color: #fff; background: var(--accent); }
+.mapart-image-dialog .trader-primary-button:hover:not(:disabled) { background: var(--accent-strong); }
+.mapart-image-dialog .trader-primary-button:disabled { border-color: var(--line); color: var(--muted); background: var(--panel-soft); cursor: not-allowed; }
+.mapart-image-dialog { width: min(980px, calc(100% - 24px)); }
+.mapart-image-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); gap: 18px; align-items: start; }
+.mapart-image-view { position: sticky; top: 0; min-width: 0; }
+.mapart-image-frame { position: relative; width: min(100%, calc(58svh * var(--mapart-ratio, 1))); aspect-ratio: var(--mapart-ratio, 1); margin: 0 auto; border: 2px solid var(--line); background: var(--panel-soft); }
+.mapart-image-frame canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+.mapart-image-frame canvas:focus-visible { outline: 3px solid var(--gold); }
+.mapart-image-frame.can-move canvas { cursor: grab; touch-action: none; }
+.mapart-image-frame.can-move canvas:active { cursor: grabbing; }
+.mapart-image-grid { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgb(255 255 255 / .45) 2px, transparent 2px) -1px 0 / calc(100% / var(--mapart-columns, 1)) 100%, linear-gradient(rgb(255 255 255 / .45) 2px, transparent 2px) 0 -1px / 100% calc(100% / var(--mapart-rows, 1)); }
+.mapart-image-form { display: grid; gap: 12px; min-width: 0; }
+.mapart-image-form [hidden] { display: none; }
+.mapart-image-size { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mapart-slider { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 30px; font-size: 13px; }
+.mapart-slider input { width: 100%; min-width: 0; accent-color: var(--accent); }
+.mapart-image-colors { min-width: 0; margin: 0; padding: 0; border: 0; }
+.mapart-image-colors legend { margin-bottom: 8px; padding: 0; font-size: 13px; }
+.mapart-image-colors > div { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+.mapart-image-colors button { width: 100%; min-width: 0; min-height: 0; height: auto; aspect-ratio: 1; padding: 0; border: 2px solid var(--line); border-radius: 3px; background: var(--carpet); box-shadow: none; }
+.mapart-image-colors button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.mapart-image-colors button[aria-pressed="false"] { background: linear-gradient(to top right, transparent 46%, var(--danger) 46% 54%, transparent 54%), var(--carpet); opacity: .4; }
+.mapart-dialog-meta.is-bad { color: var(--danger); }
+.mapart-dialog::backdrop { background: rgb(8 11 17 / .72); }
+.mapart-dialog-image { display: block; width: 100%; max-height: 52svh; padding: 8px; object-fit: contain; border: 2px solid var(--line); border-radius: var(--card-radius); background: var(--panel-soft); image-rendering: pixelated; }
+.mapart-dialog-meta { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.mapart-dialog-meta:empty { display: none; }
+.mapart-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-top: 12px; }
+.mapart-dialog-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent-strong); font-size: 14px; font-weight: 700; }
+.mapart-dialog-maps { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0 18px; margin-top: 12px; font-size: 13px; }
+.mapart-dialog-maps div { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; padding: 7px 0; border-top: 1px solid var(--line-soft); }
+.mapart-dialog-maps b { text-align: right; font-variant-numeric: tabular-nums; }
+.mapart-dialog-maps small { grid-column: 1 / -1; color: var(--muted); }
 .mapartist-places { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; padding: 16px 18px; }
 .mapartist-place { display: grid; gap: 6px; min-width: 0; }
 .mapartist-place-head { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 14px; font-weight: 700; }
@@ -19202,6 +19268,10 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapartist-speed { display: flex; align-items: center; gap: 10px; padding: 0 18px 18px; font-size: 14px; }
 .mapartist-speed input { width: 84px; }
 @media (max-width: 700px) {
-  .mapartist-preview-row { grid-template-columns: minmax(0, 1fr); padding: 0; }
-  .mapartist-preview { width: calc(100% - 28px); margin: 14px 14px 0; }
+  #tab-mapartist .mapartist-hero { grid-template-columns: minmax(0, 1fr); }
+  .mapart-image-layout { grid-template-columns: minmax(0, 1fr); }
+  .mapart-image-view { position: static; }
+  .mapart-image-frame { width: min(100%, calc(42svh * var(--mapart-ratio, 1))); }
+  .mapartist-picture { width: min(100%, calc(300px * var(--mapart-ratio, 1))); }
+  .mapart-archive { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 14px; }
 }
