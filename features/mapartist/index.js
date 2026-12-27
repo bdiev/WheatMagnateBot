@@ -74,6 +74,17 @@ function withTimeout(promise, ms, message) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// mineflayer tells of a sneak with player_input, but servers from 1.21.2 to
+// 1.21.5 still go by the older entity_action
+function setSneak(current, sneaking) {
+  if (current.getControlState('sneak') === sneaking) return;
+  current.setControlState('sneak', sneaking);
+  if (!current.supportFeature('newPlayerInputPacket') || !current.supportFeature('sneakUsesEntityAction')) return;
+  current._client.write('entity_action', {
+    entityId: current.entity.id, actionId: sneaking ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+  });
+}
+
 function supplyError(message) {
   return Object.assign(new Error(message), { code: 'MAPARTIST_SUPPLY' });
 }
@@ -191,6 +202,7 @@ function createMapartist({
   // What readPlatform found around the area, and which of the plain chests
   // turned out to hold the maps and the panes
   let found = null;
+  let waterSwitched = false;
   let progress = { placed: 0, total: 0 };
   let stateCodes = null;
   // What each carpet chest held when last opened: key -> Map colour -> count
@@ -513,7 +525,9 @@ function createMapartist({
 
   const place = name => config[name] || found?.[name] || null;
   // Chests set by hand may hold any colour, the found ones hold their label's
-  const carpetChests = () => [...config.carpetChests, ...(found?.carpetChests || [])];
+  // Opening the one that switches the water is never a way to look for carpets
+  const switchesWater = chest => [place('outputChest'), ...(found?.trappedChests || [])].some(other => other && key(other) === key(chest));
+  const carpetChests = () => [...config.carpetChests, ...(found?.carpetChests || [])].filter(chest => !switchesWater(chest));
 
   async function findPlatform(context) {
     const { current, area, active } = context;
@@ -533,6 +547,9 @@ function createMapartist({
     if (lost) throw supplyError(`There is no ${lost} within 16 blocks of the map area. Check the corner, or set its place by hand.`);
     found = seen;
     chestStock.clear();
+    for (const chest of config.carpetChests.filter(switchesWater)) {
+      log(`[Mapartist] The carpet chest at ${key(chest)} switches the water, so no carpets are taken from it.`, 'warn');
+    }
     log(`[Mapartist] Found ${found.carpetChests.length} carpet chests in ${new Set(found.carpetChests.map(chest => chest.color)).size} colours around the area.`);
     notifyChange();
   }
@@ -704,6 +721,8 @@ function createMapartist({
     const { current, area, active } = context;
     const tile = decodeTile(schematic.tiles[job.tile]);
     const goal = index => tile[index] >= 0 ? tile[index] : AIR;
+    // Patches with a cell the server refused, left for the end
+    const refused = new Map();
     while (active()) {
       const cells = readArea(context);
       let placed = 0;
@@ -724,11 +743,14 @@ function createMapartist({
       progress = { placed, total };
       if (Date.now() - lastSavedAt > SAVE_EVERY_MS) saveState();
       if (wet) {
-        phase = 'drying';
-        throw new Error('There is water on the map area: waiting for it to go.');
+        await clearWater(context);
+        continue;
       }
+      waterSwitched = false;
 
-      const open = PATCHES.filter(patch => patch.cells.some(index => cells[index] !== goal(index)));
+      const unfinished = PATCHES.filter(patch => patch.cells.some(index => cells[index] !== goal(index)));
+      const open = unfinished.filter(patch => !refused.has(patch));
+      if (!open.length && unfinished.length) throw refused.get(unfinished[0]);
       if (!open.length) {
         log(`[Mapartist] Map ${job.tile + 1}: all ${total} carpets are in place.`);
         setStage('draw');
@@ -750,8 +772,27 @@ function createMapartist({
         await restock(context, order);
         continue;
       }
-      await workPatch(context, next, tile);
+      try {
+        await workPatch(context, next, tile);
+      } catch (error) {
+        if (error.code !== 'MAPARTIST_REFUSED') throw error;
+        refused.set(next, error);
+        log(`[Mapartist] ${error.message} Building on; it is tried again at the end.`, 'warn');
+      }
     }
+  }
+
+  // Water left on before the build: it may still be going. If it stays, the
+  // output chest is opened, but once only: that may as well turn it on
+  async function clearWater(context) {
+    phase = 'drying';
+    notifyChange();
+    const view = watchArea(context);
+    if (!await runUntilGone(context, view, view.water) || !context.active()) return;
+    if (waterSwitched) throw new Error('The water on the map area does not go. Switch it off by hand: the bot goes on by itself.');
+    log('[Mapartist] There is water on the map area before the build: switching it off at the output chest.', 'warn');
+    await openOutput(context, null);
+    waterSwitched = true;
   }
 
   // Colours not needed any more go back where that colour is kept
@@ -916,7 +957,7 @@ function createMapartist({
 
   // The nearest point of a cell's floor to the bot's eye
   function aimAtFloor(current, position) {
-    const eye = current.entity.position.offset(0, current.entity.eyeHeight || 1.62, 0);
+    const eye = current.entity.position.offset(0, current.getControlState('sneak') ? 1.27 : current.entity.eyeHeight || 1.62, 0);
     const near = (value, low) => Math.max(low + 0.2, Math.min(low + 0.8, value));
     const point = new Vec3(near(eye.x, position.x), position.y, near(eye.z, position.z));
     return { point, distance: eye.distanceTo(point) };
@@ -947,6 +988,12 @@ function createMapartist({
       await breakWrong(context, patch, goal);
       await placeCells(context, patch, tile, attempts);
     }
+    // Only now, so that one refused cell does not keep the others empty
+    const refused = [...attempts].find(([index, tries]) => tries >= MAX_PLACE_ATTEMPTS && readCell(context, index) !== tile[index])?.[0];
+    if (refused === undefined || !active()) return;
+    const position = cellPosition(area, refused);
+    const floor = current.blockAt(new Vec3(position.x, position.y - 1, position.z))?.name;
+    throw Object.assign(new Error(`The server does not accept a carpet at ${key(position)} (on ${floor || 'an unknown block'}).`), { code: 'MAPARTIST_REFUSED' });
   }
 
   async function breakWrong(context, patch, goal) {
@@ -966,13 +1013,12 @@ function createMapartist({
     try {
       await placeReachable(context, patch, tile, attempts);
     } finally {
-      context.current.setControlState('sneak', false);
+      setSneak(context.current, false);
     }
   }
 
   async function placeReachable(context, patch, tile, attempts) {
     const { current, area, active } = context;
-    let sneaking = false;
     const pending = new Map();
     const ticks = Math.max(1, Math.round(20 / config.blocksPerSecond));
     const confirm = () => {
@@ -984,13 +1030,7 @@ function createMapartist({
           sessionCarpets += 1;
         } else if (Date.now() - sent > PLACE_ANSWER_MS) {
           pending.delete(index);
-          const tries = (attempts.get(index) || 0) + 1;
-          attempts.set(index, tries);
-          if (tries >= MAX_PLACE_ATTEMPTS) {
-            const position = cellPosition(area, index);
-            const floor = current.blockAt(new Vec3(position.x, position.y - 1, position.z))?.name;
-            throw new Error(`The server does not accept a carpet at ${key(position)} (on ${floor || 'an unknown block'}).`);
-          }
+          attempts.set(index, (attempts.get(index) || 0) + 1);
         }
       }
     };
@@ -1003,7 +1043,7 @@ function createMapartist({
       let next = -1;
       for (const index of patch.cells) {
         const color = tile[index];
-        if (color < 0 || pending.has(index) || readCell(context, index) !== AIR) continue;
+        if (color < 0 || pending.has(index) || attempts.get(index) >= MAX_PLACE_ATTEMPTS || readCell(context, index) !== AIR) continue;
         if ((carried.get(color)?.count || 0) <= (waiting.get(color) || 0)) continue;
         const position = cellPosition(area, index);
         if (isUnderBot(current, position) || aimAtFloor(current, position).distance > PLACE_REACH) continue;
@@ -1024,9 +1064,11 @@ function createMapartist({
       const position = cellPosition(area, next);
       const floor = current.blockAt(new Vec3(position.x, position.y - 1, position.z));
       if (!floor || floor.boundingBox === 'empty') throw new Error(`There is no floor under ${key(position)}: check the height of the area.`);
-      if (sneaking !== INTERACTIVE_FLOOR.test(floor.name)) {
-        sneaking = !sneaking;
-        current.setControlState('sneak', sneaking);
+      // A click that opened the floor instead: nothing can be placed meanwhile
+      if (current.currentWindow) current.closeWindow(current.currentWindow);
+      const sneak = INTERACTIVE_FLOOR.test(floor.name);
+      if (current.getControlState('sneak') !== sneak) {
+        setSneak(current, sneak);
         await current.waitForTicks(2);
       }
       const { point } = aimAtFloor(current, position);
@@ -1288,6 +1330,15 @@ function createMapartist({
 
   async function drain(context) {
     phase = 'draining';
+    // Switched off already, by hand or before a restart: opening the chest
+    // now would turn it on
+    const view = watchArea(context);
+    if (view.unseen()) await lap(context, () => { view.look(); });
+    if (!context.active()) return;
+    if (!view.water() && !view.unseen()) {
+      setStage('dry');
+      return;
+    }
     await openOutput(context, 'dry');
   }
 

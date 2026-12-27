@@ -86,7 +86,9 @@ function connect(server) {
     else if (pos.x === -80 && pos.y === 64) name = 'water';
     return block(name).defaultState;
   };
+  // The server's own idea of it: a 1.21.4 one goes by entity_action only
   let sneaking = false;
+  const controls = { sneak: false };
   Object.assign(bot, {
     registry, entities: server.entities,
     async tossStack(item) {
@@ -96,7 +98,8 @@ function connect(server) {
     },
     entity: { position, eyeHeight: 1.62 }, quickBarSlot: 0, usingHeldItem: false, currentWindow: null,
     inventory: { slots: server.inventory, items, emptySlotCount: () => 36 - items().length },
-    supportFeature: name => name === 'blockPlaceHasInsideBlock',
+    supportFeature: name => registry.supportFeature(name),
+    getControlState: name => name === 'sneak' && controls.sneak,
     world: { getColumnAt: () => ({}), getBlockStateId: stateAt },
     blockAt(pos) {
       let name = 'air';
@@ -109,7 +112,7 @@ function connect(server) {
     },
     async lookAt() {},
     waitForTicks: ticks => new Promise(resolve => (ticks > 0 ? setImmediate(resolve) : resolve())),
-    setControlState(name, value) { if (name === 'sneak') sneaking = value; },
+    setControlState(name, value) { controls[name] = value; },
     clearControlStates() {},
     swingArm() {},
     setQuickBarSlot(slot) { bot.quickBarSlot = slot; },
@@ -188,6 +191,7 @@ function connect(server) {
   server.pickUp = put;
   bot._client = new EventEmitter();
   bot._client.write = (name, packet) => {
+    if (name === 'entity_action') { sneaking = packet.actionId === 'start_sneaking'; return; }
     assert.equal(name, 'block_place');
     const pos = packet.location;
     if (server.containers.has(key(pos))) { setTimeout(() => open(pos), 2); return; }
@@ -197,7 +201,7 @@ function connect(server) {
     const held = bot.heldItem;
     const color = plan.carpetColor(held?.name);
     setTimeout(() => {
-      if (color < 0 || server.refuse-- > 0 || server.cells[index] !== block('air').defaultState || held.count < 1) return;
+      if (color < 0 || index === server.refusedCell || server.refuse-- > 0 || server.cells[index] !== block('air').defaultState || held.count < 1) return;
       assert.ok(Math.hypot(pos.x + 0.5 - position.x, pos.z + 0.5 - position.z) < 5, 'only cells in reach are clicked');
       assert.ok(Math.abs(pos.x + 0.5 - position.x) >= 0.8 || Math.abs(pos.z + 0.5 - position.z) >= 0.8, 'never under the bot itself');
       server.cells[index] = block(held.name).defaultState;
@@ -246,7 +250,7 @@ const schematicOf = (...tiles) => ({ name: 'test', tilesX: tiles.length, tilesZ:
 const tileText = colorAt => Array.from({ length: plan.CELLS }, (_, index) => colorAt(index % 128, Math.floor(index / 128))).join('');
 const CONFIG = {
   start: { x: -64, y: Y, z: -64 }, end: { x: 63, y: Y, z: 63 }, blocksPerSecond: 20,
-  carpetChests: [POINTS.carpetsA, POINTS.carpetsB], mapChest: POINTS.mapChest, paneChest: POINTS.paneChest,
+  carpetChests: [POINTS.outputChest, POINTS.carpetsA, POINTS.carpetsB], mapChest: POINTS.mapChest, paneChest: POINTS.paneChest,
   table: POINTS.table, outputChest: POINTS.outputChest
 };
 
@@ -382,6 +386,28 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     assert.deepEqual([places.table, places.outputChest, places.mapChest, places.paneChest], [POINTS.table, POINTS.outputChest, POINTS.mapChest, POINTS.paneChest]);
     assert.deepEqual(places.colors.sort(), ['red_carpet', 'white_carpet']);
     waiting.dispose();
+
+    // Water left on is switched off before the build, with one opening
+    const flooded = createServer();
+    const floodedLogs = [];
+    // One cell the server never accepts: everything else is still built
+    flooded.refusedCell = 3;
+    flooded.water = true;
+    flooded.cells.fill(block('water').defaultState);
+    fillChest(flooded, POINTS.carpetsA, 'white_carpet', 1);
+    fs.rmSync(stateFile, { force: true });
+    const drained = make(flooded, floodedLogs);
+    drained.configure(CONFIG);
+    drained.setSchematic(schematicOf(tileText((x, z) => z === 0 && x < 64 ? '0' : '.')));
+    drained.attachBot(connect(flooded));
+    drained.start();
+    await until(() => /does not accept a carpet at -61 70 -64/.test(drained.getStatus().lastErrorMessage || ''), 'the refused cell', floodedLogs);
+    assert.equal(flooded.placed, 63, 'all the other cells, also those the bot stood on');
+    assert.equal(flooded.dispenserMenus, 0);
+    assert.equal(flooded.opens, 1);
+    assert.equal(flooded.water, false);
+    drained.stop();
+    drained.dispose();
 
     // A block in the area is named, not built around
     const blocked = createServer();

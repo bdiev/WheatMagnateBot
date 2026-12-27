@@ -78,7 +78,7 @@ function readPlatform(current, area) {
   const supplyChests = table ? plain
     .filter(chest => !taken.some(other => same(chest, other)) && distance(chest, table) <= SUPPLY_DISTANCE)
     .sort((a, b) => distance(a, table) - distance(b, table)).slice(0, MAX_SUPPLY_CHESTS) : [];
-  return { carpetChests, table, outputChest: nearest(trapped, middle), supplyChests };
+  return { carpetChests, table, outputChest: nearest(trapped, middle), trappedChests: trapped, supplyChests };
 }
 
 /** The nearest water around a spot that is not on the map area; null without any. */
