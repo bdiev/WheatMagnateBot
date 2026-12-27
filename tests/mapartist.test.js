@@ -30,6 +30,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const MIN = { x: -64, z: -64 };
 const Y = 70;
 const POINTS = {
+  dropPoint: { x: -78, y: 71, z: 40 },
   carpetsA: { x: -70, y: 71, z: 0 }, carpetsB: { x: -70, y: 71, z: 4 }, mapChest: { x: -70, y: 71, z: 8 },
   paneChest: { x: -70, y: 71, z: 12 }, table: { x: -70, y: 71, z: 16 }, outputChest: { x: -70, y: 71, z: 20 }
 };
@@ -40,9 +41,9 @@ const mapItem = id => stack('filled_map', 1, { componentMap: new Map([['map_id',
 
 function createServer() {
   const cells = new Int32Array(plan.CELLS).fill(block('air').defaultState);
-  const containers = new Map(Object.values(POINTS).map(pos => [key(pos), new Array(54).fill(null)]));
+  const containers = new Map(Object.entries(POINTS).filter(([name]) => name !== 'dropPoint').map(([, pos]) => [key(pos), new Array(54).fill(null)]));
   const server = {
-    cells, containers, inventory: new Array(46).fill(null), water: false, waterWorks: true, opens: 0,
+    cells, containers, labels: new Map(), entities: {}, thrown: [], lapsAfterOpening: [], inventory: new Array(46).fill(null), water: false, waterWorks: true, opens: 0,
     nextMap: 100, placed: 0, dispenserMenus: 0, refuse: 0, washLeaves: 0, lag: 3
   };
   server.isDispenser = index => index % 128 % 14 === 0 && Math.floor(index / 128) % 16 === 0;
@@ -74,10 +75,26 @@ function connect(server) {
     const [x, z] = [pos.x - MIN.x, pos.z - MIN.z];
     return x >= 0 && x < 128 && z >= 0 && z < 128 ? z * 128 + x : -1;
   };
-  const stateAt = pos => pos.y === Y && indexOf(pos) >= 0 ? server.cells[indexOf(pos)] : block('air').defaultState;
+  const stateAt = pos => {
+    if (pos.y === Y && indexOf(pos) >= 0) return server.cells[indexOf(pos)];
+    const here = key(pos);
+    let name = 'air';
+    if (here === key(POINTS.table)) name = 'cartography_table';
+    else if (here === key(POINTS.outputChest)) name = 'trapped_chest';
+    else if (server.containers.has(here)) name = 'chest';
+    else if (server.labels.has(here)) name = server.labels.get(here);
+    else if (pos.x === -80 && pos.y === 64) name = 'water';
+    return block(name).defaultState;
+  };
   let sneaking = false;
   Object.assign(bot, {
-    registry, entity: { position, eyeHeight: 1.62 }, quickBarSlot: 0, usingHeldItem: false, currentWindow: null,
+    registry, entities: server.entities,
+    async tossStack(item) {
+      assert.equal(key(position.floored()), key(POINTS.dropPoint), 'leftovers are thrown from the drop point');
+      server.thrown.push(item.name);
+      server.inventory[item.slot] = null;
+    },
+    entity: { position, eyeHeight: 1.62 }, quickBarSlot: 0, usingHeldItem: false, currentWindow: null,
     inventory: { slots: server.inventory, items, emptySlotCount: () => 36 - items().length },
     supportFeature: name => name === 'blockPlaceHasInsideBlock',
     world: { getColumnAt: () => ({}), getBlockStateId: stateAt },
@@ -135,7 +152,10 @@ function connect(server) {
     const isTable = here === key(POINTS.table);
     const store = isTable ? [null, null, null] : server.containers.get(here);
     const size = store.length;
-    if (here === key(POINTS.outputChest)) server.toggleWater();
+    if (here === key(POINTS.outputChest)) {
+      server.toggleWater();
+      server.lapsAfterOpening.push(new Set());
+    }
     const window = { inventoryStart: size, inventoryEnd: size + 36, slots: [] };
     const sync = () => {
       window.slots = [...store, ...server.inventory.slice(9, 45)];
@@ -165,6 +185,7 @@ function connect(server) {
     bot.emit('windowOpen', window);
   }
 
+  server.pickUp = put;
   bot._client = new EventEmitter();
   bot._client.write = (name, packet) => {
     assert.equal(name, 'block_place');
@@ -207,6 +228,12 @@ function navigatorOf(server) {
     bot.entity.position.z = z + 0.5;
     walks.push([x, z]);
     server.sendMap();
+    if ([-66, 65].includes(x) && [-66, 65].includes(z)) server.lapsAfterOpening.at(-1)?.add(`${x} ${z}`);
+    for (const [id, entity] of Object.entries(server.entities)) {
+      if (Math.hypot(entity.position.x - x, entity.position.z - z) > 2) continue;
+      delete server.entities[id];
+      server.pickUp(entity.getDroppedItem());
+    }
   };
   return {
     async near(bot, pos) { move(bot, pos.x, pos.y, pos.z); },
@@ -266,6 +293,8 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     assert.throws(() => mapartist.start(), /Upload a schematic/);
     mapartist.setSchematic(schematicOf(first, second));
     assert.throws(() => mapartist.start(), /Set the start corner/);
+    mapartist.configure({ start: { x: 5, y: Y, z: 5 } });
+    assert.equal(mapartist.getStatus().setupProblem, null, 'any block of the area is enough');
     assert.throws(() => mapartist.configure({ start: { x: 0, y: 1, z: 0 }, end: { x: 5, y: 1, z: 5 } }), /exactly one map/);
     mapartist.configure(CONFIG);
     let bot = connect(server);
@@ -299,6 +328,7 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     assert.equal(status.enabled, false);
     assert.equal(status.running, false);
     assert.equal(server.opens, 4, 'the output chest is opened twice per map: water on, water off');
+    assert.ok(server.lapsAfterOpening.every(corners => corners.size === 4), 'every opening is followed by a run around the area');
     assert.equal(server.water, false);
     assert.equal(server.dispenserMenus, 0, 'carpets on dispensers are placed sneaking');
     assert.equal(server.broken, 2, 'both wrong carpets were broken');
@@ -316,7 +346,10 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     fillChest(poor, POINTS.carpetsA, 'white_carpet', 3);
     fs.rmSync(stateFile, { force: true });
     const waiting = make(poor, poorLogs);
-    waiting.configure(CONFIG);
+    // Only the area and the drop point are set: the rest is read from the world
+    poor.labels.set('-70,72,0', 'white_carpet');
+    poor.labels.set('-70,72,4', 'red_carpet');
+    waiting.configure({ start: { x: 10, y: Y, z: 10 }, dropPoint: POINTS.dropPoint, blocksPerSecond: 20 });
     waiting.setSchematic(schematicOf(tileText((x, z) => z === 0 ? (x < 100 ? '0' : 'e') : '.')));
     const poorBot = connect(poor);
     waiting.attachBot(poorBot);
@@ -332,15 +365,29 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     poor.washLeaves = 3;
     await until(() => poor.opens >= 2, 'the second opening', poorLogs);
     poor.waterWorks = true;
+    // Washed carpets lie around; a stone on the platform is not the bot's
+    const lying = (id, name, x, z) => {
+      poor.entities[id] = { id, name: 'item', position: new Vec3(x + 0.5, Y, z + 0.5), getDroppedItem: () => stack(name, 5) };
+    };
+    lying(1, 'white_carpet', 10, 10);
+    lying(2, 'blue_carpet', -50, 40);
+    lying(3, 'stone', 40, -40);
     await until(() => waiting.getStatus().stage === 'done', 'the map after the shortage', poorLogs);
     assert.equal(poor.broken, 3);
     assert.equal(poor.water, false);
+    assert.ok(poor.thrown.includes('blue_carpet') && poor.thrown.includes('white_carpet'), 'what the water left went into the sea');
+    assert.ok(!poor.inventory.some(item => item && plan.carpetColor(item.name) >= 0), 'no carpets stay with the bot');
+    assert.ok(poor.entities[3], 'other items are left alone');
+    const places = waiting.getStatus().found;
+    assert.deepEqual([places.table, places.outputChest, places.mapChest, places.paneChest], [POINTS.table, POINTS.outputChest, POINTS.mapChest, POINTS.paneChest]);
+    assert.deepEqual(places.colors.sort(), ['red_carpet', 'white_carpet']);
     waiting.dispose();
 
     // A block in the area is named, not built around
     const blocked = createServer();
     const blockedLogs = [];
     blocked.cells[5] = block('stone').defaultState;
+    blocked.labels.set('-70,72,0', 'white_carpet');
     const stuck = make(blocked, blockedLogs);
     stuck.start();
     stuck.attachBot(connect(blocked));

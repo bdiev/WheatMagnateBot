@@ -109,12 +109,12 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
 const start = app.indexOf('const MAPARTIST_COLORS');
 const context = { state: { mapartistData: { config: {} }, mapartistDraft: null } };
 vm.createContext(context);
-vm.runInContext(app.slice(start, app.indexOf('function mapartistPlaceRow')) + '\nglobalThis.form = { mapartistConfigurePayload, mapartistAreaNote };', context);
+vm.runInContext(app.slice(start, app.indexOf('function mapartistPlaceRow')) + '\nglobalThis.form = { mapartistConfigurePayload, mapartistAreaNote, mapartistFoundPlace };', context);
 const plain = value => JSON.parse(JSON.stringify(value));
 const corner = (x, y, z) => ({ x, y, z });
 context.state.mapartistDraft = { start: corner('-64', '70', '-64'), end: corner('', '', ''), carpetChests: [corner('1', '2', '3'), corner('', '', '')], blocksPerSecond: '12' };
 assert.deepEqual(plain(context.form.mapartistConfigurePayload()), {
-  start: corner(-64, 70, -64), end: null, mapChest: null, paneChest: null, table: null, outputChest: null,
+  start: corner(-64, 70, -64), end: null, dropPoint: null, mapChest: null, paneChest: null, table: null, outputChest: null,
   carpetChests: [corner(1, 2, 3)], blocksPerSecond: 12
 });
 context.state.mapartistDraft.table = corner('1', '', '3');
@@ -122,4 +122,10 @@ assert.throws(() => context.form.mapartistConfigurePayload(), /Cartography table
 assert.match(context.form.mapartistAreaNote({ start: corner(10, 70, -100) }).text, /from -64 -192 to 63 -65/);
 assert.equal(context.form.mapartistAreaNote({ start: corner(63, 70, 63), end: corner(-64, 70, -64) }).bad, undefined);
 assert.equal(context.form.mapartistAreaNote({ start: corner(0, 70, 0), end: corner(127, 70, 127) }).bad, true);
+// An empty row shows the place the bot found by itself
+context.state.mapartistData.found = { table: corner(1, 2, 3) };
+assert.deepEqual(plain(context.form.mapartistFoundPlace('table', {})), corner(1, 2, 3));
+assert.equal(context.form.mapartistFoundPlace('mapChest', {}), null);
+assert.equal(context.form.mapartistFoundPlace('dropPoint', {}), undefined);
+assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(10, 70, -100) })), corner(63, 70, -65));
 console.log('Mapartist site tests passed.');

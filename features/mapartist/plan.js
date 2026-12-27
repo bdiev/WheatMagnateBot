@@ -59,6 +59,12 @@ function mapArea(start, end) {
   return area;
 }
 
+/** The map a block belongs to, with its carpets at the height of that block. */
+function mapAround({ x, y, z }) {
+  const first = value => Math.floor((value + 64) / MAP_SIZE) * MAP_SIZE - 64;
+  return { minX: first(x), minZ: first(z), y };
+}
+
 /** The area split into patches of 6-7 cells a side, walked like a snake. */
 function buildPatches() {
   const edge = index => Math.floor(index * MAP_SIZE / PATCHES_PER_SIDE);
@@ -117,5 +123,5 @@ function countMapErrors(tile, pixels) {
 
 module.exports = {
   CELLS, COLORS, EMPTY, MAP_BASE_COLORS, MAP_SIZE, PATCHES,
-  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, planCarpets
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, planCarpets
 };

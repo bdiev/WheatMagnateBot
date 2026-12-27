@@ -16796,11 +16796,14 @@ const MAPARTIST_COLORS = [
 ];
 const MAPARTIST_PLACES = [
   ['start', 'Start corner of the area', 'white_carpet'], ['end', 'End corner of the area', 'white_carpet'],
+  ['dropPoint', 'Drop point: stands here, throws leftovers into water', 'water_bucket'],
   ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
   ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
 ];
 const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
 const MAPARTIST_PHASES = {
+  searching: 'Looking for the chests around the area', dropping: 'Throwing leftover carpets into the water',
+  collecting: 'Picking up what the washed map left',
   walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
   locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
   draining: 'Switching the water off', drying: 'Checking that the area is clear', retrying: 'Retrying'
@@ -16866,8 +16869,18 @@ function mapartistAreaNote(config) {
   return { text: `One map ${own}, carpets at Y ${start.y}.` };
 }
 
-function mapartistPlaceRow(key, label, icon, value, { removable = false, locked = false } = {}) {
-  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" inputmode="numeric" step="1" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
+/** What an empty row falls back to: a place, null while not found yet, undefined when it stays unset. */
+function mapartistFoundPlace(name, config) {
+  if (['start', 'dropPoint'].includes(name)) return undefined;
+  if (name !== 'end') return state.mapartistData?.found?.[name] || null;
+  const start = mapartistPosition(config.start);
+  if (!start) return null;
+  const last = value => Math.floor((value + 64) / 128) * 128 + 63;
+  return { x: last(start.x), y: start.y, z: last(start.z) };
+}
+
+function mapartistPlaceRow(key, label, icon, value, { removable = false, locked = false, found = undefined } = {}) {
+  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" inputmode="numeric" step="1" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" placeholder="${escapeHtml(found === undefined ? '' : found?.[axis] ?? 'auto')}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
   return `<div class="mapartist-place">
     <div class="mapartist-place-head">${itemIcon({ name: icon })}<span>${escapeHtml(label)}</span>${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(label)}">Remove</button>` : ''}</div>
     <div class="pearl-hatch-coordinate-row">${['x', 'y', 'z'].map(field).join('')}</div>
@@ -16883,14 +16896,18 @@ function renderMapartistSetup({ force = false } = {}) {
   if (!state.mapartistDraft || force) {
     if (force) for (const id of ['#mapartistPlaces', '#mapartistChests']) delete state.renderSignatures[id];
     renderStable('#mapartistPlaces', MAPARTIST_PLACES.map(([name, label, icon]) =>
-      mapartistPlaceRow(name, label, icon, config[name], { locked })).join(''), [config, locked]);
+      mapartistPlaceRow(name, label, icon, config[name], { locked, found: mapartistFoundPlace(name, config) })).join(''), [config, locked, mapartist.found]);
     const chests = config.carpetChests || [];
     renderStable('#mapartistChests', chests.length
       ? chests.map((chest, index) => mapartistPlaceRow(String(index), `Carpet chest ${index + 1}`, 'chest', chest, { removable: true, locked })).join('')
-      : '<p class="trader-empty">Add the chests with carpets: one for each colour, or mixed.</p>', [chests, locked]);
+      : '<p class="trader-empty">Nothing to set: add only chests that have no carpet on top.</p>', [chests, locked]);
     const speed = $('#mapartistSpeed');
     if (speed && document.activeElement !== speed) speed.value = config.blocksPerSecond ?? 8;
   }
+  const found = mapartist.found;
+  $('#mapartistFound').textContent = found?.carpetChests
+    ? `Found ${found.carpetChests} by the carpets on top, ${found.colors?.length || 0} of 16 colours.`
+    : 'Found by the carpets on top of them.';
   $('#mapartistSpeed').disabled = locked;
   $('#mapartistAddChestButton').disabled = locked || (config.carpetChests?.length || 0) >= 32;
   const note = mapartistAreaNote(config);

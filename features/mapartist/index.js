@@ -13,9 +13,13 @@
  *   lock     the map is locked with a glass pane in the cartography table
  *   store    the map goes into the output chest. Opening that chest also turns
  *            the water on
- *   wash     a lap around the area makes sure that the water took every carpet
+ *   wash     laps around the area keep it loaded until the water took every carpet
  *   drain    the output chest is opened again, which turns the water off
- *   dry      the bot waits for the water to go and breaks leftover carpets
+ *   dry      laps again until the water is gone; the bot breaks leftover carpets, and
+ *            throws what it picked up into the water at the drop point
+ *
+ * Only the area has to be set. The chests, their colours (a carpet lies on top
+ * of each), the table and the trapped chest are read from the world.
  *
  * The stage is saved before anything it cannot repeat, so a restart goes on
  * where it was and never opens the output chest once too often.
@@ -28,16 +32,18 @@ const { Vec3 } = require('vec3');
 const { STORAGE_REACH, containerInteraction, sendContainerClick } = require('../../minecraft/container-interaction');
 const { findSafeFood } = require('../../minecraft/food-safety');
 const {
-  CELLS, MAP_SIZE, PATCHES,
-  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, planCarpets
+  CELLS, COLORS, MAP_SIZE, PATCHES,
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, planCarpets
 } = require('./plan');
+const { nearestWater, readPlatform } = require('./platform');
 
 const MAPARTIST_ROLE = 'mapartist';
 // The dispensers that flood the platform are part of its floor: a plain click
 // opens them, a sneaking one places the carpet
 const INTERACTIVE_FLOOR = /^(dispenser|dropper|hopper|note_block|crafter|barrel|crafting_table|cartography_table|.*(chest|shulker_box|furnace|smoker|_button|repeater|comparator|trapdoor))$/;
 const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'done'];
-const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest'];
+const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest', 'dropPoint'];
+const areaOf = config => config.end ? mapArea(config.start, config.end) : mapAround(config.start);
 const MAX_CARPET_CHESTS = 32;
 
 // What a cell holds besides a colour number
@@ -182,6 +188,9 @@ function createMapartist({
   let sessionStartedAt = null;
   let sessionCarpets = 0;
   let lastSavedAt = 0;
+  // What readPlatform found around the area, and which of the plain chests
+  // turned out to hold the maps and the panes
+  let found = null;
   let progress = { placed: 0, total: 0 };
   let stateCodes = null;
   // What each carpet chest held when last opened: key -> Map colour -> count
@@ -225,14 +234,7 @@ function createMapartist({
 
   function setupProblem() {
     if (!schematic) return 'Upload a schematic first.';
-    const names = {
-      start: 'the start corner', end: 'the end corner', mapChest: 'the empty maps chest',
-      paneChest: 'the glass panes chest', table: 'the cartography table', outputChest: 'the finished maps chest'
-    };
-    const missing = POINTS.find(name => !config[name]);
-    if (missing) return `Set ${names[missing]} first.`;
-    if (!config.carpetChests.length) return 'Add at least one carpet chest first.';
-    return null;
+    return config.start ? null : 'Set the start corner first.';
   }
 
   function getStatus() {
@@ -243,6 +245,10 @@ function createMapartist({
       missing: [...missingColors.keys()].map(carpetName),
       totalMaps: job.totalMaps, totalCarpets: job.totalCarpets, sessionCarpets, sessionStartedAt,
       unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage,
+      found: found && {
+        table: found.table, outputChest: found.outputChest, mapChest: found.mapChest || null, paneChest: found.paneChest || null,
+        carpetChests: found.carpetChests.length, colors: [...new Set(found.carpetChests.map(chest => chest.color))].map(carpetName)
+      },
       config: JSON.parse(JSON.stringify(config))
     };
   }
@@ -260,6 +266,7 @@ function createMapartist({
   function configure(input) {
     assertStopped();
     config = normalizeConfig(input, config);
+    found = null;
     chestStock.clear();
     missingColors.clear();
     saveState();
@@ -291,7 +298,8 @@ function createMapartist({
   function start() {
     const problem = setupProblem();
     if (problem) throw new Error(problem);
-    mapArea(config.start, config.end);
+    areaOf(config);
+    found = null;
     if (job.stage === 'done' || job.tile >= schematic.tiles.length) reset();
     job.enabled = true;
     lastErrorMessage = null;
@@ -377,7 +385,7 @@ function createMapartist({
     sessionStartedAt = new Date().toISOString();
     const context = {
       current,
-      area: mapArea(config.start, config.end),
+      area: areaOf(config),
       active: () => own === generation && running && bot === current && Boolean(current?.entity)
     };
     log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
@@ -392,6 +400,8 @@ function createMapartist({
     const steps = { build, draw, lock, store, wash, drain, dry };
     while (active()) {
       try {
+        if (!found) await findPlatform(context);
+        if (!active()) break;
         await steps[job.stage](context);
         if (lastErrorMessage && active()) {
           lastErrorMessage = null;
@@ -476,7 +486,8 @@ function createMapartist({
     await navigator.near(current, position, range);
   }
 
-  // Once around the area, lapInset blocks inside its edge (outside if negative)
+  // Once around the area, lapInset blocks inside its edge (outside if
+  // negative), or until onCorner returns true
   async function lap(context, onCorner = () => {}) {
     const { current, area, active } = context;
     const low = config.lapInset;
@@ -493,9 +504,37 @@ function createMapartist({
         missed += 1;
       }
       await sleep(settleMs);
-      onCorner();
+      if (onCorner() === true) break;
     }
     return missed;
+  }
+
+  // ---------- The platform
+
+  const place = name => config[name] || found?.[name] || null;
+  // Chests set by hand may hold any colour, the found ones hold their label's
+  const carpetChests = () => [...config.carpetChests, ...(found?.carpetChests || [])];
+
+  async function findPlatform(context) {
+    const { current, area, active } = context;
+    phase = 'searching';
+    let seen = null;
+    const look = () => {
+      seen = readPlatform(current, area);
+      const colors = new Set(seen.carpetChests.map(chest => chest.color));
+      return Boolean((config.table || seen.table) && (config.outputChest || seen.outputChest)
+        && (config.carpetChests.length || colors.size === COLORS.length));
+    };
+    if (!look()) await lap(context, look);
+    if (!active()) return;
+    const lost = !(config.table || seen.table) ? 'cartography table'
+      : !(config.outputChest || seen.outputChest) ? 'trapped chest for the finished maps'
+        : !config.carpetChests.length && !seen.carpetChests.length ? 'chest with a carpet on top' : null;
+    if (lost) throw supplyError(`There is no ${lost} within 16 blocks of the map area. Check the corner, or set its place by hand.`);
+    found = seen;
+    chestStock.clear();
+    log(`[Mapartist] Found ${found.carpetChests.length} carpet chests in ${new Set(found.carpetChests.map(chest => chest.color)).size} colours around the area.`);
+    notifyChange();
   }
 
   // ---------- Containers
@@ -510,6 +549,7 @@ function createMapartist({
     const target = new Vec3(position.x, position.y, position.z);
     const blockHere = () => {
       const block = current.blockAt(target);
+      if (block && !names(block.name)) found = null;
       if (block && !names(block.name)) throw new Error(`There is no ${label} at ${key(position)}, but ${block.name}.`);
       return block;
     };
@@ -591,10 +631,37 @@ function createMapartist({
   }
 
   /** The item from the bot's own stock, or one stack of it from a chest. */
-  async function fetchItem(context, name, position, label) {
-    const { current } = context;
+  async function fetchItem(context, name, place, label) {
+    const { current, active } = context;
     const carried = () => current.inventory.items().find(item => item.name === name);
     if (carried()) return carried();
+    const known = config[place] || found[place];
+    if (known) {
+      try {
+        return await takeItem(context, name, known, label);
+      } catch (error) {
+        if (config[place] || error.code !== 'MAPARTIST_SUPPLY') throw error;
+        // Empty by now: the others may have some
+        found[place] = null;
+      }
+    }
+    for (const position of found.supplyChests) {
+      if (!active()) return null;
+      try {
+        const item = await takeItem(context, name, position, label);
+        if (found) found[place] = position;
+        return item;
+      } catch (error) {
+        if (error.code !== 'MAPARTIST_SUPPLY') log(`[Mapartist] ${error.message}`, 'warn');
+        if (!found) throw error;
+      }
+    }
+    throw supplyError(`No chest near the cartography table has ${name === 'map' ? 'empty maps' : 'glass panes'}.`);
+  }
+
+  async function takeItem(context, name, position, label) {
+    const { current } = context;
+    const carried = () => current.inventory.items().find(item => item.name === name);
     phase = 'restocking';
     await withWindow(context, position, isChest, label, async window => {
       const stack = chestItems(window).filter(item => item.name === name).sort((a, b) => a.count - b.count)[0];
@@ -696,10 +763,79 @@ function createMapartist({
     }
   }
 
+  // ---------- Leftovers
+
+  // Throws every carpet the bot carries, but for the colours to keep, from the
+  // drop point into the nearest water
+  async function dropLeftovers(context, keep = new Set()) {
+    const { current, area, active } = context;
+    const spare = () => current.inventory.items().find(item => {
+      const color = carpetColor(item.name);
+      return color >= 0 && !keep.has(color);
+    });
+    if (!config.dropPoint || !spare()) return;
+    phase = 'dropping';
+    await walkTo(context, config.dropPoint);
+    if (!active()) return;
+    const water = nearestWater(current, area, config.dropPoint);
+    if (!water) throw new Error(`There is no open water near the drop point ${key(config.dropPoint)}.`);
+    await untilFed(current);
+    const eye = current.entity.position.offset(0, current.entity.eyeHeight || 1.62, 0);
+    const target = new Vec3(water.x + 0.5, water.y + 0.9, water.z + 0.5);
+    // Water further away is reached by a level throw, not by one at its surface
+    if (Math.hypot(target.x - eye.x, target.z - eye.z) > 3) target.y = eye.y;
+    let dropped = 0;
+    for (let item = spare(); item && active(); item = spare()) {
+      const { slot, name, count } = item;
+      await current.lookAt(target, true);
+      await current.waitForTicks(1);
+      await current.tossStack(item);
+      const gone = () => current.inventory.slots[slot]?.name !== name;
+      if (!await waitFor(gone, 2_000)) throw new Error('The leftover carpets could not be thrown away.');
+      dropped += count;
+      await sleep(settleMs);
+    }
+    if (dropped) log(`[Mapartist] Threw ${dropped} leftover carpets into the water.`);
+  }
+
+  // Picks up what the washed map left lying on the platform. Items further off
+  // are not sent by the server, so the bot looks from several spots
+  async function collectWashed(context) {
+    const { current, area, active } = context;
+    if (!config.dropPoint) return;
+    const skipped = new Set();
+    const carpets = () => Object.values(current.entities || {}).filter(entity => {
+      if (entity.name !== 'item' || skipped.has(entity.id) || !entity.position) return false;
+      const { x, y, z } = entity.position;
+      if (x < area.minX || x >= area.minX + MAP_SIZE || z < area.minZ || z >= area.minZ + MAP_SIZE || Math.abs(y - area.y) > 2) return false;
+      let item = null;
+      try { item = entity.getDroppedItem?.(); } catch {}
+      return carpetColor(item?.name) >= 0;
+    });
+    const near = entity => current.entity.position.distanceTo(entity.position);
+    for (const [x, z] of [[32, 32], [32, 96], [96, 96], [96, 32]]) {
+      if (!active()) return;
+      phase = 'collecting';
+      await walkTo(context, { x: area.minX + x, y: area.y, z: area.minZ + z }, 2);
+      await sleep(settleMs);
+      for (let next = carpets().sort((a, b) => near(a) - near(b))[0]; next && active(); next = carpets().sort((a, b) => near(a) - near(b))[0]) {
+        if (current.inventory.emptySlotCount() <= 1) await dropLeftovers(context);
+        if (!active()) return;
+        phase = 'collecting';
+        const { id } = next;
+        const spot = { x: Math.floor(next.position.x), z: Math.floor(next.position.z) };
+        try { await navigator.nearXZ(current, spot, 0); } catch {}
+        // It despawned, was picked up or cannot be reached
+        if (active() && !await waitFor(() => !current.entities[id], 1_000)) skipped.add(id);
+      }
+    }
+  }
+
   // A drawn map falls to the ground when the inventory is full
   async function makeRoom(context) {
     const { current, active } = context;
-    for (const position of config.carpetChests) {
+    if (!current.inventory.emptySlotCount()) await dropLeftovers(context);
+    for (const position of carpetChests()) {
       if (!active() || current.inventory.emptySlotCount() > 0) return;
       phase = 'restocking';
       await withWindow(context, position, isChest, 'carpet chest', window => putCarpetsBack(current, window, new Set()));
@@ -719,16 +855,21 @@ function createMapartist({
       const now = carriedCarpets(current);
       return new Map([...wanted].map(([color, count]) => [color, count - (now.get(color)?.count || 0)]).filter(([, count]) => count > 0));
     };
+    if (!wanted.size && config.dropPoint && [...carried.keys()].some(color => !upcoming.has(color))) {
+      await dropLeftovers(context, upcoming);
+      return;
+    }
     if (!wanted.size) throw new Error("The bot's inventory is full of other items: there is no room for carpets.");
 
     const at = current.entity.position;
     const distance = pos => Math.hypot(pos.x - at.x, pos.z - at.z);
     const errors = [];
-    for (const position of [...config.carpetChests].sort((a, b) => distance(a) - distance(b))) {
+    for (const position of carpetChests().sort((a, b) => distance(a) - distance(b))) {
       if (!active()) return;
       const lack = lacking();
       if (!lack.size) break;
       const stock = chestStock.get(key(position));
+      if (position.color !== undefined && !lack.has(position.color)) continue;
       if (stock && ![...lack.keys()].some(color => stock.get(color) > 0)) continue;
       try {
         await withWindow(context, position, isChest, 'carpet chest', async window => {
@@ -953,7 +1094,7 @@ function createMapartist({
     if (!findMap(current, job.mapId)) job.mapId = null;
     if (job.mapId === null) {
       await makeRoom(context);
-      if (active()) await fetchItem(context, 'map', config.mapChest, 'empty maps chest');
+      if (active()) await fetchItem(context, 'map', 'mapChest', 'empty maps chest');
       if (!active()) return;
       phase = 'drawing';
       await walkTo(context, { x: area.minX + 64, y: area.y, z: area.minZ + 64 });
@@ -1018,10 +1159,10 @@ function createMapartist({
       job.mapId = null;
       return setStage('draw');
     }
-    await fetchItem(context, 'glass_pane', config.paneChest, 'glass panes chest');
+    await fetchItem(context, 'glass_pane', 'paneChest', 'glass panes chest');
     if (!active()) return;
     phase = 'locking';
-    const result = await withWindow(context, config.table, name => name === 'cartography_table', 'cartography table', async window => {
+    const result = await withWindow(context, place('table'), name => name === 'cartography_table', 'cartography table', async window => {
       const map = ownItems(window).find(item => mapIdOf(item) === job.mapId);
       const panes = ownItems(window).find(item => item.name === 'glass_pane');
       if (!map || !panes) throw new Error('The map or the glass pane is not in the inventory.');
@@ -1057,7 +1198,7 @@ function createMapartist({
   // Each opening of the output chest switches the water, so the next stage is
   // saved the moment it is open, whatever happens to the map after that
   async function openOutput(context, nextStage) {
-    await withWindow(context, config.outputChest, isChest, 'finished maps chest',
+    await withWindow(context, place('outputChest'), isChest, 'finished maps chest',
       async window => {
         await putMapsAway(context, window);
         // Long enough for the redstone behind a trapped chest to notice
@@ -1087,6 +1228,24 @@ function createMapartist({
     return left;
   }
 
+  /**
+   * Every opening of the output chest is followed by a run around the area:
+   * water and redstone stand still in chunks nobody is near. Runs again while
+   * that changes something. Returns what is left.
+   */
+  async function runUntilGone(context, view, count) {
+    let before = Infinity;
+    while (context.active()) {
+      const missed = await lap(context, () => { view.look(); });
+      if (missed) log(`[Mapartist] ${missed} points of the lap around the area could not be reached.`, 'warn');
+      let left = count();
+      if (left >= before) left = await untilGone(context, count);
+      if (!left || left >= before) return left;
+      before = left;
+    }
+    return before;
+  }
+
   // What was last seen on each cell: chunks unload as the bot walks away
   function watchArea(context) {
     const seen = new Int8Array(CELLS).fill(UNKNOWN);
@@ -1114,13 +1273,7 @@ function createMapartist({
     const { active } = context;
     phase = 'washing';
     const view = watchArea(context);
-    let left = await untilGone(context, view.carpets);
-    // The far side may have been out of sight: look again before giving up
-    for (let laps = 0; active() && (laps === 0 || (left && view.waterCame && laps < 3)); laps += 1) {
-      const missed = await lap(context, view.look);
-      if (missed) log(`[Mapartist] ${missed} points of the lap around the area could not be reached.`, 'warn');
-      left = await untilGone(context, view.carpets);
-    }
+    const left = await runUntilGone(context, view, view.carpets);
     if (!active()) return;
     if (view.unseen()) throw new Error(`${view.unseen()} blocks of the map area could not be looked at.`);
     if (left && !view.waterCame) {
@@ -1142,18 +1295,14 @@ function createMapartist({
     const { active } = context;
     phase = 'drying';
     const view = watchArea(context);
-    const wet = await untilGone(context, view.water);
+    const wet = await runUntilGone(context, view, view.water);
     if (!active()) return;
     if (wet) {
       log('[Mapartist] The water does not go: opening the output chest again.', 'warn');
       await openOutput(context, null);
       return;
     }
-    if (view.unseen()) {
-      await lap(context, view.look);
-      if (!active()) return;
-      if (view.water()) throw new Error('There is still water on the map area.');
-    }
+    if (view.unseen()) throw new Error(`${view.unseen()} blocks of the map area could not be looked at.`);
     const cells = readArea(context);
     for (const patch of PATCHES) {
       if (!active()) return;
@@ -1161,6 +1310,9 @@ function createMapartist({
     }
     if (!active()) return;
     if (readArea(context).some(cell => cell >= 0)) return;
+    await collectWashed(context);
+    if (active()) await dropLeftovers(context);
+    if (!active()) return;
 
     job.tile += 1;
     progress = { placed: 0, total: 0 };
