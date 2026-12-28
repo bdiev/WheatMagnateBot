@@ -1869,7 +1869,7 @@ function overviewTask(account, condition) {
     trader: () => module.outputFull ? 'waits, the output is full' : 'watching the villagers',
     mapartist: () => module.stage === 'build' && module.total
       ? `${Math.floor(100 * (module.placed || 0) / module.total)}% of map ${(module.tile || 0) + 1}/${module.tileCount}`
-      : `map ${(module.tile || 0) + 1}/${module.tileCount || 1}`,
+      : module.stage === 'rest' ? 'done, fills the chests' : `map ${(module.tile || 0) + 1}/${module.tileCount || 1}`,
     kill_aura: () => info.killsToday == null ? 'on' : `${overviewCount(info.killsToday, 'kill')} today`,
     follow: () => module.targetUsername || account.statusPayload?.followTarget || 'on'
   };
@@ -16803,7 +16803,7 @@ const MAPARTIST_COLORS = [
 const MAPARTIST_PLACES = [
   ['start', 'Start corner of the area', 'white_carpet'], ['end', 'End corner of the area', 'white_carpet'],
   ['dropPoint', 'Drop point: stands here, throws leftovers into water', 'water_bucket'],
-  ['duperPlate', 'Duper pressure plate: stands here when carpets run out', 'stone_pressure_plate'],
+  ['duperPlate', 'Duper pressure plate: stands here when carpets run out and for 10 min after the last map', 'stone_pressure_plate'],
   ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
   ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
 ];
@@ -16812,7 +16812,7 @@ const MAPARTIST_STANDING = ['start', 'end', 'dropPoint', 'duperPlate'];
 const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
 const MAPARTIST_PHASES = {
   searching: 'Looking for the chests around the area', checking: 'Checking what is already built', dropping: 'Throwing leftover carpets into the water',
-  collecting: 'Picking up what the washed map left', duping: 'Standing on the duper plate until there are more carpets',
+  resting: 'All maps are done: 10 min on the duper plate, then the bot leaves the game', duping: 'Standing on the duper plate until there are more carpets',
   walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
   locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
   draining: 'Switching the water off', drying: 'Checking that the area is clear', retrying: 'Retrying'
@@ -17285,8 +17285,9 @@ function renderMapartistControl(mapartist) {
   if (!mapartist.available) text = 'Choose a bot with the Mapartist role, or give it the role in its account settings.';
   else if (mapartist.enabled && !mapartist.connected) text = 'On · goes on when the bot is in game.';
   else if (mapartist.enabled && mapartist.lastErrorMessage) text = mapartist.lastErrorMessage;
-  else if (mapartist.enabled) text = `${which}${MAPARTIST_PHASES[mapartist.phase] || 'Starting'}.`;
-  else if (!mapartist.connected) text = 'The bot is not in game.';
+  else if (mapartist.enabled) text = `${mapartist.stage === 'rest' ? '' : which}${MAPARTIST_PHASES[mapartist.phase] || 'Starting'}.`;
+  else if (!mapartist.connected) text = mapartist.stage === 'done' && mapartist.tileCount
+    ? 'All maps are done and the bot is not in game. Start the account to build again.' : 'The bot is not in game.';
   else if (mapartist.stage === 'done' && mapartist.tileCount) text = 'All maps are done. Start builds them again.';
   else if (!state.mapartistSchematic && mapartist.setupProblem) text = 'Upload a schematic first.';
   else text = mapartist.setupProblem && !/schematic/.test(mapartist.setupProblem) ? mapartist.setupProblem
@@ -17316,7 +17317,7 @@ function renderMapartistControl(mapartist) {
   reset.hidden = !(mapartist.available && started && !mapartist.enabled);
   reset.disabled = !mapartist.connected;
 
-  const index = mapartist.enabled ? MAPARTIST_STEPS.indexOf(['drain', 'dry'].includes(mapartist.stage) ? 'wash' : mapartist.stage) : -1;
+  const index = !mapartist.enabled ? -1 : mapartist.stage === 'rest' ? MAPARTIST_STEPS.length : MAPARTIST_STEPS.indexOf(['drain', 'dry'].includes(mapartist.stage) ? 'wash' : mapartist.stage);
   const steps = $('#mapartistPhases');
   steps.classList.toggle('is-idle', !mapartist.enabled);
   steps.querySelectorAll('[data-mapartist-step]').forEach((item, position) => {

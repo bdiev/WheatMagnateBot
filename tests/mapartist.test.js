@@ -636,6 +636,56 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       farmer.dispose();
     }
 
+    // After the last map: some minutes on the plate, also over a restart, then
+    // the bot leaves the game
+    {
+      const last = createServer();
+      const lastLogs = [];
+      last.plate = key({ x: -72, y: 71, z: 20 });
+      fillChest(last, POINTS.carpetsA, 'white_carpet', 1);
+      fillChest(last, POINTS.mapChest, 'map', 2);
+      fillChest(last, POINTS.paneChest, 'glass_pane', 2);
+      const file = path.join(path.dirname(stateFile), 'resting.json');
+      let left = 0;
+      const options = { stateFile: file, minuteMs: 60, onFinished: () => { left += 1; } };
+      let resting = make(last, lastLogs, options);
+      resting.configure({ ...CONFIG, duperPlate: { x: -72, y: 71, z: 20 } });
+      resting.setSchematic(schematicOf(tileText((x, z) => z === 0 && x < 9 ? '0' : '.')));
+      resting.attachBot(connect(last));
+      resting.start();
+      await until(() => resting.getStatus().phase === 'resting', 'the plate after the last map', lastLogs);
+      const since = Date.now();
+      assert.equal(resting.getStatus().enabled, true);
+      await until(() => JSON.parse(fs.readFileSync(file, 'utf8')).job.restLeft < 7, 'some minutes', lastLogs);
+      resting.dispose();
+      assert.equal(left, 0);
+      resting = make(last, lastLogs, options);
+      const back = connect(last);
+      resting.attachBot(back);
+      back.emit('spawn');
+      await until(() => left, 'leaving the game', lastLogs);
+      const took = Date.now() - since;
+      assert.ok(took >= 500 && took < 1500, `10 minutes in all, not ${took / 60}`);
+      assert.deepEqual([resting.getStatus().stage, resting.getStatus().enabled], ['done', false]);
+      // Stopped by hand, the bot stays; a missing plate does not keep it for ever
+      for (const byHand of [true, false]) {
+        last.plate = byHand ? key({ x: -72, y: 71, z: 20 }) : null;
+        left = 0;
+        resting.start();
+        await until(() => resting.getStatus().phase === 'resting', 'the plate again', lastLogs);
+        if (byHand) {
+          resting.stop();
+          await new Promise(resolve => setTimeout(resolve, 100));
+          assert.deepEqual([left, resting.getStatus().stage], [0, 'done']);
+        } else {
+          await until(() => left, 'leaving without a plate', lastLogs);
+          assert.equal(lastLogs.filter(line => /could not be run: There is no pressure plate/.test(line)).length, 1);
+        }
+        fillChest(last, POINTS.mapChest, 'map', 2);
+      }
+      resting.dispose();
+    }
+
     // The water in the platform's niche lies under a roof of slabs, next to
     // chests; more water lies behind a wall
     {
@@ -700,19 +750,18 @@ async function until(check, what, logs, timeoutMs = 60_000) {
     poor.washLeaves = 3;
     await until(() => poor.opens >= 2, 'the second opening', poorLogs);
     poor.waterWorks = true;
-    // Washed carpets lie around; a stone on the platform is not the bot's
+    // Washed carpets lie around: they are not worth a walk
     const lying = (id, name, x, z) => {
       poor.entities[id] = { id, name: 'item', position: new Vec3(x + 0.5, Y, z + 0.5), getDroppedItem: () => stack(name, 5) };
     };
     lying(1, 'white_carpet', 10, 10);
     lying(2, 'blue_carpet', -50, 40);
-    lying(3, 'stone', 40, -40);
     await until(() => waiting.getStatus().stage === 'done', 'the map after the shortage', poorLogs);
     assert.equal(poor.broken, 3);
     assert.equal(poor.water, false);
-    assert.ok(poor.thrown.includes('blue_carpet') && poor.thrown.includes('white_carpet'), 'what the water left went into the sea');
+    assert.ok(poor.entities[2], 'what the water left is not picked up');
+    assert.ok(!poor.thrown.includes('blue_carpet'));
     assert.ok(!poor.inventory.some(item => item && plan.carpetColor(item.name) >= 0), 'no carpets stay with the bot');
-    assert.ok(poor.entities[3], 'other items are left alone');
     const places = waiting.getStatus().found;
     assert.deepEqual([places.table, places.outputChest, places.mapChest, places.paneChest], [POINTS.table, POINTS.outputChest, POINTS.mapChest, POINTS.paneChest]);
     assert.deepEqual(places.colors.sort(), ['red_carpet', 'white_carpet']);

@@ -45,7 +45,9 @@ const MAPARTIST_ROLE = 'mapartist';
 // The dispensers that flood the platform are part of its floor: a plain click
 // opens them, a sneaking one places the carpet
 const INTERACTIVE_FLOOR = /^(dispenser|dropper|hopper|note_block|crafter|barrel|crafting_table|cartography_table|.*(chest|shulker_box|furnace|smoker|_button|repeater|comparator|trapdoor))$/;
-const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'done'];
+const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'rest', 'done'];
+// After the last map the bot runs the dupers for so long, then it leaves the game
+const REST_MINUTES = 10;
 const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest', 'dropPoint', 'duperPlate'];
 const areaOf = config => config.end ? mapArea(config.start, config.end) : mapAround(config.start);
 const MAX_CARPET_CHESTS = 32;
@@ -188,7 +190,7 @@ function normalizeConfig(input = {}, previous = {}) {
 }
 
 function createMapartist({
-  stateFile = null, storage = null, log = () => {}, onChange = () => {}, navigator = createNavigator(),
+  stateFile = null, storage = null, log = () => {}, onChange = () => {}, onFinished = () => {}, navigator = createNavigator(),
   retryMs = 3_000, supplyRetryMs = 20_000, stallMs = 60_000, pollMs = 1_000, settleMs = 250,
   containerTimeoutMs = 5_000, drawTimeoutMs = 20_000, minuteMs = 60_000
 } = {}) {
@@ -203,6 +205,8 @@ function createMapartist({
     enabled: Boolean(saved.job?.enabled),
     stage: STAGES.includes(saved.job?.stage) ? saved.job.stage : 'build',
     tile: Math.max(0, Number(saved.job?.tile) || 0),
+    // Minutes on the duper plate still to come after the last map
+    restLeft: Math.max(0, Number(saved.job?.restLeft) || 0),
     // The schematic is new here: the platform may hold a later map of it
     locate: Boolean(saved.job?.locate),
     // One time this schematic is built, and its maps still to be archived
@@ -399,6 +403,8 @@ function createMapartist({
 
   function stop() {
     job.enabled = false;
+    // Every map is made: stopped by hand, the bot stays in the game
+    if (job.stage === 'rest') job.stage = 'done';
     lastErrorMessage = null;
     haltLoop();
     saveState();
@@ -488,14 +494,14 @@ function createMapartist({
     }
     context.area = areaOf(config);
     sendToArchive();
-    log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
+    if (job.stage !== 'rest') log(`[Mapartist] Started: map ${job.tile + 1} of ${schematic.tiles.length}, ${job.stage}.`);
     if (typeof current.waitForChunksToLoad === 'function') {
       await Promise.race([Promise.resolve(current.waitForChunksToLoad()).catch(() => {}), sleep(15_000)]);
     }
-    const steps = { build, draw, lock, store, wash, drain, dry };
+    const steps = { build, draw, lock, store, wash, drain, dry, rest };
     while (active()) {
       try {
-        if (!found) await findPlatform(context);
+        if (!found && job.stage !== 'rest') await findPlatform(context);
         if (!active()) break;
         await steps[job.stage](context);
         if (lastErrorMessage && active()) {
@@ -1012,35 +1018,42 @@ function createMapartist({
 
   // ---------- Carpet dupers
 
+  // tick is told how long the bot stood there since the last time
+  async function standOnPlate(context, minutes, tick = () => {}) {
+    const { current, active } = context;
+    const { x, y, z } = config.duperPlate;
+    await approach(context, x, z);
+    if (active() && !isLoaded(current, x, z)) await navigator.nearXZ(current, { x, z }, 8);
+    // The block under the plate is as easily noted down as the plate itself
+    const plate = [y, y + 1, y - 1].map(height => ({ x, y: height, z }))
+      .find(spot => /_pressure_plate$/.test(current.blockAt(new Vec3(spot.x, spot.y, spot.z))?.name || ''));
+    if (!active()) return;
+    if (!plate) throw new Error(`There is no pressure plate at ${key(config.duperPlate)}.`);
+    let left = minutes * minuteMs;
+    while (active() && left > 0) {
+      // Again whenever something pushed the bot off
+      await walkTo(context, plate);
+      const since = Date.now();
+      await sleep(Math.min(pollMs, left));
+      left -= Date.now() - since;
+      tick(Date.now() - since);
+    }
+  }
+
   /**
    * Stands on the pressure plate that runs the dupers, so that they fill the
    * chests. A plate out of reach does not keep the other colours from being
    * built: the problem is told once nothing else is left to do.
    */
   async function runDupers(context, absent) {
-    const { current, active } = context;
+    const { active } = context;
     duperProblem = null;
     takeProblem = null;
     phase = 'duping';
     log(`[Mapartist] No ${absent.map(carpetName).join(', ').replaceAll('_', ' ')} in the carpet chests: standing on the duper plate for ${config.duperMinutes} min.`);
     notifyChange();
-    const { x, y, z } = config.duperPlate;
     try {
-      await approach(context, x, z);
-      if (active() && !isLoaded(current, x, z)) await navigator.nearXZ(current, { x, z }, 8);
-      // The block under the plate is as easily noted down as the plate itself
-      const plate = [y, y + 1, y - 1].map(height => ({ x, y: height, z }))
-        .find(spot => /_pressure_plate$/.test(current.blockAt(new Vec3(spot.x, spot.y, spot.z))?.name || ''));
-      if (!active()) return;
-      if (!plate) throw new Error(`There is no pressure plate at ${key(config.duperPlate)}.`);
-      let left = config.duperMinutes * minuteMs;
-      while (active() && left > 0) {
-        // Again whenever something pushed the bot off
-        await walkTo(context, plate);
-        const since = Date.now();
-        await sleep(Math.min(pollMs, left));
-        left -= Date.now() - since;
-      }
+      await standOnPlate(context, config.duperMinutes);
     } catch (error) {
       if (!active()) return;
       duperProblem = `The dupers could not be run: ${error.message}`;
@@ -1094,34 +1107,6 @@ function createMapartist({
     }
     if (dropped) log(`[Mapartist] Threw ${dropped} leftover carpets into the water.`);
     return stacks;
-  }
-
-  // Picks up what the washed map left lying on the platform, as far as the
-  // server shows it: what lies further off is no reason for another run, it
-  // does not hinder the next map and is gone after five minutes
-  async function collectWashed(context) {
-    const { current, area, active } = context;
-    if (!config.dropPoint) return;
-    const skipped = new Set();
-    const carpets = () => Object.values(current.entities || {}).filter(entity => {
-      if (entity.name !== 'item' || skipped.has(entity.id) || !entity.position) return false;
-      const { x, y, z } = entity.position;
-      if (x < area.minX || x >= area.minX + MAP_SIZE || z < area.minZ || z >= area.minZ + MAP_SIZE || Math.abs(y - area.y) > 2) return false;
-      let item = null;
-      try { item = entity.getDroppedItem?.(); } catch {}
-      return carpetColor(item?.name) >= 0;
-    });
-    const near = entity => current.entity.position.distanceTo(entity.position);
-    for (let next = carpets().sort((a, b) => near(a) - near(b))[0]; next && active(); next = carpets().sort((a, b) => near(a) - near(b))[0]) {
-      if (current.inventory.emptySlotCount() <= 1) await dropLeftovers(context);
-      if (!active()) return;
-      phase = 'collecting';
-      const { id } = next;
-      const spot = { x: Math.floor(next.position.x), z: Math.floor(next.position.z) };
-      try { await navigator.nearXZ(current, spot, 0); } catch {}
-      // It despawned, was picked up or cannot be reached
-      if (active() && !await waitFor(() => !current.entities[id], 1_000)) skipped.add(id);
-    }
   }
 
   // A drawn map falls to the ground when the inventory is full
@@ -1850,8 +1835,9 @@ function createMapartist({
       view.look();
     }
     if (!active() || view.carpets()) return;
-    await collectWashed(context);
-    if (active()) await dropLeftovers(context);
+    // What the water left lying around stays there: it does not hinder the next
+    // map and is gone after five minutes
+    await dropLeftovers(context);
     if (!active()) return;
 
     job.tile += 1;
@@ -1863,13 +1849,48 @@ function createMapartist({
       setStage('build');
       return;
     }
+    log(`[Mapartist] "${schematic.name}" is finished: ${schematic.tiles.length} maps.${job.toStore.length ? ` The output chest was full, ${job.toStore.length} of them stay with the bot.` : ''}`,
+      job.toStore.length ? 'warn' : 'info');
+    job.restLeft = REST_MINUTES;
+    setStage('rest');
+  }
+
+  // The chests are filled for the next map art before the bot leaves. A plate
+  // it cannot get to does not keep it in the game any longer than that
+  async function rest(context) {
+    const { active } = context;
+    if (config.duperPlate && job.restLeft > 0) {
+      phase = 'resting';
+      log(`[Mapartist] Standing on the duper plate for ${Math.ceil(job.restLeft)} min, then the bot leaves the game.`);
+      notifyChange();
+      const spend = ms => {
+        const before = Math.ceil(job.restLeft);
+        job.restLeft = Math.max(0, job.restLeft - ms / minuteMs);
+        // A restart goes on with the minutes that are left
+        if (Math.ceil(job.restLeft) !== before) saveState();
+      };
+      let told = null;
+      while (active() && job.restLeft > 0) {
+        const since = Date.now();
+        try {
+          await standOnPlate(context, job.restLeft, spend);
+        } catch (error) {
+          if (!active()) return;
+          if (told !== error.message) log(`[Mapartist] The dupers could not be run: ${error.message}`, 'warn');
+          told = error.message;
+          await sleep(Math.min(retryMs, job.restLeft * minuteMs));
+          if (active()) spend(Date.now() - since);
+        }
+      }
+    }
+    if (!active()) return;
     job.enabled = false;
     running = false;
     phase = 'idle';
     lastErrorMessage = null;
-    log(`[Mapartist] "${schematic.name}" is finished: ${schematic.tiles.length} maps.${job.toStore.length ? ` The output chest was full, ${job.toStore.length} of them stay with the bot.` : ''}`,
-      job.toStore.length ? 'warn' : 'info');
     setStage('done');
+    log('[Mapartist] All maps are done: leaving the game.');
+    try { await onFinished(); } catch (error) { log(`[Mapartist] Could not leave the game: ${error.message}`, 'warn'); }
   }
 
   return {

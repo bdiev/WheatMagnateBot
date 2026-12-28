@@ -206,6 +206,7 @@ function createModulesForBot(context, {
   traderFactory = createTrader,
   mapartistFactory = createMapartist,
   mapartistStorage = null,
+  leaveGame = () => context.stop?.('Mapartist finished'),
   notify = null,
   systemLogger = null,
   obsidianState = null,
@@ -277,6 +278,7 @@ function createModulesForBot(context, {
       stateFile: path.join(accountRoot, 'mapartist.json'),
       storage: mapartistStorage,
       log: moduleLog('mapartist'),
+      onFinished: leaveGame,
       onChange: status => {
         // The last map is done: the module turns itself off
         if (status && !status.enabled && context.task === 'mapartist') context.task = 'idle';

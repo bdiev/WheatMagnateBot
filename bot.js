@@ -6848,7 +6848,16 @@ async function initializeMultiAccountManager() {
             accountId: account.id
           }),
           stoneMinerHooks: stoneMinerStatsHooks(account.id, account.displayName),
-          mapartistStorage
+          mapartistStorage,
+          // Like Stop on the site: also a restart or a redeploy keeps it out
+          leaveGame: async () => {
+            try {
+              await multiAccountRegistry.update(account.id, { enabled:false });
+            } catch (error) {
+              console.error(`[Mapartist] Could not switch off ${account.displayName}:`, error.message);
+            }
+            return multiBotManager.stop(account.id);
+          }
         },
         killAuraFactory: () => createKillAuraFeature({
           attackRange: killAuraStates.get(account.id)?.attackRange,
