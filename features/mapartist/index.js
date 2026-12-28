@@ -234,10 +234,13 @@ function createMapartist({
   let waterSwitched = false;
   let progress = { placed: 0, total: 0 };
   let stateCodes = null;
-  // What each carpet chest held when last opened: key -> Map colour -> count
+  // What each carpet chest held when last opened: key -> { at, colors: Map colour -> count }
   const chestStock = new Map();
   // Colours no chest had, looked for again after a while
   const missingColors = new Map();
+  // How long an empty chest is believed to be empty, and a missing colour to be
+  // missing: looking again takes the bot away from what it can build
+  const believeMs = supplyRetryMs * 30;
   // Colours the dupers were already run for without any arriving: everything
   // else is built before they get another try
   const dupedColors = new Set();
@@ -664,7 +667,7 @@ function createMapartist({
     look();
     if (more()) return true;
     // A walk around everything, so not on every retry
-    if (Date.now() - searchedAt < supplyRetryMs * 15) return false;
+    if (Date.now() - searchedAt < supplyRetryMs * 45) return false;
     searchedAt = Date.now();
     phase = 'searching';
     log(`[Mapartist] No ${absent.map(carpetName).join(', ').replaceAll('_', ' ')} in the known chests: looking for others around the area.`);
@@ -945,6 +948,7 @@ function createMapartist({
         && (cells[index] !== AIR || todo(tile[index]) || carried.has(tile[index]))));
       if (!next) {
         const names = [...missingColors.keys()].map(carpetName).join(', ').replaceAll('_', ' ');
+        forgetStock([...missingColors.keys()]);
         missingColors.clear();
         // Nothing else is left to build: time for another try
         dupedColors.clear();
@@ -986,8 +990,9 @@ function createMapartist({
   }
 
   // Colours not needed any more go back where that colour is kept
-  async function putCarpetsBack(current, window, keep) {
+  async function putCarpetsBack(current, window, keep, label) {
     const kept = new Set(chestItems(window).map(item => item.name));
+    if (label !== undefined) kept.add(carpetName(label));
     for (const item of ownItems(window)) {
       const color = carpetColor(item.name);
       if (color >= 0 && !keep.has(color) && kept.has(item.name)) await shiftClick(current, window, item.slot);
@@ -1106,13 +1111,60 @@ function createMapartist({
     if (active() && !current.inventory.emptySlotCount()) throw new Error("The bot's inventory is full: there is no room for the map.");
   }
 
+  // The chests of these colours are looked into again, and those that may hold any
+  function forgetStock(colors) {
+    for (const chest of carpetChests()) {
+      if (chest.color === undefined || colors.includes(chest.color)) chestStock.delete(key(chest));
+    }
+  }
+
+  function noteStock(position, window) {
+    const contents = new Map();
+    for (const item of chestItems(window)) {
+      const color = carpetColor(item.name);
+      if (color >= 0) contents.set(color, (contents.get(color) || 0) + item.count);
+    }
+    chestStock.set(key(position), { at: Date.now(), colors: contents });
+  }
+
+  // Colours that are needed much later make room for those needed now: back
+  // into their chests, or into the water. Returns whether any of them went
+  async function stowCarpets(context, colors) {
+    const { current, active } = context;
+    const left = () => [...carriedCarpets(current)].filter(([color]) => colors.has(color)).reduce((sum, [, { stacks }]) => sum + stacks, 0);
+    const before = left();
+    const keep = new Set(COLORS.keys());
+    for (const color of colors) keep.delete(color);
+    for (const position of carpetChests()) {
+      if (!active() || !left()) break;
+      const holds = position.color ?? [...(chestStock.get(key(position))?.colors.keys() || [])].find(color => colors.has(color));
+      if (!colors.has(holds) || !carriedCarpets(current).has(holds)) continue;
+      await withWindow(context, position, isChest, 'carpet chest', async window => {
+        await putCarpetsBack(current, window, keep, position.color);
+        noteStock(position, window);
+      });
+    }
+    if (active() && left()) await dropLeftovers(context, keep);
+    return left() < before;
+  }
+
   async function restock(context, order) {
     const { current, active } = context;
     phase = 'restocking';
     const carried = carriedCarpets(current);
     const others = current.inventory.items().filter(item => carpetColor(item.name) < 0);
     const reserved = Math.max(0, RESERVED_SLOTS - others.filter(item => ['map', 'glass_pane'].includes(item.name)).length);
-    const wanted = planCarpets(order, 36 - others.length - reserved, carried);
+    const slots = 36 - others.length - reserved;
+    let wanted = planCarpets(order, slots, carried);
+    // What the bot carries besides takes room as well
+    const besides = new Set([...carried.keys()].filter(color => !wanted.has(color)));
+    if (wanted.size && besides.size) {
+      const taken = [...besides].reduce((sum, color) => sum + carried.get(color).stacks, 0);
+      const fitting = planCarpets(order, Math.max(0, slots - taken), carried);
+      const first = new Set(order.slice(0, PATCHES[0].cells.length));
+      if ([...first].every(color => fitting.has(color))) wanted = fitting;
+      else if (await stowCarpets(context, besides) || !active()) return;
+    }
     const upcoming = new Set(order);
     const lacking = () => {
       const now = carriedCarpets(current);
@@ -1132,17 +1184,18 @@ function createMapartist({
       if (!active()) return;
       const lack = lacking();
       if (!lack.size) break;
-      const stock = chestStock.get(key(position));
+      const seen = chestStock.get(key(position));
+      const stock = seen?.colors;
       // A label may be wrong: what was seen inside counts more
       if (!stock && position.color !== undefined && !lack.has(position.color)) continue;
       if (stock && ![...lack.keys()].some(color => stock.get(color) > 0)) {
-        remembered = true;
+        if (Date.now() - seen.at > believeMs && (position.color === undefined || lack.has(position.color))) remembered = true;
         continue;
       }
       try {
         await withWindow(context, position, isChest, 'carpet chest', async window => {
           const held = color => chestItems(window).filter(item => carpetColor(item.name) === color);
-          await putCarpetsBack(current, window, upcoming);
+          await putCarpetsBack(current, window, upcoming, position.color);
           for (const [color, count] of lack) {
             let left = count;
             while (left > 0 && active()) {
@@ -1157,12 +1210,7 @@ function createMapartist({
             const food = findSafeFood({ inventory: { items: () => chestItems(window) } });
             if (food) await shiftClick(current, window, food.slot);
           }
-          const contents = new Map();
-          for (const item of chestItems(window)) {
-            const color = carpetColor(item.name);
-            if (color >= 0) contents.set(color, (contents.get(color) || 0) + item.count);
-          }
-          chestStock.set(key(position), contents);
+          noteStock(position, window);
         });
       } catch (error) {
         if (!active()) return;
@@ -1176,25 +1224,23 @@ function createMapartist({
     // A chest that did not open may hold the colour: that is not a shortage yet
     if (absent.length && errors.length) throw errors[0];
     if (absent.length) {
-      // Chests that were empty before may have been filled since: look again
+      // Chests that were empty long ago may have been filled since: look again
       if (remembered) {
-        chestStock.clear();
+        forgetStock(absent);
         return;
       }
       if (config.duperPlate && absent.some(color => !dupedColors.has(color))) {
         await runDupers(context, absent);
         for (const color of absent) dupedColors.add(color);
+        // They make every colour
+        missingColors.clear();
         chestStock.clear();
         return;
       }
       const more = await findMoreCarpets(context, absent);
       if (!active()) return;
-      if (more) {
-        chestStock.clear();
-        return;
-      }
-      for (const color of absent) missingColors.set(color, Date.now() + supplyRetryMs * 3);
-      chestStock.clear();
+      if (more) return;
+      for (const color of absent) missingColors.set(color, Date.now() + believeMs);
       log(`[Mapartist] No ${absent.map(carpetName).join(', ').replaceAll('_', ' ')} in the carpet chests; building on with the others.`, 'warn');
       notifyChange();
     }

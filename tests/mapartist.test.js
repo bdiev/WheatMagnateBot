@@ -70,6 +70,14 @@ function connect(server) {
   const position = new Vec3(-68.5, 71, 0.5);
   const items = () => server.inventory.slice(9, 45).filter(Boolean);
   const put = item => {
+    // The game fills up what is there first
+    for (const own of items()) {
+      if (plan.carpetColor(item.name) < 0 || own.name !== item.name) continue;
+      const moved = Math.min(64 - own.count, item.count);
+      own.count += moved;
+      item.count -= moved;
+      if (!item.count) return;
+    }
     const slot = [...Array(9).keys()].map(i => i + 36).concat([...Array(27).keys()].map(i => i + 9)).find(i => !server.inventory[i]);
     server.inventory[slot] = Object.assign(item, { slot });
   };
@@ -528,6 +536,33 @@ async function until(check, what, logs, timeoutMs = 60_000) {
         assert.ok(starts >= 18 && starts <= 24, `one lap per map in ${stage}, not ${starts} points`);
       }
       running.dispose();
+    }
+
+    // One of 16 colours is nowhere to be had: the others are built without
+    // looking into the chests again and again
+    {
+      const mixed = createServer();
+      const mixedLogs = [];
+      for (let color = 0; color < 16; color += 1) {
+        const chest = { x: -72, y: 71, z: -40 + color * 2 };
+        mixed.containers.set(key(chest), new Array(54).fill(null));
+        mixed.labels.set(key({ ...chest, y: 72 }), plan.carpetName(color));
+        if (color !== 3) fillChest(mixed, chest, plan.carpetName(color), 9);
+      }
+      const builder = make(mixed, mixedLogs, { stateFile: null, supplyRetryMs: 150 });
+      builder.configure({ start: { x: 10, y: Y, z: 10 }, blocksPerSecond: 20 });
+      const colors = tileText((x, z) => x < 7 && z < 90 ? ((x * 5 + z * 3) % 16).toString(16) : '.');
+      builder.setSchematic(schematicOf(colors));
+      const looker = connect(mixed);
+      let opened = 0;
+      looker.on('windowOpen', () => { opened += 1; });
+      builder.attachBot(looker);
+      builder.start();
+      await until(() => /no more light blue carpet/.test(builder.getStatus().lastErrorMessage || ''), 'all but one colour', mixedLogs);
+      assert.equal(mixed.placed, [...colors].filter(cell => cell !== '.' && cell !== '3').length);
+      assert.ok(opened <= 30, `${opened} chests opened for one trip`);
+      builder.stop();
+      builder.dispose();
     }
 
     // Carpets run out: the bot stands on the plate of the dupers until its time
