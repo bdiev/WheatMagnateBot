@@ -565,6 +565,35 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       builder.dispose();
     }
 
+    // Full chests and a full inventory: spare stacks go into the water, or
+    // without a drop point the bot builds what it can and tells why; it never
+    // asks the dupers for what is there
+    for (const dropPoint of [POINTS.dropPoint, null]) {
+      const stuffed = createServer();
+      const stuffedLogs = [];
+      for (let color = 0; color < 16; color += 1) {
+        const chest = { x: -72, y: 71, z: -40 + color * 2 };
+        stuffed.containers.set(key(chest), new Array(54).fill(null));
+        stuffed.labels.set(key({ ...chest, y: 72 }), plan.carpetName(color));
+        fillChest(stuffed, chest, plan.carpetName(color), 54);
+      }
+      const tools = ['glass_pane', 'stone_pickaxe', 'ender_chest', 'stone_shovel', 'stone_sword', 'map', 'stone_axe', 'candle', 'golden_carrot'].map(name => stack(name, 1));
+      const carpets = [0, 1, 5, 15, 0, 4, 0, 7, 0, 0, 0, 0, 12, 0, 0, 0, 8, 8, 8, 8, 7, 9, 7, 15, 0, 0, 8].map(color => stack(plan.carpetName(color), 64));
+      [...tools, ...carpets].forEach((item, index) => { stuffed.inventory[9 + index] = Object.assign(item, { slot: 9 + index }); });
+      const cramped = make(stuffed, stuffedLogs, { stateFile: null, supplyRetryMs: 100 });
+      cramped.configure({ start: { x: 10, y: Y, z: 10 }, blocksPerSecond: 20, dropPoint, duperPlate: { x: -72, y: 71, z: 50 } });
+      cramped.setSchematic(schematicOf(tileText((x, z) => x < 7 && z < 60 ? (z < 7 ? (x + z) % 2 ? 'd' : '0' : (x * 5 + z * 3) % 16).toString(16) : '.')));
+      cramped.attachBot(connect(stuffed));
+      cramped.start();
+      await until(() => dropPoint ? cramped.getStatus().stage === 'draw' : /inventory is full: .*Set a drop point/.test(cramped.getStatus().lastErrorMessage || ''), `a full inventory, drop point: ${Boolean(dropPoint)}`, stuffedLogs);
+      if (dropPoint) assert.equal(stuffed.placed, 420);
+      else assert.ok(stuffed.placed > 200, `${stuffed.placed} placed`);
+      assert.ok(!stuffedLogs.some(line => /duper plate/.test(line)), stuffedLogs.join('\n'));
+      if (dropPoint) assert.ok(stuffed.thrown.length > 0 && stuffed.thrown.length < 20, `${stuffed.thrown.length} stacks thrown`);
+      cramped.stop();
+      cramped.dispose();
+    }
+
     // Carpets run out: the bot stands on the plate of the dupers until its time
     // is over, and builds on with what they made
     {
