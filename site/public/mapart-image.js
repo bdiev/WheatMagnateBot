@@ -10,9 +10,17 @@
     return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
   });
 
-  /** OKLab: distances in it are close to how different two colours look. */
-  function lab(r, g, b) {
-    const [lr, lg, lb] = [linear[r], linear[g], linear[b]];
+  // The same for values between bytes, 0 to 1 in 4096 steps, and the way back
+  const STEPS = 4096;
+  const opened = Float32Array.from({ length: STEPS + 1 }, (_, value) => {
+    const share = value / STEPS;
+    return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+  });
+  const open = value => opened[value <= 0 ? 0 : value >= 1 ? STEPS : Math.round(value * STEPS)];
+  const close = value => value <= 0.0031308 ? Math.max(0, value) * 12.92 : Math.min(1, 1.055 * value ** (1 / 2.4) - 0.055);
+
+  /** OKLab from linear light: distances in it are close to how different two colours look. */
+  function lab(lr, lg, lb) {
     const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
     const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
     const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
@@ -22,79 +30,172 @@
       0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
     ];
   }
+  function fromLab(light, a, b) {
+    const l = (light + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m = (light - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s = (light - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    return [
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s
+    ];
+  }
 
-  /** The nearest allowed colour to any colour, looked up once for every 32768th of them. */
-  function matcher(palette, allowed) {
-    const labs = palette.map(color => lab(...color));
-    const known = new Int8Array(32768).fill(-1);
-    return (r, g, b) => {
-      const slot = (r >> 3) << 10 | (g >> 3) << 5 | b >> 3;
-      if (known[slot] >= 0) return known[slot];
-      const [l, a, c] = lab((r & 248) | r >> 5, (g & 248) | g >> 5, (b & 248) | b >> 5);
-      let best = allowed[0];
-      let least = Infinity;
-      for (const color of allowed) {
-        const other = labs[color];
-        const far = (l - other[0]) ** 2 + (a - other[1]) ** 2 + (c - other[2]) ** 2;
-        if (far < least) [best, least] = [color, far];
+  // A wrong hue is seen sooner than a wrong brightness: it counts twice
+  const HUE = 2;
+  const apart = (l, a, b, other) => (l - other[0]) ** 2 + HUE * ((a - other[1]) ** 2 + (b - other[2]) ** 2);
+
+  /** The mean around every cell, over a square of 2 * reach + 1. */
+  function blur(values, width, height, reach) {
+    const pass = (source, long, lines, next, line) => {
+      const result = new Float32Array(source.length);
+      for (let number = 0; number < lines; number += 1) {
+        const at = place => source[number * line + Math.max(0, Math.min(long - 1, place)) * next];
+        let sum = 0;
+        for (let place = -reach; place <= reach; place += 1) sum += at(place);
+        for (let place = 0; place < long; place += 1) {
+          result[number * line + place * next] = sum / (2 * reach + 1);
+          sum += at(place + reach + 1) - at(place - reach);
+        }
       }
-      known[slot] = best;
-      return best;
+      return result;
     };
+    return pass(pass(values, width, height, 1, width), height, width, width, 1);
+  }
+
+  /**
+   * Fits a picture to what carpets can show. The darkest of them is lighter than
+   * the shadows of a picture, and the lightest is no white, so the brightness is
+   * stretched between the two, dark pictures are lifted, and details made stronger.
+   *   values   0 to 1, red, green and blue of every cell; changed in place
+   */
+  function fitTones(values, width, height, labs) {
+    const count = width * height;
+    const [light, a, b] = [0, 1, 2].map(() => new Float32Array(count));
+    const histogram = new Uint32Array(1001);
+    let known = 0;
+    for (let index = 0; index < count; index += 1) {
+      const own = lab(open(values[index * 3]), open(values[index * 3 + 1]), open(values[index * 3 + 2]));
+      [light[index], a[index], b[index]] = own;
+      histogram[Math.max(0, Math.min(1000, Math.round(own[0] * 1000)))] += 1;
+      if (labs.some(other => apart(own[0], own[1], own[2], other) < 0.0001)) known += 1;
+    }
+    // Drawn in the colours of the carpets already
+    if (known > count * 0.9) return;
+    const share = part => {
+      let seen = 0;
+      for (let level = 0; level <= 1000; level += 1) {
+        seen += histogram[level];
+        if (seen >= count * part) return level / 1000;
+      }
+      return 1;
+    };
+    const lights = labs.map(own => own[0]);
+    const [darkest, lightest] = [Math.min(...lights), Math.max(...lights)];
+    // How dark the picture is: a bright one needs little of this
+    const dark = Math.max(0, Math.min(1, (0.5 - share(0.5)) / 0.2));
+    const low = Math.min(share(0.005 + 0.095 * dark), 0.22);
+    const high = Math.max(share(0.999), 0.7);
+    let mean = 0;
+    for (let index = 0; index < count; index += 1) {
+      light[index] = Math.max(0, Math.min(1, (light[index] - low) / (high - low)));
+      mean += Math.log(light[index] + 0.05) / count;
+    }
+    const lift = 1 - dark * (1 - Math.max(0.62, Math.min(1, Math.log(0.37) / Math.min(-0.01, mean))));
+    const around = blur(blur(light, width, height, 8), width, height, 8);
+    const beside = blur(light, width, height, 1);
+    for (let index = 0; index < count; index += 1) {
+      const own = light[index];
+      const strong = Math.max(0, Math.min(1, own + (own - around[index]) * (0.1 + 0.2 * dark) + (own - beside[index]) * 0.4));
+      // The white carpet has no tint: a cream white would be strewn with yellow
+      const tint = Math.hypot(a[index], b[index]);
+      const pale = Math.max(0, Math.min(1, (strong - 0.85) / 0.12)) * Math.max(0, Math.min(1, (0.07 - tint) / 0.03));
+      const vivid = (1.08 + 0.17 * dark) * (1 - 0.65 * pale);
+      const color = fromLab(darkest + strong ** lift * (lightest - darkest), a[index] * vivid, b[index] * vivid);
+      for (let part = 0; part < 3; part += 1) values[index * 3 + part] = close(color[part]);
+    }
   }
 
   const BAYER = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
     3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21];
-  const byte = value => value < 0 ? 0 : value > 255 ? 255 : Math.round(value);
-
   /**
    * The colour number of every cell.
    *   pixels      RGBA, width by height, without transparency
    *   palette     [r, g, b] of every colour; allowed: the numbers that may be used
-   *   dither      'none', 'smooth' (Floyd-Steinberg) or 'pattern' (Bayer)
+   *   dither      'none', 'smooth' (errors are passed on) or 'pattern' (Bayer)
+   *   fit         whether brightness and colours are fitted to the carpets first
    *   brightness, contrast, saturation   -100 to 100
    */
-  function matchCarpets(pixels, width, height, { palette, allowed, dither = 'smooth', brightness = 0, contrast = 0, saturation = 0 }) {
+  function matchCarpets(pixels, width, height, { palette, allowed, dither = 'smooth', fit = false, brightness = 0, contrast = 0, saturation = 0 }) {
     if (!allowed.length) throw new Error('Choose at least one carpet colour.');
-    const nearest = matcher(palette, allowed);
-    const values = new Float32Array(width * height * 3);
+    const labs = palette.map(color => lab(...color.map(value => linear[value])));
+    const usable = allowed.map(color => [color, labs[color]]);
+    const count = width * height;
+    const values = new Float32Array(count * 3);
+    for (let index = 0; index < count; index += 1) for (let part = 0; part < 3; part += 1) values[index * 3 + part] = pixels[index * 4 + part] / 255;
+    if (fit) fitTones(values, width, height, usable.map(([, own]) => own));
     const gain = contrast >= 0 ? 1 + contrast / 50 : 1 + contrast / 100;
     const vivid = saturation >= 0 ? 1 + saturation / 50 : 1 + saturation / 100;
-    for (let index = 0; index < width * height; index += 1) {
-      const [r, g, b] = [pixels[index * 4], pixels[index * 4 + 1], pixels[index * 4 + 2]];
-      const grey = 0.299 * r + 0.587 * g + 0.114 * b;
-      const tune = value => byte((grey + (value - grey) * vivid - 128) * gain + 128 + brightness * 1.28);
-      values[index * 3] = tune(r);
-      values[index * 3 + 1] = tune(g);
-      values[index * 3 + 2] = tune(b);
+    if (gain !== 1 || vivid !== 1 || brightness) {
+      for (let at = 0; at < values.length; at += 3) {
+        const grey = 0.299 * values[at] + 0.587 * values[at + 1] + 0.114 * values[at + 2];
+        for (let part = 0; part < 3; part += 1) {
+          const tuned = (grey + (values[at + part] - grey) * vivid - 0.5) * gain + 0.5 + brightness / 200;
+          values[at + part] = Math.max(0, Math.min(1, tuned));
+        }
+      }
     }
-    const cells = new Uint8Array(width * height);
+    const cells = new Uint8Array(count);
+    const wanted = values.slice();
     const spread = (index, r, g, b, share) => {
       values[index * 3] += r * share;
       values[index * 3 + 1] += g * share;
       values[index * 3 + 2] += b * share;
     };
+    // How sharp the picture changes at a cell: 0 on plain areas, 1 on the edge of a letter
+    const grey = (x, y) => {
+      const at = (Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))) * 3;
+      return 0.299 * wanted[at] + 0.587 * wanted[at + 1] + 0.114 * wanted[at + 2];
+    };
+    const edge = (x, y) => Math.max(0, Math.min(1, (Math.max(Math.abs(grey(x - 1, y) - grey(x + 1, y)), Math.abs(grey(x, y - 1) - grey(x, y + 1))) - 0.3) / 0.2));
+    const held = value => value < -0.1 ? -0.1 : value > 1.1 ? 1.1 : value;
     for (let y = 0; y < height; y += 1) {
       // Every other row runs backwards, so that the pattern does not lean
       const back = dither === 'smooth' && y % 2 === 1;
       const step = back ? -1 : 1;
-      for (let count = 0; count < width; count += 1) {
-        const x = back ? width - 1 - count : count;
+      for (let number = 0; number < width; number += 1) {
+        const x = back ? width - 1 - number : number;
         const index = y * width + x;
-        const shift = dither === 'pattern' ? (BAYER[(y & 7) * 8 + (x & 7)] / 63 - 0.5) * 56 : 0;
-        const [r, g, b] = [byte(values[index * 3] + shift), byte(values[index * 3 + 1] + shift), byte(values[index * 3 + 2] + shift)];
-        const chosen = nearest(r, g, b);
+        const at = index * 3;
+        const shift = dither === 'pattern' ? (BAYER[(y & 7) * 8 + (x & 7)] / 63 - 0.5) * 0.22 : 0;
+        const [r, g, b] = [held(values[at] + shift), held(values[at + 1] + shift), held(values[at + 2] + shift)];
+        const [l, m, n] = lab(open(r), open(g), open(b));
+        // A carpet has to suit the cell itself too, not only the error passed on
+        // to it: without that, dots of odd colours are strewn over the picture
+        const own = dither === 'smooth' ? lab(open(wanted[at]), open(wanted[at + 1]), open(wanted[at + 2])) : null;
+        // Edges stay whole lines instead of dashes
+        const firm = own ? edge(x, y) : 0;
+        let chosen = 0;
+        let least = Infinity;
+        let off = 0;
+        for (const [color, other] of usable) {
+          const alone = own ? apart(own[0], own[1], own[2], other) : 0;
+          const far = apart(l, m, n, other) + (0.2 + 2 * firm) * alone;
+          if (far < least) [chosen, least, off] = [color, far, alone];
+        }
         cells[index] = chosen;
-        if (dither !== 'smooth') continue;
-        const own = palette[chosen];
-        const [er, eg, eb] = [r - own[0], g - own[1], b - own[2]];
+        if (!own) continue;
+        // Where a carpet is nearly right, plain areas stay plain
+        const share = Math.max(0, Math.min(1, (Math.sqrt(off) - 0.02) / 0.03)) * (1 - 0.8 * firm) / 16;
+        if (!share) continue;
+        const [er, eg, eb] = [r - palette[chosen][0] / 255, g - palette[chosen][1] / 255, b - palette[chosen][2] / 255];
         const ahead = x + step >= 0 && x + step < width;
         const behind = x - step >= 0 && x - step < width;
-        if (ahead) spread(index + step, er, eg, eb, 7 / 16);
+        if (ahead) spread(index + step, er, eg, eb, 7 * share);
         if (y + 1 < height) {
-          if (behind) spread(index + width - step, er, eg, eb, 3 / 16);
-          spread(index + width, er, eg, eb, 5 / 16);
-          if (ahead) spread(index + width + step, er, eg, eb, 1 / 16);
+          if (behind) spread(index + width - step, er, eg, eb, 3 * share);
+          spread(index + width, er, eg, eb, 5 * share);
+          if (ahead) spread(index + width + step, er, eg, eb, share);
         }
       }
     }

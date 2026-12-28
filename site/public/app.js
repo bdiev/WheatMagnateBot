@@ -17259,7 +17259,7 @@ async function openMapartImage(file) {
   const accountId = state.activeAccountId;
   showMapartistProblem(null);
   try {
-    if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=1');
+    if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=2');
     const picture = new Image();
     // As data: the site's security policy blocks pictures behind blob: links
     picture.src = await readAsDataUrl(file);
@@ -17301,6 +17301,7 @@ function resetMapartImage() {
   $('#mapartImageHigh').value = image.high;
   $('#mapartImageFit').value = 'crop';
   $('#mapartImageDither').value = 'smooth';
+  $('#mapartImageTones').value = 'fit';
   $('#mapartImageBackground').value = '#ffffff';
   $('#mapartImageZoom').value = 1;
   for (const name of ['Brightness', 'Contrast', 'Saturation']) $(`#mapartImage${name}`).value = 0;
@@ -17340,7 +17341,7 @@ function renderMapartImage() {
       fit, background: $('#mapartImageBackground').value, zoom: Number($('#mapartImageZoom').value), moveX: image.moveX, moveY: image.moveY
     });
     const cells = globalThis.mapartImage.matchCarpets(pixels, width, height, {
-      palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value,
+      palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value, fit: $('#mapartImageTones').value === 'fit',
       ...Object.fromEntries(['Brightness', 'Contrast', 'Saturation'].map(name => [name.toLowerCase(), Number($(`#mapartImage${name}`).value)]))
     });
     const canvas = $('#mapartImagePreview');
@@ -17358,7 +17359,7 @@ function renderMapartImage() {
     frame.style.setProperty('--mapart-rows', high);
     Object.assign(image, { cells, width, height });
     const count = wide * high;
-    status.textContent = `${count === 1 ? '1 map' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${fit === 'crop' ? ' · drag to move' : ''}${enabled ? ' · stop the Mapartist to send it' : ''}`;
+    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${fit === 'crop' ? ' · drag to move' : ''}${enabled ? ' · stop the Mapartist to send it' : ''}`;
     status.classList.remove('is-bad');
   } catch (error) {
     status.textContent = error.message;

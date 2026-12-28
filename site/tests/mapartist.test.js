@@ -142,6 +142,16 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   const grey = new Uint8ClampedArray(128 * 128 * 4).fill(120);
   for (const dither of ['none', 'smooth', 'pattern']) assert.ok(matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither }).every(color => color === 0 || color === 15));
   const cells = matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither: 'smooth' });
+  // What hides in the shadows of a dark picture is still there in carpets
+  const night = new Uint8ClampedArray(128 * 128 * 4);
+  for (let index = 0; index < 128 * 128; index += 1) {
+    const x = index % 128;
+    night.set(x < 8 ? [250, 240, 220, 255] : (x >> 3) % 2 ? [44, 30, 14, 255] : [6, 8, 8, 255], index * 4);
+  }
+  const brown = fit => matchCarpets(night, 128, 128, { palette, allowed: all, fit }).filter(color => color === 12).length;
+  assert.ok(brown(true) > 4000 && brown(true) > brown(false) * 1.5, `dark wood becomes brown carpets: ${brown(true)}, ${brown(false)} without fitting`);
+  // A picture in the colours of the carpets is left alone
+  assert.deepEqual([...matchCarpets(pixels, wide, high, { palette, allowed: all, fit: true })], [...drawn]);
   const average = cells.reduce((sum, color) => sum + palette[color][0], 0) / cells.length;
   assert.ok(Math.abs(average - 120) < 3, `dithered to ${average}`);
   assert.throws(() => matchCarpets(grey, 128, 128, { palette, allowed: [] }), /at least one/);
