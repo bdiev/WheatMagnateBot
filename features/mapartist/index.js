@@ -39,7 +39,7 @@ const {
   CELLS, COLORS, MAP_SIZE, PATCHES,
   carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, planCarpets
 } = require('./plan');
-const { nearestWater, readPlatform } = require('./platform');
+const { aimAtWater, readPlatform } = require('./platform');
 
 const MAPARTIST_ROLE = 'mapartist';
 // The dispensers that flood the platform are part of its floor: a plain click
@@ -247,6 +247,8 @@ function createMapartist({
   let duperProblem = null;
   // Why carpets that are in the chests did not get into the inventory
   let takeProblem = null;
+  // Why leftovers could not be thrown into the water
+  let dropProblem = null;
   // Pictures of maps as the server sends them, by map id
   const pictures = new Map();
   const openingCancels = new Set();
@@ -1061,13 +1063,20 @@ function createMapartist({
     phase = 'dropping';
     await walkTo(context, config.dropPoint);
     if (!active()) return 0;
-    const water = nearestWater(current, area, config.dropPoint);
-    if (!water) throw new Error(`There is no open water near the drop point ${key(config.dropPoint)}.`);
     await untilFed(current);
-    const eye = current.entity.position.offset(0, current.entity.eyeHeight || 1.62, 0);
-    const target = new Vec3(water.x + 0.5, water.y + 0.9, water.z + 0.5);
-    // Water further away is reached by a level throw, not by one at its surface
-    if (Math.hypot(target.x - eye.x, target.z - eye.z) > 3) target.y = eye.y;
+    const eye = current.entity.position.offset(0, current.entity.eyeHeight || STANDING_EYE, 0);
+    const aim = aimAtWater(current, area, eye);
+    if (!aim) {
+      const problem = `From the drop point ${key(config.dropPoint)} no water can be hit. Set it right next to open water, with nothing in between.`;
+      if (dropProblem !== problem) log(`[Mapartist] ${problem} The leftover carpets stay with the bot.`, 'warn');
+      dropProblem = problem;
+      return 0;
+    }
+    dropProblem = null;
+    const target = new Vec3(aim.x, aim.y, aim.z);
+    // The server has to know where the bot looks before the first throw
+    await current.lookAt(target, true);
+    await current.waitForTicks(3);
     let dropped = 0;
     let stacks = 0;
     for (let item = spare(); item && active(); item = spare()) {
@@ -1213,7 +1222,7 @@ function createMapartist({
       }
       if ((spare.size && await stowCarpets(context, spare)) || !active()) return;
       // Building on with what the bot has makes room as well
-      leaveForLater([...needed], `The bot's inventory is full: there is no room for ${namesOf([...needed])}. ${config.dropPoint ? 'Take some items from it.' : 'Set a drop point, so that it can throw leftovers away.'}`);
+      leaveForLater([...needed], `The bot's inventory is full: there is no room for ${namesOf([...needed])}. ${config.dropPoint ? dropProblem || 'Take some items from it.' : 'Set a drop point, so that it can throw leftovers away.'}`);
       return;
     }
     // One cell of each needed colour comes first, then the way as it is walked
@@ -1229,7 +1238,7 @@ function createMapartist({
       return new Map([...wanted].map(([color, count]) => [color, count - (now.get(color)?.count || 0)]).filter(([, count]) => count > 0));
     };
     if (!wanted.size && config.dropPoint && [...carried.keys()].some(color => !upcoming.has(color))) {
-      await dropLeftovers(context, upcoming);
+      if (!await dropLeftovers(context, upcoming) && active()) throw new Error(dropProblem || 'The leftover carpets could not be thrown away.');
       return;
     }
     if (!wanted.size) throw new Error("The bot's inventory is full of other items: there is no room for carpets.");

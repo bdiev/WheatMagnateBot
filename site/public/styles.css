@@ -19277,11 +19277,75 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapartist-note.is-bad { color: var(--danger); }
 .mapartist-speed { display: flex; align-items: center; gap: 10px; padding: 0 18px 18px; font-size: 14px; }
 .mapartist-speed input { width: 84px; }
+#tab-mapartist .trader-supply.is-missing { border-color: var(--danger); }
+#tab-mapartist .trader-supply.is-missing .trader-supply-name small { color: var(--danger); }
+.mapart-archive-more, .mapartist-place-head [data-mapartist-here] { display: none; }
 @media (max-width: 700px) {
-  #tab-mapartist .mapartist-hero { grid-template-columns: minmax(0, 1fr); }
-  .mapart-image-layout { grid-template-columns: minmax(0, 1fr); }
-  .mapart-image-view { position: static; }
-  .mapart-image-frame { width: min(100%, calc(42svh * var(--mapart-ratio, 1))); }
-  .mapartist-picture { width: min(100%, calc(300px * var(--mapart-ratio, 1))); }
+  .mapartist-wide { display: none; }
+
+  /* The state first, then the picture; setup before the archive, which grows */
+  #tab-mapartist .mapartist-hero { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #tab-mapartist .mapartist-hero > .trader-hero-main { display: contents; }
+  #tab-mapartist .mapartist-hero .trader-hero-head { order: 1; }
+  #tab-mapartist .mapartist-hero .mapartist-stage { order: 2; padding: 8px; }
+  #tab-mapartist .mapartist-hero .mapartist-name { order: 3; }
+  #tab-mapartist .mapartist-hero .trader-hero-status { order: 4; margin: 0; }
+  #tab-mapartist .mapartist-hero .mapartist-progress-row { order: 5; }
+  #tab-mapartist .mapartist-hero .trader-phases { order: 6; }
+  #tab-mapartist .mapartist-hero .trader-hero-foot { order: 7; }
+  #tab-mapartist .mapartist-hero:has(#mapartistPicture[hidden]) .trader-phases { display: none; }
+  #tab-mapartist .mapartist-setup { order: 1; }
+  #tab-mapartist .mapart-archive-panel { order: 2; }
+  #tab-mapartist .trader-save-row { order: 3; }
+  .mapartist-picture { width: min(100%, calc(32svh * var(--mapart-ratio, 1))); }
+  .mapartist-no-picture { padding: 22px 12px; }
+  #tab-mapartist .trader-phases li { font-size: 10px; }
+  #tab-mapartist .trader-hero-meta { flex: 1 0 100%; }
+  #tab-mapartist .trader-hero-foot > button.ghost-button { flex: 1 1 0; min-height: 48px; }
+
+  #tab-mapartist .mapartist-schematic-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  #tab-mapartist .mapartist-schematic-buttons button, #mapartistAddChestButton { min-height: 44px; }
+  #tab-mapartist .trader-supplies { gap: 8px; }
+
   .mapart-archive { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 14px; }
+  .mapart-archive:not(.is-open) .mapart-card:nth-of-type(n+7) { display: none; }
+  .mapart-archive:not(.is-open) .mapart-archive-more { display: block; grid-column: 1 / -1; min-height: 44px; }
+
+  .mapartist-places { gap: 18px; padding: 14px; }
+  .mapartist-place-head { min-height: 40px; }
+  .mapartist-place-head button, .mapartist-place-head [data-mapartist-here] { display: inline-flex; min-height: 40px; padding-inline: 12px; font-size: 13px; }
+  /* Below 16px iOS zooms in on a tapped field */
+  #tab-mapartist .mapartist-places .pearl-coordinate-field { min-height: 56px; }
+  #tab-mapartist .mapartist-places .pearl-coordinate-field input { width: 100%; font-size: 16px; }
+  .mapartist-note { padding: 0 14px 14px; }
+  .mapartist-speed { justify-content: space-between; min-height: 48px; padding: 0 14px 12px; }
+  #tab-mapartist .mapartist-speed input { width: 96px; min-height: 44px; font-size: 16px; }
+  #tab-mapartist .trader-save-row { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  #tab-mapartist .trader-save-row.is-dirty { display: grid; }
+  #tab-mapartist .trader-save-row .trader-note { grid-column: 1 / -1; margin: 0; }
+  #tab-mapartist .trader-save-row button { min-height: 46px; }
+
+  /* The windows take the whole screen: title and Close stay on top */
+  .mapart-dialog, .mapart-image-dialog { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 0 14px calc(14px + env(safe-area-inset-bottom, 0px)); border: 0; border-radius: 0; }
+  .mapart-dialog .admin-player-actions-heading { position: sticky; z-index: 3; top: 0; min-height: 60px; margin: 0 -14px 12px; padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px; border-bottom: 2px solid var(--line-soft); background: var(--panel); }
+  .mapart-dialog .admin-player-actions-heading h2 { margin-top: 2px; }
+  .mapart-dialog :is(input:not([type="range"]), select) { font-size: 16px; }
+  .mapart-dialog-image { max-height: 46svh; }
+  .mapart-dialog-actions, .mapart-dialog-actions + .mapart-dialog-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .mapart-card small { line-height: 1.35; }
+  .mapart-dialog-actions > * { width: 100%; min-width: 0; min-height: 46px; margin: 0; padding-inline: 6px; font-size: 14px; }
+  .mapart-dialog-link { grid-column: 1 / -1; justify-content: center; }
+  .mapart-dialog:has(.mapart-dialog-rename:not([hidden])) .admin-player-actions-heading { align-items: flex-start; }
+  .mapart-dialog-rename { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mapart-dialog-rename input { grid-column: 1 / -1; }
+  .mapart-dialog-title:has(.mapart-dialog-rename:not([hidden])) .eyebrow { margin-bottom: 6px; }
+
+  /* The picture stays in sight while the sliders below it are moved */
+  .mapart-image-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .mapart-image-view { z-index: 2; top: calc(60px + env(safe-area-inset-top, 0px)); margin: -12px -14px 0; padding: 10px 14px; border-bottom: 2px solid var(--line-soft); background: var(--panel); }
+  .mapart-image-view .mapart-dialog-meta { margin-top: 6px; font-size: 12px; text-align: center; }
+  .mapart-image-frame { width: min(100%, calc(34svh * var(--mapart-ratio, 1))); }
+  .mapart-slider { min-height: 44px; }
+  .mapart-slider input { height: 44px; }
+  .mapart-image-actions.mapart-dialog-actions { position: sticky; z-index: 3; bottom: calc(-14px - env(safe-area-inset-bottom, 0px)); grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(0, .8fr); margin: 14px -14px calc(-14px - env(safe-area-inset-bottom, 0px)); padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 2px solid var(--line-soft); background: var(--panel); }
 }

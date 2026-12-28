@@ -16807,6 +16807,8 @@ const MAPARTIST_PLACES = [
   ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
   ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
 ];
+// Places where the bot can stand, so its own position can be taken
+const MAPARTIST_STANDING = ['start', 'end', 'dropPoint', 'duperPlate'];
 const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
 const MAPARTIST_PHASES = {
   searching: 'Looking for the chests around the area', checking: 'Checking what is already built', dropping: 'Throwing leftover carpets into the water',
@@ -16894,7 +16896,7 @@ function mapartistFoundPlace(name, config) {
 function mapartistPlaceRow(key, label, icon, value, { removable = false, locked = false, found = undefined } = {}) {
   const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" step="any" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" placeholder="${escapeHtml(found === undefined ? '' : found?.[axis] ?? 'auto')}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
   return `<div class="mapartist-place">
-    <div class="mapartist-place-head">${itemIcon({ name: icon })}<span>${escapeHtml(label)}</span>${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(label)}">Remove</button>` : ''}</div>
+    <div class="mapartist-place-head">${itemIcon({ name: icon })}<span>${escapeHtml(label)}</span>${MAPARTIST_STANDING.includes(key) && !locked && mapartistPosition(state.mapartistData?.position) ? `<button class="ghost-button" type="button" data-mapartist-here="${escapeHtml(key)}" title="Take the block the bot stands in" aria-label="${escapeHtml(label)}: where the bot stands">Bot's spot</button>` : ''}${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(label)}">Remove</button>` : ''}</div>
     <div class="pearl-hatch-coordinate-row">${['x', 'y', 'z'].map(field).join('')}</div>
   </div>`;
 }
@@ -16908,7 +16910,7 @@ function renderMapartistSetup({ force = false } = {}) {
   if (!state.mapartistDraft || force) {
     if (force) for (const id of ['#mapartistPlaces', '#mapartistChests']) delete state.renderSignatures[id];
     renderStable('#mapartistPlaces', MAPARTIST_PLACES.map(([name, label, icon]) =>
-      mapartistPlaceRow(name, label, icon, config[name], { locked, found: mapartistFoundPlace(name, config) })).join(''), [config, locked, mapartist.found]);
+      mapartistPlaceRow(name, label, icon, config[name], { locked, found: mapartistFoundPlace(name, config) })).join(''), [config, locked, mapartist.found, Boolean(mapartist.position)]);
     const chests = config.carpetChests || [];
     renderStable('#mapartistChests', chests.length
       ? chests.map((chest, index) => mapartistPlaceRow(String(index), `Carpet chest ${index + 1}`, 'chest', chest, { removable: true, locked })).join('')
@@ -16982,6 +16984,9 @@ function mapartState(mapart) {
   };
 }
 
+// A phone shows this many at first (styles.css hides the others)
+const MAPART_FIRST_CARDS = 6;
+
 function renderMapartArchive() {
   const maparts = state.mapartArchive?.maparts;
   if (!maparts) return;
@@ -16996,7 +17001,9 @@ function renderMapartArchive() {
       <strong>${escapeHtml(mapart.name)}</strong>
       <small>${count} · <span${building ? ' class="is-building"' : ''}>${escapeHtml(when)}</span></small>
     </button>`;
-  }).join('') : '<p class="trader-empty">Nothing here yet. A map art appears once its first map is locked.</p>',
+  }).join('') + (maparts.length > MAPART_FIRST_CARDS
+    ? `<button data-mapart-more class="ghost-button mapart-archive-more" type="button">Show all ${formatNumber(maparts.length)}</button>` : '')
+    : '<p class="trader-empty">Nothing here yet. A map art appears once its first map is locked.</p>',
   [maparts, maparts.map(mapart => mapartState(mapart).when)]);
 }
 
@@ -17230,11 +17237,11 @@ function renderMapartistSchematic(mapartist) {
   drawMapartistPreview(schematic);
   const missing = new Set(mapartist.missing || []);
   const needed = (schematic.counts || []).map((count, color) => ({ count, name: `${MAPARTIST_COLORS[color]?.[0]}_carpet` }))
-    .filter(item => item.count > 0).sort((a, b) => b.count - a.count);
+    .filter(item => item.count > 0).sort((a, b) => missing.has(b.name) - missing.has(a.name) || b.count - a.count);
   renderStable('#mapartistCarpets', needed.map(({ name, count }) => `
-    <div class="trader-supply">
+    <div class="trader-supply${missing.has(name) ? ' is-missing' : ''}">
       ${traderSlot(name, traderCompactCount(count))}
-      <span class="trader-supply-name"><strong>${escapeHtml(traderItemName(name))}</strong><small>${missing.has(name) ? 'not in the chests' : `${formatNumber(count)} · ${formatNumber(Math.ceil(count / 64))} stacks`}</small></span>
+      <span class="trader-supply-name"><strong>${escapeHtml(traderItemName(name).replace(/ Carpet$/, ''))}<span class="mapartist-wide"> Carpet</span></strong><small>${missing.has(name) ? 'not in the chests' : `<span class="mapartist-wide">${formatNumber(count)} · </span>${formatNumber(Math.ceil(count / 64))} stacks`}</small></span>
     </div>`).join(''), [schematic.id, [...missing]]);
 }
 
@@ -17352,10 +17359,30 @@ function handleMapartistInput(event) {
   renderMapartistControl(state.mapartistData);
 }
 
+// "-70 72 3" pasted into any of the three fields fills all of them
+function handleMapartistPaste(event) {
+  const place = event.target.dataset?.mapartistPlace;
+  if (place === undefined) return;
+  const numbers = (event.clipboardData?.getData('text') || '').match(/-?\d+(?:\.\d+)?/g);
+  if (numbers?.length !== 3) return;
+  event.preventDefault();
+  const spot = mapartistPosition({ x: numbers[0], y: numbers[1], z: numbers[2] });
+  const draft = mapartistDraft();
+  if (/^\d+$/.test(place)) draft.carpetChests[Number(place)] = spot;
+  else draft[place] = spot;
+  showMapartistSaveProblem(null);
+  renderMapartistSetup({ force: true });
+  renderMapartistControl(state.mapartistData);
+}
+
 function handleMapartistClick(event) {
   const card = event.target.closest('[data-mapart]');
   if (card) {
     openMapart(card.dataset.mapart);
+    return;
+  }
+  if (event.target.closest('[data-mapart-more]')) {
+    $('#mapartArchive').classList.add('is-open');
     return;
   }
   if (event.target.closest('#mapartistImageButton')) {
@@ -17367,7 +17394,12 @@ function handleMapartistClick(event) {
     return;
   }
   const remove = event.target.closest('[data-mapartist-remove]');
-  if (event.target.closest('#mapartistAddChestButton')) mapartistDraft().carpetChests.push({ x: '', y: '', z: '' });
+  const here = event.target.closest('[data-mapartist-here]');
+  if (here) {
+    const spot = mapartistPosition(state.mapartistData?.position);
+    if (!spot) return;
+    mapartistDraft()[here.dataset.mapartistHere] = spot;
+  } else if (event.target.closest('#mapartistAddChestButton')) mapartistDraft().carpetChests.push({ x: '', y: '', z: '' });
   else if (remove) mapartistDraft().carpetChests.splice(Number(remove.dataset.mapartistRemove), 1);
   else if (event.target.closest('#mapartistDiscardButton')) state.mapartistDraft = null;
   else return;
@@ -19851,6 +19883,7 @@ document.addEventListener('click', handleLogSwitchClick);
 document.addEventListener('change', handleTraderSetupChange);
 $('#tab-mapartist')?.addEventListener('input', handleMapartistInput);
 $('#tab-mapartist')?.addEventListener('click', handleMapartistClick);
+$('#tab-mapartist')?.addEventListener('paste', handleMapartistPaste);
 $('#mapartImageForm')?.addEventListener('input', event => { if (event.target.id !== 'mapartImageName') queueMapartImage(); });
 $('#mapartImageColors')?.addEventListener('click', handleMapartImageClick);
 for (const type of ['pointerdown', 'pointermove']) $('#mapartImagePreview')?.addEventListener(type, handleMapartImageDrag);

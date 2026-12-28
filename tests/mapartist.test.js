@@ -9,7 +9,7 @@ const { Vec3 } = require('vec3');
 const { createMapartist } = require('../features/mapartist');
 const { createMapartistStorage, loadMapartistStates } = require('../features/mapartist/storage');
 const plan = require('../features/mapartist/plan');
-const { readPlatform } = require('../features/mapartist/platform');
+const { aimAtWater, readPlatform } = require('../features/mapartist/platform');
 
 const registry = require('minecraft-data')('1.21.4');
 const stateFile = path.join(os.tmpdir(), `mapartist-test-${process.pid}.json`);
@@ -93,7 +93,7 @@ function connect(server) {
     else if (here === key(POINTS.outputChest)) name = 'trapped_chest';
     else if (server.containers.has(here)) name = 'chest';
     else if (server.labels.has(here)) name = server.labels.get(here);
-    else if (pos.x === -80 && pos.y === 64) name = 'water';
+    else if ([-80, -81].includes(pos.x) && pos.y === 69) name = 'water';
     return block(name).defaultState;
   };
   // The server's own idea of it: a 1.21.4 one goes by entity_action only
@@ -634,6 +634,33 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       await until(() => /no more red carpet\. The dupers could not be run: There is no pressure plate at -72 70 20/.test(farmer.getStatus().lastErrorMessage || ''), 'the missing plate', dupingLogs);
       farmer.stop();
       farmer.dispose();
+    }
+
+    // The water in the platform's niche lies under a roof of slabs, next to
+    // chests; more water lies behind a wall
+    {
+      const wall = [[0, 0, 0, 1, 1, 1]];
+      const slab = [[0, 0.5, 0, 1, 1, 1]];
+      const world = (water, solid) => {
+        const nameAt = ({ x, y, z }) => water.has(`${x} ${y} ${z}`) ? 'water' : solid(x, y, z) ? 'obsidian' : 'air';
+        return { registry, world: { getBlockStateId: pos => block(nameAt(pos)).defaultState },
+          blockAt: pos => { const shapes = solid(pos.x, pos.y, pos.z); return { boundingBox: shapes ? 'block' : 'empty', shapes: shapes || [] }; } };
+      };
+      const area = { minX: 100, minZ: 100, y: 7 };
+      const eye = new Vec3(17.5, 8.62, 65.9);
+      const niche = new Set(['14 6 65', '15 6 65', '14 6 66', '15 6 66']);
+      const solid = (x, y, z) => {
+        if (x >= 14 && x <= 15 && [65, 66].includes(z)) return y < 6 ? wall : y === 8 ? slab : null;
+        if (y <= 6 || x <= 13 || (x <= 15 && y <= 8)) return wall;
+        return null;
+      };
+      const aim = aimAtWater(world(niche, solid), area, eye);
+      assert.ok(aim && aim.x < eye.x && aim.y < eye.y && Math.abs(aim.z - eye.z) < 1, `into the niche: ${JSON.stringify(aim)}`);
+      // Only the water behind the wall is left
+      const behind = new Set(['12 7 65', '12 7 66', '12 7 64']);
+      assert.equal(aimAtWater(world(behind, (x, y, z) => (x === 14 || y < 7 ? wall : null)), area, eye), null);
+      assert.ok(aimAtWater(world(new Set(['15 6 65', '15 6 66']), (x, y) => (y < 7 ? wall : null)), area, eye), 'open water beside the bot');
+      assert.equal(aimAtWater(world(niche, solid), { minX: 0, minZ: 0, y: 6 }, eye), null, 'never onto the map area');
     }
 
     // What was seen before its chunk was unloaded is remembered
