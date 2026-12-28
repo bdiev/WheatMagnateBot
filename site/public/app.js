@@ -193,6 +193,7 @@ const state = {
   mapartArchive: null,
   mapartOpen: null,
   mapartImage: null,
+  mapartistProblem: null,
   traderOtherTradesOpen: false,
   traderFloorView: null,
   traderCountdownTarget: null,
@@ -2493,6 +2494,7 @@ function applyCurrentUser(user) {
     state.mapartistDraft = null;
     state.mapartistSchematic = null;
     state.mapartArchive = null;
+    state.mapartistProblem = null;
     state.killAuraSelectedMobs = new Set();
     state.killAuraTargetsDirty = false;
     resetKillAuraRangeEditor();
@@ -17029,23 +17031,28 @@ function saveFile(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
 
-// The scene is drawn by the browser, from a script that only this button needs
+// The scene is drawn by the browser, from scripts that only this button needs
 async function downloadMapartScene() {
   const mapart = state.mapartOpen;
   const button = $('#mapartDialogRender');
   const status = $('#mapartDialogStatus');
+  const picker = $('#mapartDialogScene');
   if (!mapart || button.disabled) return;
+  const scene = picker.value;
+  const sceneName = picker.selectedOptions[0].textContent.toLowerCase();
   button.disabled = true;
   status.textContent = 'Hanging it on the wall...';
   try {
-    if (!globalThis.renderMapartScene) await loadMapartScript('/mapart-render.js?v=1');
+    if (!globalThis.mapartScenes) await loadMapartScript('/mapart-scenes.js?v=1');
+    if (!globalThis.renderMapartScene) await loadMapartScript('/mapart-render.js?v=2');
     const picture = new Image();
     picture.src = mapartPicture(mapart);
     await picture.decode();
     const blob = await globalThis.renderMapartScene(picture, mapart.tilesX, mapart.tilesZ, {
-      onProgress: share => { if (state.mapartOpen === mapart) status.textContent = `Rendering the sunset: ${Math.round(share * 100)}%`; }
+      scene,
+      onProgress: share => { if (state.mapartOpen === mapart) status.textContent = `Rendering: ${Math.round(share * 100)}%`; }
     });
-    saveFile(blob, mapartFileName(mapart, ' sunset'));
+    saveFile(blob, mapartFileName(mapart, ` ${sceneName}`));
     if (state.mapartOpen === mapart) status.textContent = 'Saved to your downloads.';
   } catch (error) {
     if (state.mapartOpen === mapart) status.textContent = error.message || 'The picture could not be rendered.';
@@ -17087,7 +17094,9 @@ function drawMapartistPreview(schematic) {
 function renderMapartistSchematic(mapartist) {
   const schematic = state.mapartistSchematic;
   const maps = schematic ? schematic.tilesX * schematic.tilesZ : 0;
-  $('#mapartistSchematicStatus').textContent = schematic
+  const status = $('#mapartistSchematicStatus');
+  status.classList.toggle('is-bad', Boolean(state.mapartistProblem));
+  status.textContent = state.mapartistProblem ? state.mapartistProblem : schematic
     ? `${schematic.name} · ${maps === 1 ? '1 map' : `${maps} maps (${schematic.tilesX}x${schematic.tilesZ}), built one after another`}`
     : 'A flat carpet map art, 128x128 per map.';
   $('#mapartistCarpets').hidden = !schematic;
@@ -17248,11 +17257,12 @@ const MAPART_MAX_MAPS = 64;
 
 async function openMapartImage(file) {
   const accountId = state.activeAccountId;
-  const url = URL.createObjectURL(file);
+  showMapartistProblem(null);
   try {
     if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=1');
     const picture = new Image();
-    picture.src = url;
+    // As data: the site's security policy blocks pictures behind blob: links
+    picture.src = await readAsDataUrl(file);
     await picture.decode().catch(() => { throw new Error('This file is not a picture the browser can open.'); });
     const [width, height] = [picture.naturalWidth || 128, picture.naturalHeight || 128];
     // The picture keeps its shape as well as whole maps allow
@@ -17264,10 +17274,23 @@ async function openMapartImage(file) {
     resetMapartImage();
     $('#mapartImageDialog').showModal();
   } catch (error) {
-    setBanner(`Could not open the picture: ${error.message}`);
-  } finally {
-    URL.revokeObjectURL(url);
+    showMapartistProblem(`Could not open the picture: ${error.message}`);
   }
+}
+
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('The file could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Shown in the Schematic panel until the next try. */
+function showMapartistProblem(problem) {
+  state.mapartistProblem = problem;
+  renderMapartistSchematic(state.mapartistData || {});
 }
 
 function resetMapartImage() {
@@ -17418,14 +17441,9 @@ async function sendMapartistSchematic(name, file) {
   state.mapartistUploading = true;
   renderMapartistSchematic(state.mapartistData || {});
   try {
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-      reader.onerror = () => reject(new Error('The file could not be read.'));
-      reader.readAsDataURL(file);
-    });
+    const data = (await readAsDataUrl(file)).split(',')[1] || '';
     const uploaded = await postJson('/api/mapartist/schematic', { accountId, name, file: data });
-    setBanner('');
+    state.mapartistProblem = null;
     // A bot that is off loads it at the next start
     if (uploaded.command && state.mapartistData?.loaded && state.mapartistData.connected) await waitForAdminBotCommand(uploaded.command.id);
   } finally {
@@ -17445,14 +17463,14 @@ async function handleMapartistUpload(event) {
   if (input.id !== 'mapartistFile' || !file) return;
   input.value = '';
   if (file.size > 10 * 1024 * 1024) {
-    setBanner('The schematic is larger than 10 MB.');
+    showMapartistProblem('The schematic is larger than 10 MB.');
     return;
   }
   if (!confirmMapartistReplace()) return;
   try {
     await sendMapartistSchematic(file.name.replace(/\.[^.]+$/, ''), file);
   } catch (error) {
-    setBanner(`Could not upload the schematic: ${error.message}`);
+    showMapartistProblem(`Could not upload the schematic: ${error.message}`);
   }
 }
 
@@ -19706,6 +19724,15 @@ $('#mapartImageReset')?.addEventListener('click', resetMapartImage);
 $('#mapartImageClose')?.addEventListener('click', () => $('#mapartImageDialog').close());
 $('#mapartImageDialog')?.addEventListener('close', () => { state.mapartImage = null; });
 $('#mapartDialogRender')?.addEventListener('click', downloadMapartScene);
+{
+  const picker = $('#mapartDialogScene');
+  let last = null;
+  try { last = localStorage.getItem('wm-mapart-scene'); } catch { /* private mode */ }
+  if (picker && [...picker.options].some(option => option.value === last)) picker.value = last;
+  picker?.addEventListener('change', () => {
+    try { localStorage.setItem('wm-mapart-scene', picker.value); } catch { /* private mode */ }
+  });
+}
 $('#mapartDialogClose')?.addEventListener('click', () => $('#mapartDialog').close());
 $('#mapartDialog')?.addEventListener('close', () => { state.mapartOpen = null; });
 $('#mapartDialog')?.addEventListener('click', event => { if (event.target === event.currentTarget) event.currentTarget.close(); });

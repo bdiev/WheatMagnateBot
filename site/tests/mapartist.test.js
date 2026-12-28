@@ -119,7 +119,7 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   assert.match(server, /async function sendMapartPicture\(res, currentUser, id\) \{\s*assertDatabase\(\);\s*assertBotOperator\(currentUser\);/);
   for (const id of app.match(/#mapart(?:Dialog|Archive)\w*/g)) assert.ok(html.includes(`id="${id.slice(1)}"`), `the page has ${id}`);
   const scripts = [...app.matchAll(/loadMapartScript\('(\/[\w-]+\.js)\?v=\d+'\)/g)].map(match => match[1]);
-  assert.deepEqual(scripts.sort(), ['/mapart-image.js', '/mapart-render.js']);
+  assert.deepEqual(scripts.sort(), ['/mapart-image.js', '/mapart-render.js', '/mapart-scenes.js']);
   for (const script of scripts) assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', script)), `${script} is served`);
 }
 
@@ -155,6 +155,8 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
       if (tiles[x >> 7][Math.floor(index / width) * 128 + (x & 127)] !== color.toString(16)) assert.fail(`cell ${index}`);
     });
   }
+  // The site's security policy lets pictures come from itself and data: only
+  assert.ok(!/\.src = (?:url|URL\.createObjectURL)/.test(app.slice(app.indexOf('const MAPARTIST_COLORS'), app.indexOf('async function loadTrader'))), 'no picture is opened behind a blob: link');
   for (const id of app.match(/#mapartImage[A-Z]\w*/g)) assert.ok(html.includes(`id="${id.slice(1)}"`), `the converter has ${id}`);
 }
 
