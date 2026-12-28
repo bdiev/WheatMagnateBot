@@ -3913,7 +3913,8 @@ function normalizeMapartistSettings(payload = {}) {
   const invalid = message => Object.assign(new Error(message), { statusCode:400 });
   const labels = {
     start: 'The start corner', end: 'The end corner', mapChest: 'The empty maps chest', paneChest: 'The glass panes chest',
-    table: 'The cartography table', outputChest: 'The finished maps chest', dropPoint: 'The drop point'
+    table: 'The cartography table', outputChest: 'The finished maps chest', dropPoint: 'The drop point',
+    duperPlate: 'The duper pressure plate'
   };
   const settings = {};
   for (const [name, label] of Object.entries(labels)) {
@@ -3929,31 +3930,48 @@ function normalizeMapartistSettings(payload = {}) {
     }
     settings.blocksPerSecond = payload.blocksPerSecond;
   }
+  if (payload.duperMinutes !== undefined) {
+    if (!Number.isInteger(payload.duperMinutes) || payload.duperMinutes < 1 || payload.duperMinutes > 60) {
+      throw invalid('Minutes on the duper plate must be a whole number from 1 to 60.');
+    }
+    settings.duperMinutes = payload.duperMinutes;
+  }
   return settings;
+}
+
+const mapartName = value => String(value || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120);
+
+async function mapartistJob(accountId) {
+  const { rows } = await pool.query(`SELECT COALESCE(status_payload->'modules'->'mapartist'->>'enabled','false')='true' AS enabled,
+    status_payload->'modules'->'mapartist'->>'run' AS run FROM bot_account_runtime_state WHERE account_id=$1::uuid`, [accountId]);
+  return rows[0] || { enabled: false, run: null };
+}
+
+// Takes the place of the bot's schematic; one that is off loads it from the
+// database at the next Start
+async function giveMapartistSchematic(currentUser, accountId, { name, tilesX, tilesZ, tiles, counts }) {
+  const { rows } = await pool.query(`INSERT INTO mapartist_schematics(account_id,name,tiles_x,tiles_z,tiles,counts,uploaded_by)
+    VALUES($1::uuid,$2,$3,$4,$5::jsonb,$6::jsonb,$7)
+    ON CONFLICT(account_id) DO UPDATE SET id=nextval('mapartist_schematics_id_seq'),name=EXCLUDED.name,tiles_x=EXCLUDED.tiles_x,
+      tiles_z=EXCLUDED.tiles_z,tiles=EXCLUDED.tiles,counts=EXCLUDED.counts,uploaded_by=EXCLUDED.uploaded_by,uploaded_at=NOW()
+    RETURNING id`, [accountId, name, tilesX, tilesZ, JSON.stringify(tiles), JSON.stringify(counts), currentUser.username]);
+  const queued = await queueBotCommand(currentUser, 'mapartist_schematic', { id: String(rows[0].id) }, { accountId });
+  return { id: String(rows[0].id), name, tilesX, tilesZ, command: queued?.command || null };
 }
 
 async function uploadMapartistSchematic(currentUser, body) {
   assertDatabase();
   const accountId = await commandAccountId(body, currentUser) || DEFAULT_MINECRAFT_ACCOUNT_ID;
   assertMapartist((await getAccountRegistry()).get(accountId));
-  const { rows: running } = await pool.query(`SELECT COALESCE(status_payload->'modules'->'mapartist'->>'enabled','false')='true' AS enabled
-    FROM bot_account_runtime_state WHERE account_id=$1::uuid`, [accountId]);
-  if (running[0]?.enabled) throw Object.assign(new Error('Stop the Mapartist before uploading another schematic.'), { statusCode:409 });
-  const name = String(body.name || 'schematic').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120) || 'schematic';
+  if ((await mapartistJob(accountId)).enabled) throw Object.assign(new Error('Stop the Mapartist before uploading another schematic.'), { statusCode:409 });
+  const name = mapartName(body.name) || 'schematic';
   let parsed;
   try {
     parsed = parseMapartSchematic(Buffer.from(String(body.file || ''), 'base64'));
   } catch (error) {
     throw Object.assign(new Error(error.message), { statusCode:400 });
   }
-  const { rows } = await pool.query(`INSERT INTO mapartist_schematics(account_id,name,tiles_x,tiles_z,tiles,counts,uploaded_by)
-    VALUES($1::uuid,$2,$3,$4,$5::jsonb,$6::jsonb,$7)
-    ON CONFLICT(account_id) DO UPDATE SET id=nextval('mapartist_schematics_id_seq'),name=EXCLUDED.name,tiles_x=EXCLUDED.tiles_x,
-      tiles_z=EXCLUDED.tiles_z,tiles=EXCLUDED.tiles,counts=EXCLUDED.counts,uploaded_by=EXCLUDED.uploaded_by,uploaded_at=NOW()
-    RETURNING id`, [accountId, name, parsed.tilesX, parsed.tilesZ, JSON.stringify(parsed.tiles), JSON.stringify(parsed.counts), currentUser.username]);
-  // A bot that is off takes it from the database at the next Start
-  const queued = await queueBotCommand(currentUser, 'mapartist_schematic', { id: String(rows[0].id) }, { accountId });
-  return { id: String(rows[0].id), name, tilesX: parsed.tilesX, tilesZ: parsed.tilesZ, command: queued?.command || null };
+  return giveMapartistSchematic(currentUser, accountId, { ...parsed, name });
 }
 
 async function getMapartArchive(currentUser, url) {
@@ -3972,6 +3990,49 @@ async function getMapartArchive(currentUser, url) {
       startedAt: row.started_at, finishedAt: row.finished_at
     }))
   };
+}
+
+/**
+ * What can be done with one map art of the chosen bot's archive:
+ * GET .../schematic, PATCH (its name), DELETE, POST .../build
+ */
+async function manageArchivedMapart(currentUser, req, url, id, action) {
+  assertDatabase();
+  assertBotOperator(currentUser);
+  const scoped = await scopedAccountRuntime(url, currentUser);
+  const accountId = scoped?.account?.id || DEFAULT_MINECRAFT_ACCOUNT_ID;
+  const own = [id, accountId];
+  const found = row => {
+    if (!row) throw Object.assign(new Error('This map art is not in the archive any more.'), { statusCode:404 });
+    return row;
+  };
+  const stored = async () => found((await pool.query('SELECT run,name,tiles_x,tiles_z,tiles FROM mapart_archive WHERE id=$1::bigint AND account_id=$2::uuid', own)).rows[0]);
+  if (action === 'schematic' && req.method === 'GET') {
+    const mapart = await stored();
+    return { name: mapart.name, tilesX: mapart.tiles_x, tilesZ: mapart.tiles_z, tiles: mapart.tiles };
+  }
+  if (action === 'build' && req.method === 'POST') {
+    assertMapartist(scoped?.account);
+    if ((await mapartistJob(accountId)).enabled) throw Object.assign(new Error('Stop the Mapartist before giving it another map art.'), { statusCode:409 });
+    const mapart = await stored();
+    const counts = new Array(16).fill(0);
+    for (const tile of mapart.tiles) for (const cell of tile) if (cell !== '.') counts[parseInt(cell, 16)] += 1;
+    return giveMapartistSchematic(currentUser, accountId, { name: mapart.name, tilesX: mapart.tiles_x, tilesZ: mapart.tiles_z, tiles: mapart.tiles, counts });
+  }
+  if (!action && req.method === 'PATCH') {
+    const name = mapartName((await readJsonBody(req)).name);
+    if (!name) throw Object.assign(new Error('Give the map art a name.'), { statusCode:400 });
+    const { rows } = await pool.query('UPDATE mapart_archive SET name=$3 WHERE id=$1::bigint AND account_id=$2::uuid RETURNING name', [...own, name]);
+    return { id, name: found(rows[0]).name };
+  }
+  if (!action && req.method === 'DELETE') {
+    const [mapart, job] = [await stored(), await mapartistJob(accountId)];
+    // Its next finished map would only bring it back, without the earlier ones
+    if (job.enabled && job.run === String(mapart.run)) throw Object.assign(new Error('The bot is building this map art. Stop the Mapartist first.'), { statusCode:409 });
+    await pool.query('DELETE FROM mapart_archive WHERE id=$1::bigint AND account_id=$2::uuid', own);
+    return { id, deleted: true };
+  }
+  throw Object.assign(new Error('Method not allowed.'), { statusCode:405 });
 }
 
 /** The picture of an archived map art. A record keeps its picture, so it may be cached for good. */
@@ -7617,6 +7678,11 @@ async function handleApi(req, res, url) {
     const mapartPicture = /^\/api\/mapartist\/archive\/(\d{1,18})\.png$/.exec(url.pathname);
     if (mapartPicture && req.method === 'GET') {
       await sendMapartPicture(res, currentUser, mapartPicture[1]);
+      return;
+    }
+    const mapartAction = /^\/api\/mapartist\/archive\/(\d{1,18})(?:\/(schematic|build))?$/.exec(url.pathname);
+    if (mapartAction) {
+      sendJson(res, 200, await manageArchivedMapart(currentUser, req, url, mapartAction[1], mapartAction[2]));
       return;
     }
     if (url.pathname === '/api/mapartist/schematic' && req.method === 'POST') {

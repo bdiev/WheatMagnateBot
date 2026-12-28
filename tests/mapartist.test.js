@@ -109,6 +109,7 @@ function connect(server) {
       if (key(pos) === key(POINTS.table)) name = 'cartography_table';
       else if (key(pos) === key(POINTS.outputChest)) name = 'trapped_chest';
       else if (server.containers.has(key(pos))) name = 'chest';
+      else if (server.plate === key(pos)) name = 'stone_pressure_plate';
       else if (pos.y === Y - 1) name = indexOf(pos) >= 0 && server.isDispenser(indexOf(pos)) ? 'dispenser' : 'obsidian';
       else if (pos.y === Y && indexOf(pos) >= 0) name = registry.blocksByStateId[stateAt(pos)].name;
       return { name, position: pos, boundingBox: name === 'air' ? 'empty' : 'block' };
@@ -134,6 +135,7 @@ function connect(server) {
       bot.usingHeldItem = true;
       const held = bot.heldItem;
       assert.equal(held.name, 'map');
+      assert.ok(indexOf(new Vec3(Math.floor(position.x), Y, Math.floor(position.z))) >= 0, 'an empty map is used inside the area');
       if (--held.count === 0) server.inventory[held.slot] = null;
       const id = server.nextMap++;
       setTimeout(() => put(mapItem(id)), 5);
@@ -244,6 +246,7 @@ function navigatorOf(server) {
     bot.entity.position.y = y;
     bot.entity.position.z = z + 0.5;
     walks.push([x, z]);
+    server.onMove?.(x, z);
     server.sendMap();
     if ([-66, 65].includes(x) && [-66, 65].includes(z)) server.lapsAfterOpening.at(-1)?.add(`${x} ${z}`);
     for (const [id, entity] of Object.entries(server.entities)) {
@@ -474,6 +477,99 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       assert.ok(laterLogs.some(line => /-70 71 12 has no carpet on top/.test(line)), laterLogs.join('\n'));
       searching.stop();
       searching.dispose();
+    }
+
+    // One lap for the map and one after each opening, no matter that the far
+    // side is out of sight; after a meal the map goes back into the hand
+    {
+      const short = createServer();
+      const shortLogs = [];
+      short.view = 90;
+      fillChest(short, POINTS.carpetsB, 'blue_carpet', 14);
+      fillChest(short, POINTS.mapChest, 'map', 1);
+      fillChest(short, POINTS.paneChest, 'glass_pane', 1);
+      const corners = tileText((x, z) => (x < 3 || x > 124) && (z < 3 || z > 124) ? 'b' : '.');
+      const running = make(short, shortLogs, { stateFile: null });
+      running.configure(CONFIG);
+      running.setSchematic(schematicOf(corners, corners));
+      const eater = connect(short);
+      const moves = { draw: [], wash: [], drain: [], dry: [] };
+      const draws = short.sendMap;
+      let meals = 0;
+      short.sendMap = () => { if (meals && eater.heldItem?.name === 'filled_map') draws(); };
+      short.onMove = (x, z) => {
+        const { stage } = running.getStatus();
+        moves[stage]?.push([x, z]);
+        if (stage !== 'draw' || meals || moves.draw.length !== 4) return;
+        // The runtime feeds the bot and leaves the food in its hand
+        meals += 1;
+        short.inventory[44] = Object.assign(stack('bread', 5), { slot: 44 });
+        eater.setQuickBarSlot(8);
+        eater.usingHeldItem = true;
+        setTimeout(() => {
+          assert.equal(eater.heldItem.name, 'bread', 'a meal is not interrupted');
+          eater.usingHeldItem = false;
+        }, 60);
+        const showing = setInterval(() => {
+          if (eater.heldItem?.name !== 'filled_map') return;
+          clearInterval(showing);
+          draws();
+        }, 5);
+      };
+      running.attachBot(eater);
+      running.start();
+      await until(() => running.getStatus().stage === 'done', 'two small maps', shortLogs);
+      assert.equal(meals, 1);
+      assert.equal(short.opens, 4);
+      assert.ok(!moves.draw.some(([x, z]) => x === 0 && z === 0), 'no run to the middle for the map');
+      assert.equal(shortLogs.filter(line => /Checked the platform/.test(line)).length, 1, 'the emptied platform is not looked over again');
+      for (const stage of ['wash', 'dry']) {
+        const starts = moves[stage].filter(([x, z]) => [-66, 0, 65].includes(x) && [-66, 0, 65].includes(z)).length;
+        assert.ok(starts >= 18 && starts <= 24, `one lap per map in ${stage}, not ${starts} points`);
+      }
+      running.dispose();
+    }
+
+    // Carpets run out: the bot stands on the plate of the dupers until its time
+    // is over, and builds on with what they made
+    {
+      const duping = createServer();
+      const dupingLogs = [];
+      duping.plate = key({ x: -72, y: 71, z: 20 });
+      fillChest(duping, POINTS.carpetsA, 'white_carpet', 1);
+      const farmer = make(duping, dupingLogs, { stateFile: null, minuteMs: 100 });
+      // One block too low, as when the block under the plate is noted down
+      farmer.configure({ ...CONFIG, duperPlate: { x: -72, y: 70, z: 20 }, duperMinutes: 2 });
+      farmer.setSchematic(schematicOf(tileText((x, z) => z === 0 && x < 100 ? '0' : z === 1 && x < 5 ? 'e' : '.')));
+      const standing = connect(duping);
+      let steps = 0;
+      let arrived = 0;
+      let stood = 0;
+      duping.onMove = (x, z) => {
+        if (arrived && !stood) stood = Date.now() - arrived;
+        if (x !== -72 || z !== 20) { arrived = 0; return; }
+        steps += 1;
+        arrived = Date.now();
+        stood = 0;
+        fillChest(duping, POINTS.carpetsA, 'white_carpet', 1);
+      };
+      farmer.attachBot(standing);
+      farmer.start();
+      await until(() => /no more red carpet/.test(farmer.getStatus().lastErrorMessage || ''), 'the white carpets from the dupers', dupingLogs);
+      assert.equal(duping.placed, 100, 'everything the dupers could deliver is built');
+      assert.equal(steps, 1, 'one visit fills both colours, and a colour that did not come waits for the end');
+      assert.ok(stood >= 190, `the bot stays on the plate, not ${stood} ms`);
+      assert.equal(duping.opens, 0);
+      // The red ones never come: it goes back to the plate again and again
+      const visits = steps;
+      await until(() => steps > visits, 'another try at the dupers', dupingLogs);
+      farmer.stop();
+      // Without a plate the rest is built all the same, and the site tells why
+      duping.plate = null;
+      farmer.start();
+      await until(() => /no more red carpet\. The dupers could not be run: There is no pressure plate at -72 70 20/.test(farmer.getStatus().lastErrorMessage || ''), 'the missing plate', dupingLogs);
+      farmer.stop();
+      farmer.dispose();
     }
 
     // What was seen before its chunk was unloaded is remembered

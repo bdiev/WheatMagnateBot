@@ -275,7 +275,8 @@
    *   names   block names without "minecraft:", by colour number
    */
   function buildLitematic(cells, width, height, names, title) {
-    const used = [...new Set(cells)].sort((a, b) => a - b);
+    // Cells without a colour stay air
+    const used = [...new Set(cells)].filter(color => names[color]).sort((a, b) => a - b);
     const palette = ['air', ...used.map(color => names[color])];
     const place = new Map(used.map((color, index) => [color, index + 1]));
     const bits = Math.max(2, Math.ceil(Math.log2(palette.length)));
@@ -284,7 +285,7 @@
     const longs = Math.ceil(cells.length * bits / 64);
     const halves = new Uint32Array(longs * 2);
     for (let index = 0; index < cells.length; index += 1) {
-      const state = place.get(cells[index]);
+      const state = place.get(cells[index]) || 0;
       const bit = index * bits;
       const half = Math.floor(bit / 32);
       const offset = bit % 32;
@@ -304,7 +305,7 @@
       Version: nbt.int(6),
       Metadata: nbt.compound({
         Name: nbt.string(title), Author: nbt.string('Mapartist'), Description: nbt.string(''),
-        RegionCount: nbt.int(1), TotalBlocks: nbt.int(cells.length), TotalVolume: nbt.int(cells.length),
+        RegionCount: nbt.int(1), TotalBlocks: nbt.int(cells.reduce((sum, color) => sum + (names[color] ? 1 : 0), 0)), TotalVolume: nbt.int(cells.length),
         TimeCreated: nbt.long(now), TimeModified: nbt.long(now), EnclosingSize: vector(width, 1, height)
       }),
       Regions: nbt.compound({

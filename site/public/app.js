@@ -16803,13 +16803,14 @@ const MAPARTIST_COLORS = [
 const MAPARTIST_PLACES = [
   ['start', 'Start corner of the area', 'white_carpet'], ['end', 'End corner of the area', 'white_carpet'],
   ['dropPoint', 'Drop point: stands here, throws leftovers into water', 'water_bucket'],
+  ['duperPlate', 'Duper pressure plate: stands here when carpets run out', 'stone_pressure_plate'],
   ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
   ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
 ];
 const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
 const MAPARTIST_PHASES = {
   searching: 'Looking for the chests around the area', checking: 'Checking what is already built', dropping: 'Throwing leftover carpets into the water',
-  collecting: 'Picking up what the washed map left',
+  collecting: 'Picking up what the washed map left', duping: 'Standing on the duper plate until there are more carpets',
   walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
   locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
   draining: 'Switching the water off', drying: 'Checking that the area is clear', retrying: 'Retrying'
@@ -16828,8 +16829,9 @@ function mapartistDraft() {
   return state.mapartistDraft;
 }
 
+// The game shows where a player stands with decimals: the block is what counts
 function mapartistCoordinate(value) {
-  return value !== '' && value != null && Number.isInteger(Number(value)) ? Number(value) : null;
+  return value !== '' && value != null && Number.isFinite(Number(value)) ? Math.floor(Number(value)) : null;
 }
 
 /** null when all three are empty, undefined when only some are given. */
@@ -16844,7 +16846,7 @@ function mapartistConfigurePayload() {
   const draft = mapartistDraft();
   const read = (value, label) => {
     const position = mapartistPosition(value);
-    if (position === undefined) throw new Error(`${label}: give X, Y and Z as whole numbers.`);
+    if (position === undefined) throw new Error(`${label.split(':')[0]}: give X, Y and Z as numbers.`);
     return position;
   };
   const payload = {};
@@ -16853,6 +16855,10 @@ function mapartistConfigurePayload() {
   payload.blocksPerSecond = Number(draft.blocksPerSecond ?? 8);
   if (!Number.isInteger(payload.blocksPerSecond) || payload.blocksPerSecond < 1 || payload.blocksPerSecond > 20) {
     throw new Error('Carpets per second: a whole number from 1 to 20.');
+  }
+  payload.duperMinutes = Number(draft.duperMinutes ?? 3);
+  if (!Number.isInteger(payload.duperMinutes) || payload.duperMinutes < 1 || payload.duperMinutes > 60) {
+    throw new Error('Minutes on the duper plate: a whole number from 1 to 60.');
   }
   return payload;
 }
@@ -16877,7 +16883,7 @@ function mapartistAreaNote(config) {
 
 /** What an empty row falls back to: a place, null while not found yet, undefined when it stays unset. */
 function mapartistFoundPlace(name, config) {
-  if (['start', 'dropPoint'].includes(name)) return undefined;
+  if (['start', 'dropPoint', 'duperPlate'].includes(name)) return undefined;
   if (name !== 'end') return state.mapartistData?.found?.[name] || null;
   const start = mapartistPosition(config.start);
   if (!start) return null;
@@ -16886,7 +16892,7 @@ function mapartistFoundPlace(name, config) {
 }
 
 function mapartistPlaceRow(key, label, icon, value, { removable = false, locked = false, found = undefined } = {}) {
-  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" inputmode="numeric" step="1" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" placeholder="${escapeHtml(found === undefined ? '' : found?.[axis] ?? 'auto')}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
+  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" step="any" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" placeholder="${escapeHtml(found === undefined ? '' : found?.[axis] ?? 'auto')}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
   return `<div class="mapartist-place">
     <div class="mapartist-place-head">${itemIcon({ name: icon })}<span>${escapeHtml(label)}</span>${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(label)}">Remove</button>` : ''}</div>
     <div class="pearl-hatch-coordinate-row">${['x', 'y', 'z'].map(field).join('')}</div>
@@ -16909,18 +16915,28 @@ function renderMapartistSetup({ force = false } = {}) {
       : '<p class="trader-empty">Nothing to set: add only chests that have no carpet on top.</p>', [chests, locked]);
     const speed = $('#mapartistSpeed');
     if (speed && document.activeElement !== speed) speed.value = config.blocksPerSecond ?? 8;
+    const minutes = $('#mapartistDuperMinutes');
+    if (minutes && document.activeElement !== minutes) minutes.value = config.duperMinutes ?? 3;
   }
   const found = mapartist.found;
   $('#mapartistFound').textContent = found?.carpetChests
     ? `Found ${found.carpetChests} by the carpets on top, ${found.colors?.length || 0} of 16 colours.`
     : 'Found by the carpets on top of them.';
   $('#mapartistSpeed').disabled = locked;
+  $('#mapartistDuperMinutes').disabled = locked;
   $('#mapartistAddChestButton').disabled = locked || (config.carpetChests?.length || 0) >= 32;
   const note = mapartistAreaNote(config);
   const area = $('#mapartistAreaNote');
   area.textContent = mapartist.enabled ? 'Stop the Mapartist to change its setup.' : !mapartist.connected ? 'The setup can be changed while the bot is in game.' : note.text;
   area.classList.toggle('is-bad', Boolean(note.bad && !locked));
   $('#mapartistSaveRow').classList.toggle('is-dirty', Boolean(state.mapartistDraft));
+}
+
+/** Why the setup was not saved, next to the Save button; null takes it away. */
+function showMapartistSaveProblem(message) {
+  const note = $('#mapartistSaveNote');
+  note.textContent = message ? `Not saved: ${message}` : 'You have unsaved changes.';
+  note.classList.toggle('is-bad', Boolean(message));
 }
 
 /** The maps of the picture: what is made, what is being built, what is still to come. */
@@ -17000,11 +17016,113 @@ function openMapart(id) {
   const picture = $('#mapartDialogPicture');
   picture.href = image.src;
   picture.download = mapartFileName(mapart);
-  $('#mapartDialogStatus').textContent = '';
+  showMapartStatus('');
+  editMapartName(false);
+  const build = $('#mapartDialogBuild');
+  build.disabled = Boolean(state.mapartistData?.enabled);
+  build.title = build.disabled ? 'Stop the Mapartist first' : 'Give this map art to the bot again';
   $('#mapartDialogMaps').innerHTML = mapart.maps.map(map => `<div>
     <span>Map ${map.tile + 1}</span><b>${map.id === null ? '-' : `#${escapeHtml(map.id)}`}</b><small>${map.at ? escapeHtml(formatDate(map.at)) : 'before the archive'}</small>
   </div>`).join('');
   $('#mapartDialog').showModal();
+}
+
+function showMapartStatus(text, bad = false) {
+  const status = $('#mapartDialogStatus');
+  status.textContent = text;
+  status.classList.toggle('is-bad', bad);
+}
+
+function editMapartName(on) {
+  $('#mapartDialogNameForm').hidden = !on;
+  $('#mapartDialogName').hidden = on;
+  $('#mapartDialogRename').disabled = on;
+  if (!on) return;
+  const input = $('#mapartDialogNameInput');
+  input.value = state.mapartOpen?.name || '';
+  input.focus();
+  input.select();
+}
+
+const mapartAddress = (mapart, action = '') => `/api/mapartist/archive/${encodeURIComponent(mapart.id)}${action}?accountId=${encodeURIComponent(state.activeAccountId)}`;
+
+/** One thing at a time with the open map art; what goes wrong is said in its window. */
+async function manageMapart(message, work) {
+  const mapart = state.mapartOpen;
+  if (!mapart || state.mapartBusy) return;
+  state.mapartBusy = true;
+  showMapartStatus(message);
+  try {
+    const done = await work(mapart);
+    if (state.mapartOpen === mapart) showMapartStatus(done || '');
+  } catch (error) {
+    if (state.mapartOpen === mapart) showMapartStatus(error.message, true);
+  } finally {
+    state.mapartBusy = false;
+  }
+}
+
+function renameMapart(event) {
+  event.preventDefault();
+  const name = $('#mapartDialogNameInput').value.trim();
+  if (!name || name === state.mapartOpen?.name) {
+    editMapartName(false);
+    return;
+  }
+  manageMapart('Saving the name...', async mapart => {
+    mapart.name = (await patchJson(mapartAddress(mapart), { name })).name;
+    const shown = state.mapartArchive?.maparts.find(item => item.id === mapart.id);
+    if (shown) shown.name = mapart.name;
+    renderMapartArchive();
+    if (state.mapartOpen === mapart) {
+      $('#mapartDialogName').textContent = mapart.name;
+      $('#mapartDialogImage').alt = mapart.name;
+      $('#mapartDialogPicture').download = mapartFileName(mapart);
+      editMapartName(false);
+    }
+    return 'Renamed.';
+  });
+}
+
+function deleteMapart() {
+  const mapart = state.mapartOpen;
+  if (!mapart) return;
+  const unfinished = mapartState(mapart).building ? ' It is not finished: if the bot goes on with it, it comes back without the maps made so far.' : '';
+  if (!confirm(`Delete "${mapart.name}" from the archive? This cannot be undone. The maps in the game stay.${unfinished}`)) return;
+  manageMapart('Deleting...', async () => {
+    await deleteJson(mapartAddress(mapart));
+    if (state.mapartArchive) {
+      state.mapartArchive = { ...state.mapartArchive, maparts: state.mapartArchive.maparts.filter(item => item.id !== mapart.id) };
+      renderMapartArchive();
+    }
+    if (state.mapartOpen === mapart) $('#mapartDialog').close();
+  });
+}
+
+function buildMapartAgain() {
+  if (!state.mapartOpen || !confirmMapartistReplace()) return;
+  manageMapart('Giving it to the bot...', async mapart => {
+    await giveMapartistSchematic(() => postJson(mapartAddress(mapart, '/build')));
+    if (state.mapartOpen === mapart) $('#mapartDialog').close();
+  });
+}
+
+function downloadMapartSchematic() {
+  manageMapart('Preparing the schematic...', async mapart => {
+    await loadMapartImageTools();
+    const { tilesX, tilesZ, tiles } = await fetchJson(`/api/mapartist/archive/${encodeURIComponent(mapart.id)}/schematic`);
+    const [width, height] = [tilesX * 128, tilesZ * 128];
+    const cells = new Int8Array(width * height).fill(-1);
+    tiles.forEach((tile, number) => {
+      const start = Math.floor(number / tilesX) * 128 * width + (number % tilesX) * 128;
+      for (let index = 0; index < tile.length; index += 1) {
+        if (tile[index] !== '.') cells[start + (index >> 7) * width + (index & 127)] = parseInt(tile[index], 16);
+      }
+    });
+    const file = await globalThis.mapartImage.litematicFile(cells, width, height, MAPARTIST_COLORS.map(([color]) => `${color}_carpet`), mapart.name);
+    saveFile(file, mapartFileName(mapart, '', 'litematic'));
+    return 'Saved to your downloads.';
+  });
 }
 
 function mapartFileName(mapart, suffix = '', type = 'png') {
@@ -17019,6 +17137,10 @@ function loadMapartScript(source) {
     script.onerror = () => { script.remove(); reject(new Error('A part of the site could not be loaded. Try again.')); };
     document.head.append(script);
   });
+}
+
+async function loadMapartImageTools() {
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=3');
 }
 
 function saveFile(blob, name) {
@@ -17219,9 +17341,11 @@ async function loadMapartist({ signal = null } = {}) {
 function handleMapartistInput(event) {
   const input = event.target;
   const place = input.dataset?.mapartistPlace;
-  if (place === undefined && input.id !== 'mapartistSpeed') return;
+  const number = { mapartistSpeed: 'blocksPerSecond', mapartistDuperMinutes: 'duperMinutes' }[input.id];
+  if (place === undefined && !number) return;
+  showMapartistSaveProblem(null);
   const draft = mapartistDraft();
-  if (place === undefined) draft.blocksPerSecond = input.value;
+  if (place === undefined) draft[number] = input.value;
   else if (/^\d+$/.test(place)) draft.carpetChests[Number(place)][input.dataset.axis] = input.value;
   else draft[place] = { ...(draft[place] || { x: '', y: '', z: '' }), [input.dataset.axis]: input.value };
   renderMapartistSetup();
@@ -17247,6 +17371,7 @@ function handleMapartistClick(event) {
   else if (remove) mapartistDraft().carpetChests.splice(Number(remove.dataset.mapartistRemove), 1);
   else if (event.target.closest('#mapartistDiscardButton')) state.mapartistDraft = null;
   else return;
+  showMapartistSaveProblem(null);
   renderMapartistSetup({ force: true });
   renderMapartistControl(state.mapartistData);
 }
@@ -17259,7 +17384,7 @@ async function openMapartImage(file) {
   const accountId = state.activeAccountId;
   showMapartistProblem(null);
   try {
-    if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=2');
+    await loadMapartImageTools();
     const picture = new Image();
     // As data: the site's security policy blocks pictures behind blob: links
     picture.src = await readAsDataUrl(file);
@@ -17439,11 +17564,18 @@ function confirmMapartistReplace() {
 
 async function sendMapartistSchematic(name, file) {
   const accountId = state.activeAccountId;
+  await giveMapartistSchematic(async () => {
+    const data = (await readAsDataUrl(file)).split(',')[1] || '';
+    return postJson('/api/mapartist/schematic', { accountId, name, file: data });
+  });
+}
+
+async function giveMapartistSchematic(request) {
+  const accountId = state.activeAccountId;
   state.mapartistUploading = true;
   renderMapartistSchematic(state.mapartistData || {});
   try {
-    const data = (await readAsDataUrl(file)).split(',')[1] || '';
-    const uploaded = await postJson('/api/mapartist/schematic', { accountId, name, file: data });
+    const uploaded = await request();
     state.mapartistProblem = null;
     // A bot that is off loads it at the next start
     if (uploaded.command && state.mapartistData?.loaded && state.mapartistData.connected) await waitForAdminBotCommand(uploaded.command.id);
@@ -17826,7 +17958,7 @@ async function handleAdminBotCommand(event) {
     try {
       body.payload = mapartistConfigurePayload();
     } catch (err) {
-      setBanner(err.message);
+      showMapartistSaveProblem(err.message);
       return;
     }
   }
@@ -17875,7 +18007,10 @@ async function handleAdminBotCommand(event) {
     } else if (commandType === 'trader_scan' || commandType === 'trader_configure') {
       state.traderDraft = null;
     }
-    if (commandType === 'mapartist_configure') state.mapartistDraft = null;
+    if (commandType === 'mapartist_configure') {
+      state.mapartistDraft = null;
+      showMapartistSaveProblem(null);
+    }
     if (commandType === 'obsidian_reset_coordinates') {
       state.obsidianCoordinateEditorOpen = true;
       clearObsidianCoordinateEditor();
@@ -17910,6 +18045,7 @@ async function handleAdminBotCommand(event) {
     if (commandType === 'obsidian_toggle' && body.payload?.enabled === true) {
       reportFarmLaunchFailure(err.message, state.adminControlState?.bot || null, { force: true });
     } else {
+      if (commandType === 'mapartist_configure') showMapartistSaveProblem(err.message);
       setBanner(`Could not update bot: ${err.message}`);
     }
   } finally {
@@ -19734,6 +19870,12 @@ $('#mapartDialogRender')?.addEventListener('click', downloadMapartScene);
     try { localStorage.setItem('wm-mapart-scene', picker.value); } catch { /* private mode */ }
   });
 }
+$('#mapartDialogRename')?.addEventListener('click', () => editMapartName(true));
+$('#mapartDialogNameForm')?.addEventListener('submit', renameMapart);
+$('#mapartDialogNameCancel')?.addEventListener('click', () => editMapartName(false));
+$('#mapartDialogDelete')?.addEventListener('click', deleteMapart);
+$('#mapartDialogBuild')?.addEventListener('click', buildMapartAgain);
+$('#mapartDialogSchematic')?.addEventListener('click', downloadMapartSchematic);
 $('#mapartDialogClose')?.addEventListener('click', () => $('#mapartDialog').close());
 $('#mapartDialog')?.addEventListener('close', () => { state.mapartOpen = null; });
 $('#mapartDialog')?.addEventListener('click', event => { if (event.target === event.currentTarget) event.currentTarget.close(); });

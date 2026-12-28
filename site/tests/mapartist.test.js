@@ -156,6 +156,13 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   assert.ok(Math.abs(average - 120) < 3, `dithered to ${average}`);
   assert.throws(() => matchCarpets(grey, 128, 128, { palette, allowed: [] }), /at least one/);
   const names = COLORS.map(color => `${color}_carpet`);
+  // A map art from the archive may have cells without a carpet
+  const holes = Int8Array.from(drawn, (color, index) => index % 7 === 0 ? -1 : color);
+  const again = parseMapartSchematic(zlib.gzipSync(buildLitematic(holes, wide, high, COLORS.map(color => `${color}_carpet`), 'holes')));
+  holes.forEach((color, index) => {
+    const x = index % wide;
+    if (again.tiles[x >> 7][Math.floor(index / wide) * 128 + (x & 127)] !== (color < 0 ? '.' : color.toString(16))) assert.fail(`cell ${index} with holes`);
+  });
   for (const [picture, width] of [[drawn, wide], [cells, 128]]) {
     const { tilesX, tiles, counts } = parseMapartSchematic(zlib.gzipSync(buildLitematic(picture, width, 128, names, 'Закат')));
     assert.equal(tilesX, width / 128);
@@ -180,8 +187,16 @@ const corner = (x, y, z) => ({ x, y, z });
 context.state.mapartistDraft = { start: corner('-64', '70', '-64'), end: corner('', '', ''), carpetChests: [corner('1', '2', '3'), corner('', '', '')], blocksPerSecond: '12' };
 assert.deepEqual(plain(context.form.mapartistConfigurePayload()), {
   start: corner(-64, 70, -64), end: null, dropPoint: null, mapChest: null, paneChest: null, table: null, outputChest: null,
-  carpetChests: [corner(1, 2, 3)], blocksPerSecond: 12
+  duperPlate: null, carpetChests: [corner(1, 2, 3)], blocksPerSecond: 12, duperMinutes: 3
 });
+// Copied from the game with decimals: the block the player stands in
+context.state.mapartistDraft.dropPoint = corner('-70.5', '72.0', '3.62');
+context.state.mapartistDraft.duperPlate = corner('-1.2', '71', '9');
+assert.deepEqual(plain(context.form.mapartistConfigurePayload()).dropPoint, corner(-71, 72, 3));
+assert.deepEqual(plain(context.form.mapartistConfigurePayload()).duperPlate, corner(-2, 71, 9));
+context.state.mapartistDraft.duperMinutes = '0';
+assert.throws(() => context.form.mapartistConfigurePayload(), /Minutes on the duper plate/);
+context.state.mapartistDraft.duperMinutes = '5';
 context.state.mapartistDraft.table = corner('1', '', '3');
 assert.throws(() => context.form.mapartistConfigurePayload(), /Cartography table: give X, Y and Z/);
 assert.match(context.form.mapartistAreaNote({ start: corner(10, 70, -100) }).text, /from -64 -192 to 63 -65/);
@@ -193,4 +208,54 @@ assert.deepEqual(plain(context.form.mapartistFoundPlace('table', {})), corner(1,
 assert.equal(context.form.mapartistFoundPlace('mapChest', {}), null);
 assert.equal(context.form.mapartistFoundPlace('dropPoint', {}), undefined);
 assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(10, 70, -100) })), corner(63, 70, -65));
-console.log('Mapartist site tests passed.');
+
+// ---------- Managing the archive
+(async () => {
+  const from = server.indexOf('const mapartName');
+  const calls = [];
+  const mine = '11111111-1111-1111-1111-111111111111';
+  const record = { run: '77', name: 'Old', tiles_x: 1, tiles_z: 1, tiles: ['0e.' + '.'.repeat(128 * 128 - 3)] };
+  let job = { enabled: true, run: '77' };
+  const page = {
+    URL, DEFAULT_MINECRAFT_ACCOUNT_ID: 'default', assertDatabase() {},
+    assertBotOperator(user) { if (user.role !== 'operator') throw Object.assign(new Error('Operator access required.'), { statusCode: 403 }); },
+    assertMapartist(account) { if (account?.role !== 'mapartist') throw Object.assign(new Error('role'), { statusCode: 409 }); },
+    scopedAccountRuntime: async url => ({ account: { id: url.searchParams.get('accountId'), role: 'mapartist' } }),
+    readJsonBody: async req => req.body,
+    queueBotCommand: async (user, type, payload) => ({ command: { id: 'c', type, payload } }),
+    pool: { async query(sql, params) {
+      calls.push([sql, params]);
+      if (/bot_account_runtime_state/.test(sql)) return { rows: [job] };
+      if (/INSERT INTO mapartist_schematics/.test(sql)) return { rows: [{ id: 5 }] };
+      const own = params[0] === '3' && params[1] === mine;
+      return { rows: !own ? [] : /^UPDATE/.test(sql) ? [{ name: params[2] }] : [record] };
+    } }
+  };
+  vm.createContext(page);
+  vm.runInContext(server.slice(from, server.indexOf('async function uploadMapartistSchematic', from))
+    + server.slice(server.indexOf('async function manageArchivedMapart'), server.indexOf('/** The picture of an archived map art.')) + '\nglobalThis.manage = manageArchivedMapart;', page);
+  const ask = (method, action, { body, account = mine, role = 'operator' } = {}) =>
+    page.manage({ role, username: 'u' }, { method, body }, new URL(`http://x/?accountId=${account}`), '3', action);
+  const fails = (promise, statusCode, message) => assert.rejects(promise, error => error.statusCode === statusCode && message.test(error.message));
+  const other = '22222222-2222-2222-2222-222222222222';
+  await fails(ask('DELETE', undefined, { role: 'viewer' }), 403, /Operator/);
+  await fails(ask('DELETE', undefined, { account: other }), 404, /not in the archive/);
+  await fails(ask('PATCH', undefined, { account: other, body: { name: 'x' } }), 404, /not in the archive/);
+  await fails(ask('PATCH', undefined, { body: { name: ' \n ' } }), 400, /a name/);
+  await fails(ask('POST', 'schematic'), 405, /not allowed/);
+  await fails(ask('DELETE'), 409, /is building this map art/);
+  await fails(ask('POST', 'build'), 409, /Stop the Mapartist/);
+  assert.ok(!calls.some(([sql]) => /^DELETE|^INSERT/.test(sql)), 'nothing was changed');
+  assert.equal((await ask('PATCH', undefined, { body: { name: `  New\u0000 name${'!'.repeat(200)}` } })).name.length, 120);
+  assert.equal((await ask('GET', 'schematic')).tiles[0].length, 128 * 128);
+  // Another run is under way: this one may go
+  job = { enabled: true, run: '78' };
+  assert.equal((await ask('DELETE')).deleted, true);
+  assert.deepEqual(plain(calls.at(-1)[1]), ['3', mine]);
+  job = { enabled: false, run: '77' };
+  const built = await ask('POST', 'build');
+  assert.deepEqual([built.id, built.name, built.command.type], ['5', 'Old', 'mapartist_schematic']);
+  const counts = JSON.parse(calls.at(-1)[1][5]);
+  assert.deepEqual([counts[0], counts[14], counts.reduce((a, b) => a + b)], [1, 1, 2]);
+  console.log('Mapartist site tests passed.');
+})().catch(error => { console.error(error); process.exit(1); });

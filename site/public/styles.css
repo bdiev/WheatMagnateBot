@@ -16553,6 +16553,8 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   font-weight: 700;
 }
 
+#tab-mapartist .trader-save-row .trader-note.is-bad { color: var(--danger); }
+
 :is(#tab-trader, #tab-mapartist) .trader-save-row .trader-note::before {
   content: "";
   display: inline-block;
@@ -19251,6 +19253,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapart-dialog-meta { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
 .mapart-dialog-meta:empty { display: none; }
 .mapart-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-top: 12px; }
+.mapart-dialog-actions + .mapart-dialog-actions { gap: 8px; }
+.mapart-dialog-title { flex: 1; min-width: 0; }
+.mapart-dialog-title h2 { overflow-wrap: anywhere; }
+.mapart-dialog-rename { display: flex; flex-wrap: wrap; gap: 8px; }
+.mapart-dialog-rename[hidden] { display: none; }
+.mapart-dialog-rename input { flex: 1 1 200px; min-width: 0; min-height: 44px; padding: 0 12px; border: 2px solid var(--line); border-radius: var(--card-radius); color: var(--text); background: var(--panel-soft); }
+.mapart-dialog-delete { margin-left: auto; color: var(--danger); }
 .mapart-dialog-scene { width: auto; min-width: 190px; min-height: 44px; }
 .mapart-dialog-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent-strong); font-size: 14px; font-weight: 700; }
 .mapart-dialog-maps { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0 18px; margin-top: 12px; font-size: 13px; }
