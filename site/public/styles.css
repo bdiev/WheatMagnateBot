@@ -19213,6 +19213,14 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapartist-progress::-moz-progress-bar { background: var(--accent); }
 #tab-mapartist #mapartistCarpets[hidden] { display: none; }
 #tab-mapartist .mapartist-setup .collapsible-content { display: grid; gap: 16px; }
+.mapartist-queue { display: grid; margin: 0; padding: 4px 18px 14px; list-style: none; }
+.mapartist-queue[hidden] { display: none; }
+.mapartist-queue li { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+.mapartist-queue li:last-child { border-bottom: 0; }
+.mapartist-queue img { display: block; width: 52px; height: 52px; object-fit: contain; border-radius: 3px; background: var(--panel-soft); image-rendering: pixelated; }
+.mapartist-queue strong { display: block; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.mapartist-queue small { color: var(--muted); font-size: 12px; }
+#mapartistQueueStatus.is-bad { color: var(--danger); }
 .mapart-archive { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; padding: 16px 18px 18px; }
 .mapart-archive > .trader-empty { grid-column: 1 / -1; }
 .mapart-card { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr); gap: 4px; min-width: 0; height: auto; padding: 8px 8px 10px; border: 2px solid var(--line-soft); border-radius: var(--card-radius); color: var(--text); background: var(--panel); box-shadow: none; text-align: left; justify-content: stretch; justify-items: stretch; align-items: start; cursor: pointer; }
@@ -19306,6 +19314,9 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   #tab-mapartist .mapartist-schematic-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   #tab-mapartist .mapartist-schematic-buttons button, #mapartistAddChestButton { min-height: 44px; }
   #tab-mapartist .trader-supplies { gap: 8px; }
+  .mapartist-queue { padding: 2px 14px 8px; }
+  .mapartist-queue li { gap: 10px; }
+  .mapartist-queue button { min-width: 44px; min-height: 44px; padding-inline: 10px; }
 
   .mapart-archive { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 14px; }
   .mapart-archive:not(.is-open) .mapart-card:nth-of-type(n+7) { display: none; }
@@ -19347,5 +19358,5 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   .mapart-image-frame { width: min(100%, calc(34svh * var(--mapart-ratio, 1))); }
   .mapart-slider { min-height: 44px; }
   .mapart-slider input { height: 44px; }
-  .mapart-image-actions.mapart-dialog-actions { position: sticky; z-index: 3; bottom: calc(-14px - env(safe-area-inset-bottom, 0px)); grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.1fr) minmax(0, .8fr); margin: 14px -14px calc(-14px - env(safe-area-inset-bottom, 0px)); padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 2px solid var(--line-soft); background: var(--panel); }
+  .mapart-image-actions.mapart-dialog-actions { position: sticky; z-index: 3; bottom: calc(-14px - env(safe-area-inset-bottom, 0px)); grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px -14px calc(-14px - env(safe-area-inset-bottom, 0px)); padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 2px solid var(--line-soft); background: var(--panel); }
 }

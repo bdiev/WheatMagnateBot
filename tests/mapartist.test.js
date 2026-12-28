@@ -380,6 +380,7 @@ async function until(check, what, logs, timeoutMs = 60_000) {
           db.archive.push(params);
           return { rows: [], rowCount: 1 };
         }
+        if (/^WITH next/.test(sql)) return { rows: [] };
         if (/^INSERT/.test(sql)) {
           if (!db.state || db.savedAt <= savedAt) Object.assign(db, { state: JSON.parse(state), savedAt });
           return { rows: [] };
@@ -684,6 +685,82 @@ async function until(check, what, logs, timeoutMs = 60_000) {
         fillChest(last, POINTS.mapChest, 'map', 2);
       }
       resting.dispose();
+    }
+
+    // A queue of map arts is built through one after another, also over a
+    // restart; food comes from its chest; a map lost to a crash is drawn again
+    {
+      const night = createServer();
+      const nightLogs = [];
+      // The server crashes and comes back without the second locked map
+      let lost = false;
+      nightLogs.push = line => {
+        const id = Number(/Locked map #(\d+)/.exec(line)?.[1]);
+        if (id && !lost && nightLogs.some(own => /"art 2"/.test(own))) {
+          lost = true;
+          const slot = night.inventory.findIndex(item => item?.componentMap?.get('map_id')?.data === id);
+          night.inventory[slot] = null;
+        }
+        return Array.prototype.push.call(nightLogs, line);
+      };
+      const food = { x: -70, y: 71, z: 24 };
+      night.containers.set(key(food), new Array(54).fill(null));
+      fillChest(night, food, 'rotten_flesh', 1);
+      fillChest(night, POINTS.carpetsA, 'white_carpet', 2);
+      fillChest(night, POINTS.mapChest, 'map', 1);
+      fillChest(night, POINTS.paneChest, 'glass_pane', 1);
+      const small = number => tileText((x, z) => z === number && x < 6 ? '0' : '.');
+      const queue = [1, 2, 3].map(number => ({ id: String(20 + number), name: `art ${number}`, tilesX: 1, tilesZ: 1, tiles: [small(number)] }));
+      let saved = null;
+      let down = 1;
+      const archived = [];
+      const storage = () => ({
+        initial: saved && JSON.parse(JSON.stringify(saved)), load: async () => null, save() {},
+        async archiveMap(entry) { archived.push(entry); return true; },
+        async takeQueued(state) {
+          await sleep(2);
+          if (down-- > 0) throw new Error('no database');
+          const taken = queue.shift();
+          if (!taken) return null;
+          saved = { ...state, schematicId: taken.id, schematic: taken };
+          return taken;
+        }
+      });
+      let left = 0;
+      const options = { stateFile: null, onFinished: () => { left += 1; }, minuteMs: 5 };
+      let builder = make(night, nightLogs, { ...options, storage: storage() });
+      builder.configure({ ...CONFIG, foodChest: food });
+      await assert.rejects(builder.takeFromQueue(), /no database/);
+      assert.equal(await builder.takeFromQueue(), true, 'Start without a schematic takes the first of the queue');
+      assert.equal(await builder.takeFromQueue(), false, 'what is not built yet comes first');
+      assert.equal(builder.getStatus().schematicName, 'art 1');
+      builder.attachBot(connect(night));
+      builder.start();
+      await until(() => builder.getStatus().foodProblem, 'the empty food chest', nightLogs);
+      assert.match(builder.getStatus().foodProblem, /-70 71 24 is empty/, 'what is not safe to eat stays there');
+      fillChest(night, food, 'golden_carrot', 2);
+      // The process ends right after the second one was taken from the queue
+      await until(() => builder.getStatus().schematicName === 'art 2', 'the second map art', nightLogs);
+      builder.dispose();
+      assert.equal(queue.length, 1);
+      builder = make(night, nightLogs, { ...options, storage: storage() });
+      assert.deepEqual([builder.getStatus().schematicName, builder.getStatus().enabled, builder.getStatus().stage], ['art 2', true, 'build']);
+      const again = connect(night);
+      builder.attachBot(again);
+      again.emit('spawn');
+      await until(() => left, 'the whole queue', nightLogs);
+      assert.ok(nightLogs.some(line => /is gone from the inventory; drawing another/.test(line)), nightLogs.join('\n'));
+      assert.equal(queue.length, 0);
+      assert.equal(night.opens, 6, 'the water runs once for each map art');
+      assert.equal(night.placed, 18);
+      assert.deepEqual([builder.getStatus().stage, builder.getStatus().enabled], ['done', false]);
+      const maps = night.containers.get(key(POINTS.outputChest)).filter(Boolean).map(item => item.componentMap.get('map_id').data);
+      assert.equal(maps.length, 3);
+      assert.deepEqual([...new Set(archived.map(entry => entry.schematicId))], ['21', '22', '23']);
+      assert.equal(new Set(archived.map(entry => entry.run)).size, 3, 'each is a record of its own in the archive');
+      assert.equal(night.inventory.filter(item => item?.name === 'golden_carrot').reduce((sum, item) => sum + item.count, 0), 64, 'one stack of food');
+      assert.equal(builder.getStatus().foodProblem, null);
+      builder.dispose();
     }
 
     // The water in the platform's niche lies under a roof of slabs, next to

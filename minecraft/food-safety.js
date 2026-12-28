@@ -16,6 +16,11 @@ function findSafeFood(bot) {
   return null;
 }
 
+/** How many pieces of safe food the bot carries. */
+function countSafeFood(bot) {
+  return (bot.inventory?.items?.() || []).reduce((sum, item) => sum + (SAFE_FOOD_PRIORITY.includes(item?.name) ? item.count || 0 : 0), 0);
+}
+
 function hasRegeneration(bot) {
   const effects = bot.entity?.effects;
   if (!effects) return false;
@@ -45,4 +50,4 @@ function watchFoodDepletion(bot, check) {
   });
 }
 
-module.exports = { findSafeFood, hasRegeneration, foodDisconnectReason, watchFoodDepletion };
+module.exports = { countSafeFood, findSafeFood, hasRegeneration, foodDisconnectReason, watchFoodDepletion };

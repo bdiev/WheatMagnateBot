@@ -190,6 +190,8 @@ const state = {
   mapartistDraft: null,
   mapartistSchematic: null,
   mapartistUploading: false,
+  mapartistQueue: [],
+  mapartistQueueWork: null,
   mapartArchive: null,
   mapartOpen: null,
   mapartImage: null,
@@ -1739,6 +1741,7 @@ async function selectAccount(accountId) {
   state.mapartistData = null;
   state.mapartistDraft = null;
   state.mapartistSchematic = null;
+  state.mapartistQueue = [];
   state.killAuraSelectedMobs = new Set();
   state.killAuraTargetsDirty = false;
   resetKillAuraRangeEditor();
@@ -2493,6 +2496,8 @@ function applyCurrentUser(user) {
     state.mapartistData = null;
     state.mapartistDraft = null;
     state.mapartistSchematic = null;
+    state.mapartistQueue = [];
+    state.mapartistQueueWork = null;
     state.mapartArchive = null;
     state.mapartistProblem = null;
     state.killAuraSelectedMobs = new Set();
@@ -16804,6 +16809,7 @@ const MAPARTIST_PLACES = [
   ['start', 'Start corner of the area', 'white_carpet'], ['end', 'End corner of the area', 'white_carpet'],
   ['dropPoint', 'Drop point: stands here, throws leftovers into water', 'water_bucket'],
   ['duperPlate', 'Duper pressure plate: stands here when carpets run out and for 10 min after the last map', 'stone_pressure_plate'],
+  ['foodChest', 'Food chest: takes a stack when its food runs low', 'golden_carrot'],
   ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
   ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
 ];
@@ -16812,6 +16818,7 @@ const MAPARTIST_STANDING = ['start', 'end', 'dropPoint', 'duperPlate'];
 const MAPARTIST_STEPS = ['build', 'draw', 'lock', 'store', 'wash'];
 const MAPARTIST_PHASES = {
   searching: 'Looking for the chests around the area', checking: 'Checking what is already built', dropping: 'Throwing leftover carpets into the water',
+  eating: 'Taking food from its chest', queue: 'Looking for the next map art in the queue',
   resting: 'All maps are done: 10 min on the duper plate, then the bot leaves the game', duping: 'Standing on the duper plate until there are more carpets',
   walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
   locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
@@ -16885,7 +16892,7 @@ function mapartistAreaNote(config) {
 
 /** What an empty row falls back to: a place, null while not found yet, undefined when it stays unset. */
 function mapartistFoundPlace(name, config) {
-  if (['start', 'dropPoint', 'duperPlate'].includes(name)) return undefined;
+  if (['start', 'dropPoint', 'duperPlate', 'foodChest'].includes(name)) return undefined;
   if (name !== 'end') return state.mapartistData?.found?.[name] || null;
   const start = mapartistPosition(config.start);
   if (!start) return null;
@@ -17027,7 +17034,7 @@ function openMapart(id) {
   editMapartName(false);
   const build = $('#mapartDialogBuild');
   build.disabled = Boolean(state.mapartistData?.enabled);
-  build.title = build.disabled ? 'Stop the Mapartist first' : 'Give this map art to the bot again';
+  build.title = build.disabled ? 'The bot is building: add it to the queue' : 'Give this map art to the bot again';
   $('#mapartDialogMaps').innerHTML = mapart.maps.map(map => `<div>
     <span>Map ${map.tile + 1}</span><b>${map.id === null ? '-' : `#${escapeHtml(map.id)}`}</b><small>${map.at ? escapeHtml(formatDate(map.at)) : 'before the archive'}</small>
   </div>`).join('');
@@ -17114,6 +17121,13 @@ function buildMapartAgain() {
   });
 }
 
+function queueMapartAgain() {
+  manageMapart('Adding it to the queue...', async mapart => {
+    await changeMapartistQueue(`Adding ${mapart.name}...`, () => postJson(mapartAddress(mapart, '/queue')));
+    return 'Added to the queue.';
+  });
+}
+
 function downloadMapartSchematic() {
   manageMapart('Preparing the schematic...', async mapart => {
     await loadMapartImageTools();
@@ -17167,13 +17181,19 @@ async function downloadMapartScene() {
   const status = $('#mapartDialogStatus');
   const picker = $('#mapartDialogScene');
   if (!mapart || button.disabled) return;
-  const scene = picker.value;
-  const sceneName = picker.selectedOptions[0].textContent.toLowerCase();
+  let scene = picker.value;
+  let sceneName = picker.selectedOptions[0].textContent.toLowerCase();
   button.disabled = true;
   status.textContent = 'Hanging it on the wall...';
   try {
-    if (!globalThis.mapartScenes) await loadMapartScript('/mapart-scenes.js?v=1');
-    if (!globalThis.renderMapartScene) await loadMapartScript('/mapart-render.js?v=2');
+    if (!globalThis.mapartScenes) await loadMapartScript('/mapart-scenes.js?v=2');
+    if (!globalThis.renderMapartScene) await loadMapartScript('/mapart-render.js?v=3');
+    // Every map art has a place of its own, always the same one, made up from its number
+    if (scene === 'own' || scene === 'new') {
+      if (!globalThis.mapartScenes.makePlace) await loadMapartScript('/mapart-places.js?v=1');
+      scene = globalThis.mapartScenes.makePlace(scene === 'own' ? Number(mapart.id) : Math.floor(Math.random() * 2 ** 31));
+      sceneName = scene.title;
+    }
     const picture = new Image();
     picture.src = mapartPicture(mapart);
     await picture.decode();
@@ -17182,7 +17202,7 @@ async function downloadMapartScene() {
       onProgress: share => { if (state.mapartOpen === mapart) status.textContent = `Rendering: ${Math.round(share * 100)}%`; }
     });
     saveFile(blob, mapartFileName(mapart, ` ${sceneName}`));
-    if (state.mapartOpen === mapart) status.textContent = 'Saved to your downloads.';
+    if (state.mapartOpen === mapart) status.textContent = `Saved to your downloads: ${sceneName}.`;
   } catch (error) {
     if (state.mapartOpen === mapart) status.textContent = error.message || 'The picture could not be rendered.';
   } finally {
@@ -17229,6 +17249,7 @@ function renderMapartistSchematic(mapartist) {
     ? `${schematic.name} · ${maps === 1 ? '1 map' : `${maps} maps (${schematic.tilesX}x${schematic.tilesZ}), built one after another`}`
     : 'A flat carpet map art, 128x128 per map.';
   $('#mapartistCarpets').hidden = !schematic;
+  renderMapartistQueue();
   const upload = $('#mapartistUploadButton');
   upload.disabled = Boolean(mapartist.enabled || state.mapartistUploading);
   upload.title = mapartist.enabled ? 'Stop the Mapartist first' : '';
@@ -17245,11 +17266,71 @@ function renderMapartistSchematic(mapartist) {
     </div>`).join(''), [schematic.id, [...missing]]);
 }
 
+function renderMapartistQueue() {
+  const queue = state.mapartistQueue || [];
+  const { busy, problem } = state.mapartistQueueWork || {};
+  const status = $('#mapartistQueueStatus');
+  const maps = queue.reduce((sum, mapart) => sum + mapart.tilesX * mapart.tilesZ, 0);
+  status.classList.toggle('is-bad', Boolean(problem));
+  status.textContent = problem || busy || (queue.length
+    ? `${queue.length} waiting · ${maps === 1 ? '1 map' : `${maps} maps`}`
+    : 'Built one after another when the current map art is done.');
+  for (const id of ['#mapartistQueueImageButton', '#mapartistQueueFileButton']) $(id).disabled = Boolean(busy);
+  $('#mapartistQueue').hidden = !queue.length;
+  renderStable('#mapartistQueue', queue.map(({ id, name, tilesX, tilesZ }, index) => `<li>
+      <img src="/api/mapartist/queue/${encodeURIComponent(id)}.png" alt="" loading="lazy" decoding="async">
+      <div><strong>${escapeHtml(name)}</strong><small>${tilesX * tilesZ === 1 ? '1 map' : `${tilesX}x${tilesZ}, ${tilesX * tilesZ} maps`}</small></div>
+      ${index ? `<button class="ghost-button" type="button" data-mapartist-queue-up="${escapeHtml(id)}" title="Build it earlier" aria-label="Move ${escapeHtml(name)} up">&uarr;</button>` : '<span></span>'}
+      <button class="ghost-button" type="button" data-mapartist-queue-remove="${escapeHtml(id)}" title="Remove from the queue" aria-label="Remove ${escapeHtml(name)} from the queue">&times;</button>
+    </li>`).join(''), [queue]);
+}
+
+/** Changes the queue, one change at a time; what went wrong stays above the list until the next one. */
+async function changeMapartistQueue(busy, work) {
+  if (state.mapartistQueueWork?.busy) throw new Error('The queue is being changed: one moment.');
+  const accountId = state.activeAccountId;
+  const say = text => { state.mapartistQueueWork = { busy: text }; renderMapartistQueue(); };
+  say(busy);
+  let problem = null;
+  try {
+    await work(say);
+  } catch (error) {
+    problem = error.message;
+  }
+  state.mapartistQueueWork = problem && accountId === state.activeAccountId ? { problem } : null;
+  if (accountId === state.activeAccountId) {
+    renderMapartistQueue();
+    await loadMapartist().catch(() => {});
+  }
+  if (problem) throw new Error(problem);
+  return true;
+}
+
+async function queueMapartistFile(name, file, accountId = state.activeAccountId) {
+  if (file.size > 10 * 1024 * 1024) throw new Error('The schematic is larger than 10 MB.');
+  const data = (await readAsDataUrl(file)).split(',')[1] || '';
+  await postJson('/api/mapartist/queue', { accountId, name, file: data });
+}
+
+function queueMapartistFiles(files) {
+  const accountId = state.activeAccountId;
+  return changeMapartistQueue('Uploading...', async say => {
+    const failed = [];
+    for (const [index, file] of files.entries()) {
+      if (files.length > 1) say(`Uploading ${index + 1} of ${files.length}...`);
+      // One bad file does not keep the others out
+      try { await queueMapartistFile(file.name.replace(/\.[^.]+$/, ''), file, accountId); } catch (error) { failed.push(`${file.name}: ${error.message}`); }
+    }
+    if (failed.length) throw new Error(`Not added: ${failed.join(' ')}`);
+  }).catch(() => {});
+}
+
 function renderMapartist(payload = {}) {
   const tab = $('#tab-mapartist');
   if (!tab) return;
   const mapartist = { ...(payload.state || {}), available: Boolean(payload.available) };
   state.mapartistData = mapartist;
+  state.mapartistQueue = payload.queue || [];
   // The picture is sent once; later answers only name it
   const known = state.mapartistSchematic;
   state.mapartistSchematic = payload.schematic && (payload.schematic.tiles || known?.id !== payload.schematic.id)
@@ -17280,18 +17361,20 @@ function renderMapartist(payload = {}) {
 
 function renderMapartistControl(mapartist) {
   const building = mapartist.tileCount && mapartist.stage !== 'done';
+  const waiting = state.mapartistQueue?.length;
   const which = mapartist.tileCount > 1 ? `Map ${Math.min(mapartist.tile + 1, mapartist.tileCount)} of ${mapartist.tileCount} · ` : '';
   let text;
   if (!mapartist.available) text = 'Choose a bot with the Mapartist role, or give it the role in its account settings.';
   else if (mapartist.enabled && !mapartist.connected) text = 'On · goes on when the bot is in game.';
   else if (mapartist.enabled && mapartist.lastErrorMessage) text = mapartist.lastErrorMessage;
-  else if (mapartist.enabled) text = `${mapartist.stage === 'rest' ? '' : which}${MAPARTIST_PHASES[mapartist.phase] || 'Starting'}.`;
+  else if (mapartist.enabled) text = `${['next', 'rest'].includes(mapartist.stage) ? '' : which}${MAPARTIST_PHASES[mapartist.phase] || 'Starting'}.`;
   else if (!mapartist.connected) text = mapartist.stage === 'done' && mapartist.tileCount
     ? 'All maps are done and the bot is not in game. Start the account to build again.' : 'The bot is not in game.';
-  else if (mapartist.stage === 'done' && mapartist.tileCount) text = 'All maps are done. Start builds them again.';
-  else if (!state.mapartistSchematic && mapartist.setupProblem) text = 'Upload a schematic first.';
+  else if (mapartist.stage === 'done' && mapartist.tileCount) text = waiting ? 'All maps are done. Start goes on with the queue.' : 'All maps are done. Start builds them again.';
+  else if (!state.mapartistSchematic && mapartist.setupProblem) text = waiting ? 'Start begins with the first of the queue.' : 'Upload a schematic first.';
   else text = mapartist.setupProblem && !/schematic/.test(mapartist.setupProblem) ? mapartist.setupProblem
     : `${which}Ready to start.`;
+  if (mapartist.enabled && mapartist.connected && mapartist.foodProblem) text += ` ${mapartist.foodProblem}`;
   const status = $('#mapartistStatus');
   status.textContent = text;
   status.title = text;
@@ -17317,7 +17400,7 @@ function renderMapartistControl(mapartist) {
   reset.hidden = !(mapartist.available && started && !mapartist.enabled);
   reset.disabled = !mapartist.connected;
 
-  const index = !mapartist.enabled ? -1 : mapartist.stage === 'rest' ? MAPARTIST_STEPS.length : MAPARTIST_STEPS.indexOf(['drain', 'dry'].includes(mapartist.stage) ? 'wash' : mapartist.stage);
+  const index = !mapartist.enabled ? -1 : ['next', 'rest'].includes(mapartist.stage) ? MAPARTIST_STEPS.length : MAPARTIST_STEPS.indexOf(['drain', 'dry'].includes(mapartist.stage) ? 'wash' : mapartist.stage);
   const steps = $('#mapartistPhases');
   steps.classList.toggle('is-idle', !mapartist.enabled);
   steps.querySelectorAll('[data-mapartist-step]').forEach((item, position) => {
@@ -17386,6 +17469,20 @@ function handleMapartistClick(event) {
     $('#mapartArchive').classList.add('is-open');
     return;
   }
+  for (const [button, input] of [['#mapartistQueueImageButton', '#mapartistQueueImages'], ['#mapartistQueueFileButton', '#mapartistQueueFiles']]) {
+    if (!event.target.closest(button)) continue;
+    $(input).click();
+    return;
+  }
+  const moved = event.target.closest('[data-mapartist-queue-up], [data-mapartist-queue-remove]');
+  if (moved) {
+    const { mapartistQueueUp: up, mapartistQueueRemove: gone } = moved.dataset;
+    const name = state.mapartistQueue.find(mapart => mapart.id === (up || gone))?.name;
+    if (gone && !confirm(`Remove "${name}" from the queue?`)) return;
+    const address = `/api/mapartist/queue/${encodeURIComponent(up || gone)}${up ? '/up' : ''}?accountId=${encodeURIComponent(state.activeAccountId)}`;
+    changeMapartistQueue(up ? 'Moving...' : 'Removing...', () => up ? postJson(address) : deleteJson(address)).catch(() => {});
+    return;
+  }
   if (event.target.closest('#mapartistImageButton')) {
     $('#mapartistImageFile').click();
     return;
@@ -17413,7 +17510,8 @@ function handleMapartistClick(event) {
 
 const MAPART_MAX_MAPS = 64;
 
-async function openMapartImage(file) {
+// waiting: the pictures still to come, when several were chosen for the queue
+async function openMapartImage(file, { waiting = null, number = 1 } = {}) {
   const accountId = state.activeAccountId;
   showMapartistProblem(null);
   try {
@@ -17427,12 +17525,20 @@ async function openMapartImage(file) {
     const ratio = width / height;
     const wide = Math.min(8, Math.max(1, Math.round(ratio)));
     const high = Math.min(8, Math.max(1, Math.round(1 / ratio)));
-    state.mapartImage = { picture, accountId, wide, high, moveX: 0, moveY: 0, colors: new Set(MAPARTIST_COLORS.keys()), cells: null };
+    state.mapartImage = { picture, accountId, wide, high, moveX: 0, moveY: 0, colors: new Set(MAPARTIST_COLORS.keys()), cells: null, waiting, number };
+    const all = number + (waiting?.length || 0);
+    $('#mapartImageTitle').textContent = all > 1 ? `Picture ${number} of ${all}` : 'Picture to Map Art';
+    $('#mapartImageUse').hidden = Boolean(waiting);
+    $('#mapartImageQueue').classList.toggle('trader-primary-button', Boolean(waiting));
+    $('#mapartImageQueue').classList.toggle('ghost-button', !waiting);
     $('#mapartImageName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Map art';
     resetMapartImage();
-    $('#mapartImageDialog').showModal();
+    if (!$('#mapartImageDialog').open) $('#mapartImageDialog').showModal();
   } catch (error) {
-    showMapartistProblem(`Could not open the picture: ${error.message}`);
+    showMapartistProblem(`Could not open ${file.name}: ${error.message}`);
+    // The others are still to be added
+    if (waiting?.length) return openMapartImage(waiting[0], { waiting: waiting.slice(1), number: number + 1 });
+    if ($('#mapartImageDialog').open) $('#mapartImageDialog').close();
   }
 }
 
@@ -17517,7 +17623,7 @@ function renderMapartImage() {
     frame.style.setProperty('--mapart-rows', high);
     Object.assign(image, { cells, width, height });
     const count = wide * high;
-    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${fit === 'crop' ? ' · drag to move' : ''}${enabled ? ' · stop the Mapartist to send it' : ''}`;
+    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${fit === 'crop' ? ' · drag to move' : ''}${enabled ? ' · the bot is building: add it to the queue' : ''}`;
     status.classList.remove('is-bad');
   } catch (error) {
     status.textContent = error.message;
@@ -17525,6 +17631,7 @@ function renderMapartImage() {
   }
   $('#mapartImageUse').disabled = !image.cells || enabled || state.mapartistUploading;
   $('#mapartImageDownload').disabled = !image.cells;
+  $('#mapartImageQueue').disabled = !image.cells || Boolean(state.mapartistQueueWork?.busy);
 }
 
 function handleMapartImageClick(event) {
@@ -17564,7 +17671,7 @@ function handleMapartImageKey(event) {
   moveMapartImage(...step);
 }
 
-async function useMapartImage({ download = false } = {}) {
+async function useMapartImage({ download = false, queue = false } = {}) {
   // What was changed a moment ago belongs to it
   if (mapartImageTimer) renderMapartImage();
   const image = state.mapartImage;
@@ -17578,6 +17685,17 @@ async function useMapartImage({ download = false } = {}) {
       return;
     }
     if (image.accountId !== state.activeAccountId) throw new Error('Another bot was chosen meanwhile. Open the picture again.');
+    if (queue) {
+      $('#mapartImageQueue').disabled = true;
+      status.textContent = 'Adding it to the queue...';
+      await changeMapartistQueue(`Adding ${name}...`, () => queueMapartistFile(name, file, image.accountId));
+      // Closed meanwhile: the others are not wanted either
+      if (state.mapartImage !== image) return;
+      const [following, ...rest] = image.waiting || [];
+      if (following) await openMapartImage(following, { waiting: rest, number: image.number + 1 });
+      else $('#mapartImageDialog').close();
+      return;
+    }
     if (!confirmMapartistReplace()) return;
     $('#mapartImageUse').disabled = true;
     status.textContent = 'Sending it to the bot...';
@@ -17586,7 +17704,8 @@ async function useMapartImage({ download = false } = {}) {
   } catch (error) {
     status.textContent = error.message;
     status.classList.add('is-bad');
-    $('#mapartImageUse').disabled = false;
+    $('#mapartImageUse').disabled = Boolean(state.mapartistData?.enabled);
+    $('#mapartImageQueue').disabled = false;
   }
 }
 
@@ -17621,6 +17740,14 @@ async function giveMapartistSchematic(request) {
 async function handleMapartistUpload(event) {
   const input = event.target;
   const file = input.files?.[0];
+  if (['mapartistQueueImages', 'mapartistQueueFiles'].includes(input.id)) {
+    const files = [...input.files];
+    input.value = '';
+    if (!files.length) return;
+    if (input.id === 'mapartistQueueFiles') await queueMapartistFiles(files);
+    else await openMapartImage(files[0], { waiting: files.slice(1) });
+    return;
+  }
   if (input.id === 'mapartistImageFile' && file) {
     input.value = '';
     await openMapartImage(file);
@@ -19890,6 +20017,7 @@ $('#mapartImageColors')?.addEventListener('click', handleMapartImageClick);
 for (const type of ['pointerdown', 'pointermove']) $('#mapartImagePreview')?.addEventListener(type, handleMapartImageDrag);
 $('#mapartImagePreview')?.addEventListener('keydown', handleMapartImageKey);
 $('#mapartImageUse')?.addEventListener('click', () => useMapartImage());
+$('#mapartImageQueue')?.addEventListener('click', () => useMapartImage({ queue: true }));
 $('#mapartImageDownload')?.addEventListener('click', () => useMapartImage({ download: true }));
 $('#mapartImageReset')?.addEventListener('click', resetMapartImage);
 $('#mapartImageClose')?.addEventListener('click', () => $('#mapartImageDialog').close());
@@ -19898,10 +20026,10 @@ $('#mapartDialogRender')?.addEventListener('click', downloadMapartScene);
 {
   const picker = $('#mapartDialogScene');
   let last = null;
-  try { last = localStorage.getItem('wm-mapart-scene'); } catch { /* private mode */ }
+  try { last = localStorage.getItem('wm-mapart-place'); } catch { /* private mode */ }
   if (picker && [...picker.options].some(option => option.value === last)) picker.value = last;
   picker?.addEventListener('change', () => {
-    try { localStorage.setItem('wm-mapart-scene', picker.value); } catch { /* private mode */ }
+    try { localStorage.setItem('wm-mapart-place', picker.value); } catch { /* private mode */ }
   });
 }
 $('#mapartDialogRename')?.addEventListener('click', () => editMapartName(true));
@@ -19909,6 +20037,7 @@ $('#mapartDialogNameForm')?.addEventListener('submit', renameMapart);
 $('#mapartDialogNameCancel')?.addEventListener('click', () => editMapartName(false));
 $('#mapartDialogDelete')?.addEventListener('click', deleteMapart);
 $('#mapartDialogBuild')?.addEventListener('click', buildMapartAgain);
+$('#mapartDialogQueue')?.addEventListener('click', queueMapartAgain);
 $('#mapartDialogSchematic')?.addEventListener('click', downloadMapartSchematic);
 $('#mapartDialogClose')?.addEventListener('click', () => $('#mapartDialog').close());
 $('#mapartDialog')?.addEventListener('close', () => { state.mapartOpen = null; });

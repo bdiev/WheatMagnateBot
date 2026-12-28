@@ -3888,6 +3888,8 @@ async function getMapartistState(currentUser, url) {
   const { rows } = available ? await pool.query(`SELECT id,name,tiles_x,tiles_z,counts,uploaded_at,
       CASE WHEN id::text=$2 THEN NULL ELSE tiles END AS tiles
     FROM mapartist_schematics WHERE account_id=$1::uuid`, [accountId, known]) : { rows: [] };
+  const queued = available ? await pool.query(`SELECT id,name,tiles_x,tiles_z FROM mapartist_queue
+    WHERE account_id=$1::uuid ORDER BY position,id`, [accountId]) : { rows: [] };
   const stored = rows[0];
   const module = scoped?.bot?.modules?.mapartist || {};
   const connected = Boolean(scoped?.bot?.connected);
@@ -3905,14 +3907,15 @@ async function getMapartistState(currentUser, url) {
     schematic: stored ? {
       id: String(stored.id), name: stored.name, tilesX: stored.tiles_x, tilesZ: stored.tiles_z,
       counts: stored.counts, uploadedAt: stored.uploaded_at, ...(stored.tiles ? { tiles: stored.tiles } : {})
-    } : null
+    } : null,
+    queue: queued.rows.map(row => ({ id: String(row.id), name: row.name, tilesX: row.tiles_x, tilesZ: row.tiles_z }))
   };
 }
 
 function normalizeMapartistSettings(payload = {}) {
   const invalid = message => Object.assign(new Error(message), { statusCode:400 });
   const labels = {
-    start: 'The start corner', end: 'The end corner', mapChest: 'The empty maps chest', paneChest: 'The glass panes chest',
+    start: 'The start corner', end: 'The end corner', foodChest: 'The food chest', mapChest: 'The empty maps chest', paneChest: 'The glass panes chest',
     table: 'The cartography table', outputChest: 'The finished maps chest', dropPoint: 'The drop point',
     duperPlate: 'The duper pressure plate'
   };
@@ -3959,11 +3962,49 @@ async function giveMapartistSchematic(currentUser, accountId, { name, tilesX, ti
   return { id: String(rows[0].id), name, tilesX, tilesZ, command: queued?.command || null };
 }
 
-async function uploadMapartistSchematic(currentUser, body) {
+const MAPARTIST_QUEUE_LIMIT = 50;
+
+// Waits its turn: the bot takes the first one once the current map art is done
+async function queueMapart(currentUser, accountId, { name, tilesX, tilesZ, tiles, counts }) {
+  const { rows } = await pool.query(`INSERT INTO mapartist_queue(account_id,name,tiles_x,tiles_z,tiles,counts,added_by)
+    SELECT $1::uuid,$2,$3::integer,$4::integer,$5::jsonb,$6::jsonb,$7
+    WHERE (SELECT COUNT(*) FROM mapartist_queue WHERE account_id=$1::uuid)<$8::integer RETURNING id`,
+  [accountId, name, tilesX, tilesZ, JSON.stringify(tiles), JSON.stringify(counts), currentUser.username, MAPARTIST_QUEUE_LIMIT]);
+  if (!rows[0]) throw Object.assign(new Error(`The queue takes at most ${MAPARTIST_QUEUE_LIMIT} map arts.`), { statusCode:409 });
+  return { id: String(rows[0].id), name, tilesX, tilesZ };
+}
+
+/** DELETE takes a map art out of the queue, POST .../up puts it one place forward. */
+async function manageQueuedMapart(currentUser, req, url, id, action) {
+  assertDatabase();
+  assertBotOperator(currentUser);
+  const accountId = (await scopedAccountRuntime(url, currentUser))?.account?.id || DEFAULT_MINECRAFT_ACCOUNT_ID;
+  const own = [id, accountId];
+  if (!action && req.method === 'DELETE') {
+    const { rowCount } = await pool.query('DELETE FROM mapartist_queue WHERE id=$1::bigint AND account_id=$2::uuid', own);
+    if (!rowCount) throw Object.assign(new Error('This map art is not in the queue any more.'), { statusCode:404 });
+    return { id, deleted: true };
+  }
+  if (action === 'up' && req.method === 'POST') {
+    const { rowCount } = await pool.query(`WITH own AS (
+        SELECT id,position FROM mapartist_queue WHERE id=$1::bigint AND account_id=$2::uuid
+      ), other AS (
+        SELECT queue.id,queue.position FROM mapartist_queue queue JOIN own ON queue.position<own.position
+        WHERE queue.account_id=$2::uuid ORDER BY queue.position DESC LIMIT 1
+      )
+      UPDATE mapartist_queue queue SET position=CASE WHEN queue.id=own.id THEN other.position ELSE own.position END
+      FROM own,other WHERE queue.id IN (own.id,other.id)`, own);
+    return { id, moved: rowCount > 0 };
+  }
+  throw Object.assign(new Error('Method not allowed.'), { statusCode:405 });
+}
+
+// With queue it waits its turn, also while the bot is building
+async function uploadMapartistSchematic(currentUser, body, { queue = false } = {}) {
   assertDatabase();
   const accountId = await commandAccountId(body, currentUser) || DEFAULT_MINECRAFT_ACCOUNT_ID;
   assertMapartist((await getAccountRegistry()).get(accountId));
-  if ((await mapartistJob(accountId)).enabled) throw Object.assign(new Error('Stop the Mapartist before uploading another schematic.'), { statusCode:409 });
+  if (!queue && (await mapartistJob(accountId)).enabled) throw Object.assign(new Error('Stop the Mapartist before uploading another schematic.'), { statusCode:409 });
   const name = mapartName(body.name) || 'schematic';
   let parsed;
   try {
@@ -3971,7 +4012,7 @@ async function uploadMapartistSchematic(currentUser, body) {
   } catch (error) {
     throw Object.assign(new Error(error.message), { statusCode:400 });
   }
-  return giveMapartistSchematic(currentUser, accountId, { ...parsed, name });
+  return (queue ? queueMapart : giveMapartistSchematic)(currentUser, accountId, { ...parsed, name });
 }
 
 async function getMapartArchive(currentUser, url) {
@@ -3995,6 +4036,7 @@ async function getMapartArchive(currentUser, url) {
 /**
  * What can be done with one map art of the chosen bot's archive:
  * GET .../schematic, PATCH (its name), DELETE, POST .../build
+ * (now) and POST .../queue (after what the bot has to build already)
  */
 async function manageArchivedMapart(currentUser, req, url, id, action) {
   assertDatabase();
@@ -4011,13 +4053,13 @@ async function manageArchivedMapart(currentUser, req, url, id, action) {
     const mapart = await stored();
     return { name: mapart.name, tilesX: mapart.tiles_x, tilesZ: mapart.tiles_z, tiles: mapart.tiles };
   }
-  if (action === 'build' && req.method === 'POST') {
+  if (['build', 'queue'].includes(action) && req.method === 'POST') {
     assertMapartist(scoped?.account);
-    if ((await mapartistJob(accountId)).enabled) throw Object.assign(new Error('Stop the Mapartist before giving it another map art.'), { statusCode:409 });
+    if (action === 'build' && (await mapartistJob(accountId)).enabled) throw Object.assign(new Error('Stop the Mapartist before giving it another map art.'), { statusCode:409 });
     const mapart = await stored();
     const counts = new Array(16).fill(0);
     for (const tile of mapart.tiles) for (const cell of tile) if (cell !== '.') counts[parseInt(cell, 16)] += 1;
-    return giveMapartistSchematic(currentUser, accountId, { name: mapart.name, tilesX: mapart.tiles_x, tilesZ: mapart.tiles_z, tiles: mapart.tiles, counts });
+    return (action === 'queue' ? queueMapart : giveMapartistSchematic)(currentUser, accountId, { name: mapart.name, tilesX: mapart.tiles_x, tilesZ: mapart.tiles_z, tiles: mapart.tiles, counts });
   }
   if (!action && req.method === 'PATCH') {
     const name = mapartName((await readJsonBody(req)).name);
@@ -4035,12 +4077,12 @@ async function manageArchivedMapart(currentUser, req, url, id, action) {
   throw Object.assign(new Error('Method not allowed.'), { statusCode:405 });
 }
 
-/** The picture of an archived map art. A record keeps its picture, so it may be cached for good. */
-async function sendMapartPicture(res, currentUser, id) {
+/** The picture of an archived map art, or of one in the queue. A record keeps its picture, so it may be cached for good. */
+async function sendMapartPicture(res, currentUser, id, { queued = false } = {}) {
   assertDatabase();
   assertBotOperator(currentUser);
-  const { rows } = await pool.query('SELECT tiles_x,tiles_z,tiles FROM mapart_archive WHERE id=$1::bigint', [id]);
-  if (!rows[0]) throw Object.assign(new Error('This map art is not in the archive.'), { statusCode:404 });
+  const { rows } = await pool.query(`SELECT tiles_x,tiles_z,tiles FROM ${queued ? 'mapartist_queue' : 'mapart_archive'} WHERE id=$1::bigint`, [id]);
+  if (!rows[0]) throw Object.assign(new Error('This map art is not there any more.'), { statusCode:404 });
   const { width, height, data } = drawMapart({ tilesX: rows[0].tiles_x, tilesZ: rows[0].tiles_z, tiles: rows[0].tiles });
   const body = await require('sharp')(data, { raw: { width, height, channels: 4 } }).png({ compressionLevel: 9 }).toBuffer();
   res.writeHead(200, {
@@ -7675,14 +7717,24 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, await getMapartArchive(currentUser, url));
       return;
     }
-    const mapartPicture = /^\/api\/mapartist\/archive\/(\d{1,18})\.png$/.exec(url.pathname);
+    const mapartPicture = /^\/api\/mapartist\/(archive|queue)\/(\d{1,18})\.png$/.exec(url.pathname);
     if (mapartPicture && req.method === 'GET') {
-      await sendMapartPicture(res, currentUser, mapartPicture[1]);
+      await sendMapartPicture(res, currentUser, mapartPicture[2], { queued: mapartPicture[1] === 'queue' });
       return;
     }
-    const mapartAction = /^\/api\/mapartist\/archive\/(\d{1,18})(?:\/(schematic|build))?$/.exec(url.pathname);
+    const mapartAction = /^\/api\/mapartist\/archive\/(\d{1,18})(?:\/(schematic|build|queue))?$/.exec(url.pathname);
     if (mapartAction) {
       sendJson(res, 200, await manageArchivedMapart(currentUser, req, url, mapartAction[1], mapartAction[2]));
+      return;
+    }
+    const queuedMapart = /^\/api\/mapartist\/queue\/(\d{1,18})(?:\/(up))?$/.exec(url.pathname);
+    if (queuedMapart) {
+      sendJson(res, 200, await manageQueuedMapart(currentUser, req, url, queuedMapart[1], queuedMapart[2]));
+      return;
+    }
+    if (url.pathname === '/api/mapartist/queue' && req.method === 'POST') {
+      assertBotOperator(currentUser);
+      sendJson(res, 200, await uploadMapartistSchematic(currentUser, await readJsonBody(req, 16 * 1024 * 1024), { queue: true }));
       return;
     }
     if (url.pathname === '/api/mapartist/schematic' && req.method === 'POST') {

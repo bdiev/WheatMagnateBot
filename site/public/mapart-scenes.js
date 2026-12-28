@@ -67,7 +67,7 @@
   define('glowstone', 'glowstone', { shine: 1.6, light: 15, hue: 'warm' });
   define('shroomlight', 'shroomlight', { shine: 1.7, light: 15, hue: 'warm' });
   define('magma', 'magma', { partly: true, shine: 2.2, light: 5, hue: 'lava' });
-  define('lava', 'lava_still', { shine: 2.0, light: 15, hue: 'lava' });
+  define('lava', 'lava_still', { shine: 1.25, light: 15, hue: 'lava' });
   define('crying_obsidian', 'crying_obsidian', { partly: true, shine: 2.2, light: 10, hue: 'violet' });
   define('portal', 'nether_portal', { shine: 2.6, light: 13, hue: 'violet' });
   define('end_portal', 'end_portal', { shine: 2.0, light: 15, hue: 'violet' });
@@ -91,8 +91,10 @@
 
   // ---------- Noise
 
+  // Another land for every place of mapart-places.js; 0 for the scenes below
+  let landSeed = 0;
   const hash = (x, z, seed = 0) => {
-    let value = Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263) + Math.imul(seed | 0, 1274126177);
+    let value = Math.imul(landSeed, 974634777) + Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263) + Math.imul(seed | 0, 1274126177);
     value = Math.imul(value ^ (value >>> 13), 1274126177);
     return ((value ^ (value >>> 16)) >>> 0) / 4294967296;
   };
@@ -109,7 +111,7 @@
 
   // ---------- The world while it is built
 
-  function createWorld({ tilesX, tilesZ, margin, camera, lookout }) {
+  function createWorld({ tilesX, tilesZ, margin, camera, lookout, side = 1 }) {
     const cells = new Uint16Array(WORLD * WORLD * TALL);
     const tops = new Int16Array(WORLD * WORLD);
     const linked = [];
@@ -152,9 +154,9 @@
         linked.push([x, y, z, shape]);
       },
       ground: (x, z) => tops[(Math.max(-HALF, Math.min(HALF - 1, z)) + HALF) * WORLD + Math.max(-HALF, Math.min(HALF - 1, x)) + HALF],
-      /** The place seen at an angle (degrees right of the best view) and a distance. */
+      /** The place seen at an angle (degrees outwards from the best view) and a distance. */
       site(turn, far) {
-        const angle = lookout + degrees(turn);
+        const angle = lookout + side * degrees(turn);
         return [Math.round(camera[0] + Math.sin(angle) * far), Math.round(camera[2] - Math.cos(angle) * far)];
       },
       /** The angle and distance of a place from the camera. */
@@ -162,7 +164,7 @@
         let turn = Math.atan2(x - camera[0], camera[2] - z) - lookout;
         if (turn > Math.PI) turn -= 2 * Math.PI;
         if (turn < -Math.PI) turn += 2 * Math.PI;
-        return [turn * 180 / Math.PI, Math.hypot(x - camera[0], z - camera[2])];
+        return [side * turn * 180 / Math.PI, Math.hypot(x - camera[0], z - camera[2])];
       },
       /** 1 on the lawn around the wall, 0 away from it. */
       home(x, z, rough = 0) {
@@ -534,7 +536,9 @@
   /** The dragon in flight, past the camera with its wings raised, of dark blocks. */
   function dragon(w, cx, cy, cz) {
     // Along the body, up, and to its left
-    const way = [-0.98, -0.2];
+    // It comes nearer, across the view, from whichever side that is
+    const [sin, cos] = [Math.sin(w.lookout), Math.cos(w.lookout)];
+    const way = [-0.45 * sin - 0.89 * w.side * cos, 0.45 * cos - 0.89 * w.side * sin];
     const dot = (along, up, left, value) => {
       const x = Math.round(cx + way[0] * along + way[1] * left);
       const z = Math.round(cz + way[1] * along - way[0] * left);
@@ -1243,7 +1247,7 @@
         }
         {
           const [x, z] = w.site(-0.5, 104);
-          dragon(w, x, y0 + 25, z);
+          dragon(w, x, y0 + 21, z);
         }
         growChorus(w, 13, (x, z) => Math.hypot(x - cx, z - cz) > 48);
         w.wall({ bricks: brickWall([['end_stone_bricks', 0.9], ['end_stone', 0.1]]), fence: 'end_stone_bricks', shape: SHAPES.wall, lamp: block('end_rod', SHAPES.rod) });
@@ -1369,12 +1373,28 @@
     }
   };
 
-  function buildScene(name, view) {
-    const w = createWorld(view);
-    w.lookout = view.lookout;
-    scenes[name].build(w);
-    return w.finish();
+  /** Builds a scene, given by its name or as mapart-places.js makes it. */
+  function buildScene(scene, view) {
+    const place = typeof scene === 'string' ? scenes[scene] : scene;
+    landSeed = place.seed || 0;
+    try {
+      const w = createWorld(view);
+      w.lookout = view.lookout;
+      w.side = view.side || 1;
+      place.build(w);
+      return w.finish();
+    } finally {
+      landSeed = 0;
+    }
   }
 
-  globalThis.mapartScenes = { WORLD, TALL, FLOOR, SHAPES, BLOCKS, TEXTURES, scenes, buildScene };
+  globalThis.mapartScenes = {
+    WORLD, TALL, FLOOR, SHAPES, BLOCKS, TEXTURES, scenes, buildScene,
+    // What mapart-places.js builds with
+    kit: {
+      SHAPES, FLOOR, TOP, HALF, scenes, END_SKY, STONE, GRASS, SAND, ROCK, FLOWERS,
+      block, slab, stairs, hash, noise, fractal, smooth, clamp, tone, trees, scatter, sow, meadow,
+      hipRoof, gableRoof, cone, mixed, brickWall, pool, roofOver, endLand, growChorus
+    }
+  };
 })();

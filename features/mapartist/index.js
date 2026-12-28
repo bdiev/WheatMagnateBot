@@ -25,6 +25,7 @@
  *
  * The stage is saved before anything it cannot repeat, so a restart goes on
  * where it was and never opens the output chest once too often.
+ * After the last map the next map art of the queue begins, if there is one.
  * When the chests run out of a colour, the bot stands on the pressure plate of
  * the carpet dupers for a while, if its place is set.
  * It never stops on its own before the last tile: every error is retried.
@@ -34,7 +35,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Vec3 } = require('vec3');
 const { STORAGE_REACH, containerInteraction, sendContainerClick } = require('../../minecraft/container-interaction');
-const { findSafeFood } = require('../../minecraft/food-safety');
+const { countSafeFood, findSafeFood } = require('../../minecraft/food-safety');
 const {
   CELLS, COLORS, MAP_SIZE, PATCHES,
   carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, planCarpets
@@ -45,10 +46,10 @@ const MAPARTIST_ROLE = 'mapartist';
 // The dispensers that flood the platform are part of its floor: a plain click
 // opens them, a sneaking one places the carpet
 const INTERACTIVE_FLOOR = /^(dispenser|dropper|hopper|note_block|crafter|barrel|crafting_table|cartography_table|.*(chest|shulker_box|furnace|smoker|_button|repeater|comparator|trapdoor))$/;
-const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'rest', 'done'];
+const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'next', 'rest', 'done'];
 // After the last map the bot runs the dupers for so long, then it leaves the game
 const REST_MINUTES = 10;
-const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest', 'dropPoint', 'duperPlate'];
+const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest', 'dropPoint', 'duperPlate', 'foodChest'];
 const areaOf = config => config.end ? mapArea(config.start, config.end) : mapAround(config.start);
 const MAX_CARPET_CHESTS = 32;
 
@@ -69,6 +70,8 @@ const SNEAKING_EYE = 1.27;
 // the map being drawn
 const RESERVED_SLOTS = 3;
 const MAX_PICTURES = 64;
+// With less food than this the bot goes to the food chest for another stack
+const FEW_FOOD = 5;
 // Longer than any meal takes
 const MEAL_MS = 4_000;
 const SAVE_EVERY_MS = 30_000;
@@ -253,6 +256,9 @@ function createMapartist({
   let takeProblem = null;
   // Why leftovers could not be thrown into the water
   let dropProblem = null;
+  // Why there was no food in the food chest, and when it is looked into again
+  let foodProblem = null;
+  let foodAt = 0;
   // Pictures of maps as the server sends them, by map id
   const pictures = new Map();
   const openingCancels = new Set();
@@ -323,7 +329,7 @@ function createMapartist({
       placed: progress.placed, total: progress.total,
       missing: [...missingColors.keys()].map(carpetName),
       totalMaps: job.totalMaps, totalCarpets: job.totalCarpets, sessionCarpets, sessionStartedAt,
-      unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage,
+      unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage, foodProblem,
       found: found && {
         table: found.table, outputChest: found.outputChest, mapChest: found.mapChest || null, paneChest: found.paneChest || null,
         carpetChests: found.carpetChests.length, colors: [...new Set(found.carpetChests.map(chest => chest.color))].map(carpetName)
@@ -352,6 +358,7 @@ function createMapartist({
     dupedColors.clear();
     duperProblem = null;
     takeProblem = null;
+    foodProblem = null;
     saveState();
     notifyChange();
     return getStatus();
@@ -378,6 +385,38 @@ function createMapartist({
     return getStatus();
   }
 
+  // ---------- Queue
+
+  /**
+   * Goes on with the first map art of the queue. Returns whether there was one.
+   * locate looks for its maps on the platform, which may not be empty
+   */
+  async function takeNext({ locate = false } = {}) {
+    if (!storage?.takeQueued) return false;
+    // The archive copies the schematic that is replaced now
+    await sendToArchive();
+    if (job.unarchived.length) throw new Error('The database does not answer: the last map is not in the archive yet.');
+    const begun = { stage: 'build', tile: 0, locate, run: Date.now(), mapId: null, restLeft: 0 };
+    const savedAt = Math.max(Date.now(), lastSavedAt + 1);
+    const taken = await storage.takeQueued({ savedAt, config, job: { ...JSON.parse(JSON.stringify(job)), ...begun } });
+    if (!taken) return false;
+    schematic = checkSchematic(taken);
+    Object.assign(job, begun);
+    lastSavedAt = Math.max(lastSavedAt, savedAt);
+    progress = { placed: 0, total: 0 };
+    log(`[Mapartist] Next in the queue: "${schematic.name}", ${schematic.tilesX}x${schematic.tilesZ} maps.`);
+    saveState();
+    notifyChange();
+    return true;
+  }
+
+  /** For Start, when nothing is left to build. */
+  async function takeFromQueue() {
+    assertStopped();
+    if (schematic && job.stage !== 'done') return false;
+    return takeNext({ locate: true });
+  }
+
   // ---------- Running
 
   function start() {
@@ -394,6 +433,8 @@ function createMapartist({
     dupedColors.clear();
     duperProblem = null;
     takeProblem = null;
+    foodProblem = null;
+    foodAt = 0;
     chestStock.clear();
     saveState();
     if (bot?.entity && !running) startLoop({ fresh: true });
@@ -404,7 +445,7 @@ function createMapartist({
   function stop() {
     job.enabled = false;
     // Every map is made: stopped by hand, the bot stays in the game
-    if (job.stage === 'rest') job.stage = 'done';
+    if (['next', 'rest'].includes(job.stage)) job.stage = 'done';
     lastErrorMessage = null;
     haltLoop();
     saveState();
@@ -498,10 +539,12 @@ function createMapartist({
     if (typeof current.waitForChunksToLoad === 'function') {
       await Promise.race([Promise.resolve(current.waitForChunksToLoad()).catch(() => {}), sleep(15_000)]);
     }
-    const steps = { build, draw, lock, store, wash, drain, dry, rest };
+    const steps = { build, draw, lock, store, wash, drain, dry, next, rest };
     while (active()) {
       try {
-        if (!found && job.stage !== 'rest') await findPlatform(context);
+        if (!found && !['next', 'rest'].includes(job.stage)) await findPlatform(context);
+        if (!active()) break;
+        if (['build', 'draw', 'lock', 'rest'].includes(job.stage)) await fetchFood(context);
         if (!active()) break;
         await steps[job.stage](context);
         if (lastErrorMessage && active()) {
@@ -842,6 +885,45 @@ function createMapartist({
     return carried();
   }
 
+  /**
+   * Another stack of food before the last one is eaten. An empty chest does not
+   * keep the bot from building; it is looked into again after a while.
+   */
+  async function fetchFood(context) {
+    const { current, active } = context;
+    const chest = config.foodChest;
+    if (!chest || Date.now() < foodAt || countSafeFood(current) >= FEW_FOOD) return;
+    foodAt = Date.now() + supplyRetryMs * 3;
+    let problem = null;
+    try {
+      if (switchesWater(chest)) throw new Error(`The food chest at ${key(chest)} is the one that switches the water.`);
+      phase = 'eating';
+      notifyChange();
+      if (!current.inventory.emptySlotCount()) {
+        const [most] = [...carriedCarpets(current)].sort((a, b) => b[1].stacks - a[1].stacks);
+        if (most) await stowCarpets(context, new Map([[most[0], 1]]));
+        if (!active()) return;
+      }
+      await withWindow(context, chest, isChest, 'food chest', async window => {
+        const food = findSafeFood({ inventory: { items: () => chestItems(window).sort((a, b) => b.count - a.count) } });
+        if (!food) throw new Error(`The food chest at ${key(chest)} is empty.`);
+        const { name } = food;
+        const took = await shiftClick(current, window, food.slot);
+        if (!took) throw new Error("The bot could not take any food: its inventory is full.");
+        log(`[Mapartist] Took ${took} ${name.replaceAll('_', ' ')} from the food chest.`);
+      });
+    } catch (error) {
+      if (!active()) return;
+      problem = error.message;
+      if (foodProblem !== problem) log(`[Mapartist] ${problem}`, 'warn');
+      // A hungry bot without any food looks again sooner
+      if (current.food > 14 || countSafeFood(current)) foodAt = Date.now() + believeMs;
+    }
+    if (foodProblem === problem) return;
+    foodProblem = problem;
+    notifyChange();
+  }
+
   // The runtime feeds the bot by itself; its hands are left alone meanwhile
   async function untilFed(current) {
     await waitFor(() => !current.usingHeldItem, 5_000);
@@ -944,6 +1026,8 @@ function createMapartist({
         continue;
       }
       waterSwitched = false;
+      await fetchFood(context);
+      if (!active()) return;
 
       const unfinished = PATCHES.filter(patch => patch.cells.some(index => cells[index] !== goal(index)));
       const open = unfinished.filter(patch => !refused.has(patch));
@@ -1607,10 +1691,14 @@ function createMapartist({
   }
 
   // What the database did not take stays in the state for the next time
-  let sending = false;
-  async function sendToArchive() {
-    if (sending || !storage?.archiveMap) return;
-    sending = true;
+  let sending = null;
+  function sendToArchive() {
+    if (!storage?.archiveMap) return Promise.resolve();
+    sending ||= sendMaps().finally(() => { sending = null; });
+    return sending;
+  }
+
+  async function sendMaps() {
     try {
       while (job.unarchived.length) {
         const [entry] = job.unarchived;
@@ -1620,8 +1708,6 @@ function createMapartist({
       }
     } catch (error) {
       log(`[Mapartist] The archive does not answer, the map is added later: ${error.message}`, 'warn');
-    } finally {
-      sending = false;
     }
   }
 
@@ -1700,6 +1786,15 @@ function createMapartist({
 
   async function store(context) {
     phase = 'storing';
+    // A crash of the server may take the bot back to before the map was locked.
+    // Its carpets still lie there, so another one is drawn
+    const last = job.toStore.at(-1);
+    if (last !== undefined && !findMap(context.current, last)) {
+      log(`[Mapartist] Map #${last} is gone from the inventory; drawing another.`, 'warn');
+      job.toStore = job.toStore.slice(0, -1);
+      setStage('draw');
+      return;
+    }
     await openOutput(context, 'wash');
     if (job.toStore.length) log('[Mapartist] The output chest is full: the map stays with the bot until there is room.', 'warn');
   }
@@ -1851,6 +1946,16 @@ function createMapartist({
     }
     log(`[Mapartist] "${schematic.name}" is finished: ${schematic.tiles.length} maps.${job.toStore.length ? ` The output chest was full, ${job.toStore.length} of them stay with the bot.` : ''}`,
       job.toStore.length ? 'warn' : 'info');
+    // Just seen to be empty, for the next map art
+    context.view = view;
+    setStage('next');
+  }
+
+  // The next map art of the queue, or some minutes for the dupers
+  async function next(context) {
+    phase = 'queue';
+    if (await takeNext() || !context.active()) return;
+    context.view = null;
     job.restLeft = REST_MINUTES;
     setStage('rest');
   }
@@ -1859,6 +1964,8 @@ function createMapartist({
   // it cannot get to does not keep it in the game any longer than that
   async function rest(context) {
     const { active } = context;
+    // A database that does not answer now does not keep the bot in the game
+    const added = () => takeNext({ locate: true }).catch(() => false);
     if (config.duperPlate && job.restLeft > 0) {
       phase = 'resting';
       log(`[Mapartist] Standing on the duper plate for ${Math.ceil(job.restLeft)} min, then the bot leaves the game.`);
@@ -1871,9 +1978,13 @@ function createMapartist({
       };
       let told = null;
       while (active() && job.restLeft > 0) {
+        // Something may have been added since
+        if (await added()) return;
+        if (!active()) return;
+        phase = 'resting';
         const since = Date.now();
         try {
-          await standOnPlate(context, job.restLeft, spend);
+          await standOnPlate(context, Math.min(1, job.restLeft), spend);
         } catch (error) {
           if (!active()) return;
           if (told !== error.message) log(`[Mapartist] The dupers could not be run: ${error.message}`, 'warn');
@@ -1883,7 +1994,7 @@ function createMapartist({
         }
       }
     }
-    if (!active()) return;
+    if (!active() || await added() || !active()) return;
     job.enabled = false;
     running = false;
     phase = 'idle';
@@ -1895,7 +2006,7 @@ function createMapartist({
 
   return {
     attachBot, detachBot, onSpawn, dispose, start, stop, pause, resume,
-    configure, setSchematic, reset, getStatus
+    configure, setSchematic, takeFromQueue, reset, getStatus
   };
 }
 

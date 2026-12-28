@@ -7381,6 +7381,8 @@ async function executeManagedAccountCommand(command) {
       if (enabled && !runtime.mapartist?.getStatus?.().enabled) {
         // Uploaded while the bot was off
         await syncMapartistSchematic(runtime, command.account_id);
+        // With nothing left to build, the first of the queue
+        await runtime.requireMapartist().takeFromQueue();
         const auraWasEnabled = runtime.killAura?.getStatus?.().enabled;
         runtime.startMapartist();
         if (auraWasEnabled) {

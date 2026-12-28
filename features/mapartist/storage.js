@@ -54,6 +54,32 @@ function createMapartistStorage(pool, accountId, { initial = null, onError = () 
       return queue;
     },
     flush: () => queue,
+    /**
+     * The first map art of the queue becomes the schematic of this account, in
+     * one step with the state that goes on with it: a restart in between
+     * neither loses nor skips one. Resolves to the schematic, or null when the
+     * queue is empty
+     */
+    async takeQueued(state) {
+      const { rows } = await pool.query(`WITH next AS (
+          DELETE FROM mapartist_queue WHERE id=(
+            SELECT id FROM mapartist_queue WHERE account_id=$1::uuid ORDER BY position,id LIMIT 1 FOR UPDATE SKIP LOCKED
+          ) RETURNING *
+        ), taken AS (
+          INSERT INTO mapartist_schematics(account_id,name,tiles_x,tiles_z,tiles,counts,uploaded_by)
+          SELECT account_id,name,tiles_x,tiles_z,tiles,counts,added_by FROM next
+          ON CONFLICT(account_id) DO UPDATE SET id=nextval('mapartist_schematics_id_seq'),name=EXCLUDED.name,tiles_x=EXCLUDED.tiles_x,
+            tiles_z=EXCLUDED.tiles_z,tiles=EXCLUDED.tiles,counts=EXCLUDED.counts,uploaded_by=EXCLUDED.uploaded_by,uploaded_at=NOW()
+          RETURNING account_id,id,name,tiles_x,tiles_z,tiles
+        ), noted AS (
+          INSERT INTO mapartist_states(account_id,state,saved_at)
+          SELECT account_id,$2::jsonb||jsonb_build_object('schematicId',id::text),$3::bigint FROM taken
+          ON CONFLICT(account_id) DO UPDATE SET state=EXCLUDED.state,saved_at=EXCLUDED.saved_at
+        )
+        SELECT id,name,tiles_x,tiles_z,tiles FROM taken`, [accountId, JSON.stringify(state), state.savedAt]);
+      const [row] = rows;
+      return row ? { id: String(row.id), name: row.name, tilesX: row.tiles_x, tilesZ: row.tiles_z, tiles: row.tiles } : null;
+    },
     // A finished map joins the archive with a copy of its schematic. Safe to
     // repeat. Resolves to false when that schematic is gone
     async archiveMap({ run, schematicId, tile, mapId, at }) {
