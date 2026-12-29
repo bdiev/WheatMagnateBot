@@ -262,6 +262,8 @@ function createMapartist({
   // Pictures of maps as the server sends them, by map id
   const pictures = new Map();
   const openingCancels = new Set();
+  // The connection the last map was locked on
+  let lockedOn = null;
 
   // ---------- State
 
@@ -802,6 +804,17 @@ function createMapartist({
     }
   }
 
+  // Mineflayer does not tell two maps apart when it copies the slots of a closed
+  // window: where the locked map took the place of the drawn one, the inventory
+  // went on showing the drawn one, and the locked one seemed to be lost
+  function syncMaps(current, window) {
+    const shift = window.inventoryStart - current.inventory.inventoryStart;
+    for (const item of window.slots.slice(window.inventoryStart, window.inventoryEnd)) {
+      const slot = item && window.slots.indexOf(item) - shift;
+      if (mapIdOf(item) !== null && mapIdOf(current.inventory.slots[slot]) !== mapIdOf(item)) current.inventory.updateSlot(slot, item);
+    }
+  }
+
   async function withWindow(context, position, names, label, work, onOpen = () => {}) {
     const window = await openWindow(context, position, names, label);
     try {
@@ -809,7 +822,12 @@ function createMapartist({
       await sleep(settleMs);
       return await work(window);
     } finally {
-      try { if (context.current.currentWindow === window) context.current.closeWindow(window); } catch {}
+      try {
+        if (context.current.currentWindow === window) {
+          context.current.closeWindow(window);
+          syncMaps(context.current, window);
+        }
+      } catch {}
       await sleep(settleMs);
     }
   }
@@ -1719,6 +1737,7 @@ function createMapartist({
     const finish = id => {
       job.toStore.push(id);
       job.mapId = null;
+      lockedOn = current;
       if (!job.run) {
         // Begun by a version without an archive: its maps are made, their numbers are not known
         job.run = Date.now();
@@ -1787,9 +1806,10 @@ function createMapartist({
   async function store(context) {
     phase = 'storing';
     // A crash of the server may take the bot back to before the map was locked.
-    // Its carpets still lie there, so another one is drawn
+    // Its carpets still lie there, so another one is drawn. Only after a new
+    // connection: a map just locked is there
     const last = job.toStore.at(-1);
-    if (last !== undefined && !findMap(context.current, last)) {
+    if (last !== undefined && lockedOn !== context.current && !findMap(context.current, last)) {
       log(`[Mapartist] Map #${last} is gone from the inventory; drawing another.`, 'warn');
       job.toStore = job.toStore.slice(0, -1);
       setStage('draw');

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Vec3 } = require('vec3');
-const { createMapartist } = require('../features/mapartist');
+const { createMapartist, mapIdOf } = require('../features/mapartist');
 const { createMapartistStorage, loadMapartistStates } = require('../features/mapartist/storage');
 const plan = require('../features/mapartist/plan');
 const { aimAtWater, readPlatform } = require('../features/mapartist/platform');
@@ -100,6 +100,8 @@ function connect(server) {
   let sneaking = false;
   const controls = { sneak: false };
   let look = null;
+  const stale = new Map();
+  let before = [];
   Object.assign(bot, {
     registry, entities: server.entities,
     async tossStack(item) {
@@ -108,7 +110,14 @@ function connect(server) {
       server.inventory[item.slot] = null;
     },
     entity: { position, eyeHeight: 1.62 }, quickBarSlot: 0, usingHeldItem: false, currentWindow: null,
-    inventory: { slots: server.inventory, items, emptySlotCount: () => 36 - items().length },
+    inventory: {
+      slots: server.inventory, inventoryStart: 9, emptySlotCount: () => 36 - items().length,
+      items: () => items().map(item => (stale.get(item.slot)?.now === item ? stale.get(item.slot).shown : item)),
+      updateSlot(slot, item) {
+        assert.equal(mapIdOf(item), mapIdOf(server.inventory[slot]));
+        stale.delete(slot);
+      }
+    },
     supportFeature: name => registry.supportFeature(name),
     getControlState: name => name === 'sneak' && controls.sneak,
     world: { getColumnAt: pos => Math.max(Math.abs(pos.x - position.x), Math.abs(pos.z - position.z)) <= (server.view || Infinity) ? {} : null, getBlockStateId: stateAt },
@@ -148,7 +157,17 @@ function connect(server) {
       const id = server.nextMap++;
       setTimeout(() => put(mapItem(id)), 5);
     },
-    closeWindow() { bot.currentWindow = null; server.closeWindow?.(); server.closeWindow = null; },
+    closeWindow() {
+      bot.currentWindow = null;
+      server.closeWindow?.();
+      server.closeWindow = null;
+      // Mineflayer does not tell two maps apart: a slot with another map than
+      // before the window keeps showing the old one
+      server.inventory.forEach((item, slot) => {
+        const old = before[slot];
+        if (item && old && item !== old && mapIdOf(item) !== null && mapIdOf(old) !== null && mapIdOf(old) !== mapIdOf(item)) stale.set(slot, { now: item, shown: old });
+      });
+    },
     async clickWindow(slot, button, mode) {
       if (mode === 2) {
         const target = 36 + button;
@@ -197,6 +216,7 @@ function connect(server) {
     };
     server.closeWindow = () => { if (isTable) for (const item of store.slice(0, 2)) if (item) put(item); };
     sync();
+    before = [...server.inventory];
     bot.currentWindow = window;
     bot.emit('windowOpen', window);
   }
@@ -700,6 +720,8 @@ async function until(check, what, logs, timeoutMs = 60_000) {
           lost = true;
           const slot = night.inventory.findIndex(item => item?.componentMap?.get('map_id')?.data === id);
           night.inventory[slot] = null;
+          const back = connect(night);
+          queueMicrotask(() => { builder.attachBot(back); back.emit('spawn'); });
         }
         return Array.prototype.push.call(nightLogs, line);
       };
@@ -749,7 +771,8 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       builder.attachBot(again);
       again.emit('spawn');
       await until(() => left, 'the whole queue', nightLogs);
-      assert.ok(nightLogs.some(line => /is gone from the inventory; drawing another/.test(line)), nightLogs.join('\n'));
+      assert.equal(nightLogs.filter(line => /is gone from the inventory; drawing another/.test(line)).length, 1, nightLogs.join('\n'));
+      assert.equal(night.inventory.filter(item => item?.name === 'filled_map').length, 0, 'no copy of a map stays with the bot');
       assert.equal(queue.length, 0);
       assert.equal(night.opens, 6, 'the water runs once for each map art');
       assert.equal(night.placed, 18);
