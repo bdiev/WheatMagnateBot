@@ -124,15 +124,22 @@
    *   palette     [r, g, b] of every colour; allowed: the numbers that may be used
    *   dither      'none', 'smooth' (errors are passed on) or 'pattern' (Bayer)
    *   fit         whether brightness and colours are fitted to the carpets first
+   *   grey        drops the colours first, keeping how bright they look
    *   brightness, contrast, saturation   -100 to 100
    */
-  function matchCarpets(pixels, width, height, { palette, allowed, dither = 'smooth', fit = false, brightness = 0, contrast = 0, saturation = 0 }) {
+  function matchCarpets(pixels, width, height, { palette, allowed, dither = 'smooth', fit = false, grey: colourless = false, brightness = 0, contrast = 0, saturation = 0 }) {
     if (!allowed.length) throw new Error('Choose at least one carpet colour.');
     const labs = palette.map(color => lab(...color.map(value => linear[value])));
     const usable = allowed.map(color => [color, labs[color]]);
     const count = width * height;
     const values = new Float32Array(count * 3);
     for (let index = 0; index < count; index += 1) for (let part = 0; part < 3; part += 1) values[index * 3 + part] = pixels[index * 4 + part] / 255;
+    if (colourless) {
+      for (let at = 0; at < values.length; at += 3) {
+        const [light] = lab(open(values[at]), open(values[at + 1]), open(values[at + 2]));
+        values[at] = values[at + 1] = values[at + 2] = close(light ** 3);
+      }
+    }
     if (fit) fitTones(values, width, height, usable.map(([, own]) => own));
     const gain = contrast >= 0 ? 1 + contrast / 50 : 1 + contrast / 100;
     const vivid = saturation >= 0 ? 1 + saturation / 50 : 1 + saturation / 100;

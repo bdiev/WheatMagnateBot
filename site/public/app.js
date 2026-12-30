@@ -16805,6 +16805,7 @@ const MAPARTIST_COLORS = [
   ['light_gray', '#848484'], ['cyan', '#416d84'], ['purple', '#6d3699'], ['blue', '#2c4199'],
   ['brown', '#58412c'], ['green', '#586d2c'], ['red', '#842c2c'], ['black', '#151515']
 ];
+const MAPARTIST_GREYS = new Set(['white', 'light_gray', 'gray', 'black'].map(name => MAPARTIST_COLORS.findIndex(([color]) => color === name)));
 const MAPARTIST_PLACES = [
   ['start', 'Start corner of the area', 'white_carpet'], ['end', 'End corner of the area', 'white_carpet'],
   ['dropPoint', 'Drop point: stands here, throws leftovers into water', 'water_bucket'],
@@ -17161,7 +17162,7 @@ function loadMapartScript(source) {
 }
 
 async function loadMapartImageTools() {
-  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=3');
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=4');
 }
 
 function saveFile(blob, name) {
@@ -17560,7 +17561,7 @@ function showMapartistProblem(problem) {
 function resetMapartImage() {
   const image = state.mapartImage;
   if (!image) return;
-  Object.assign(image, { moveX: 0, moveY: 0, colors: new Set(MAPARTIST_COLORS.keys()) });
+  Object.assign(image, { moveX: 0, moveY: 0, colors: new Set(MAPARTIST_COLORS.keys()), allColors: null });
   $('#mapartImageWide').value = image.wide;
   $('#mapartImageHigh').value = image.high;
   $('#mapartImageFit').value = 'crop';
@@ -17573,7 +17574,28 @@ function resetMapartImage() {
     const label = name.replaceAll('_', ' ');
     return `<button type="button" data-mapart-color="${color}" aria-pressed="true" aria-label="${label}" title="${label}" style="--carpet: ${hex}"></button>`;
   }).join('');
+  syncMapartTones();
   renderMapartImage();
+}
+
+/** Black and white leaves only the grey carpets; the choice made before comes back with the colours. */
+function syncMapartTones() {
+  const image = state.mapartImage;
+  if (!image) return;
+  const grey = $('#mapartImageTones').value === 'grey';
+  if (grey && !image.allColors) {
+    image.allColors = image.colors;
+    image.colors = new Set(MAPARTIST_GREYS);
+  } else if (!grey && image.allColors) {
+    image.colors = image.allColors;
+    image.allColors = null;
+  }
+  for (const button of document.querySelectorAll('#mapartImageColors [data-mapart-color]')) {
+    const color = Number(button.dataset.mapartColor);
+    button.disabled = grey && !MAPARTIST_GREYS.has(color);
+    button.setAttribute('aria-pressed', String(image.colors.has(color)));
+  }
+  $('#mapartImageSaturationRow').hidden = grey;
 }
 
 let mapartImageTimer = null;
@@ -17605,7 +17627,7 @@ function renderMapartImage() {
       fit, background: $('#mapartImageBackground').value, zoom: Number($('#mapartImageZoom').value), moveX: image.moveX, moveY: image.moveY
     });
     const cells = globalThis.mapartImage.matchCarpets(pixels, width, height, {
-      palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value, fit: $('#mapartImageTones').value === 'fit',
+      palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value, fit: $('#mapartImageTones').value !== 'own', grey: $('#mapartImageTones').value === 'grey',
       ...Object.fromEntries(['Brightness', 'Contrast', 'Saturation'].map(name => [name.toLowerCase(), Number($(`#mapartImage${name}`).value)]))
     });
     const canvas = $('#mapartImagePreview');
@@ -20012,7 +20034,10 @@ document.addEventListener('change', handleTraderSetupChange);
 $('#tab-mapartist')?.addEventListener('input', handleMapartistInput);
 $('#tab-mapartist')?.addEventListener('click', handleMapartistClick);
 $('#tab-mapartist')?.addEventListener('paste', handleMapartistPaste);
-$('#mapartImageForm')?.addEventListener('input', event => { if (event.target.id !== 'mapartImageName') queueMapartImage(); });
+$('#mapartImageForm')?.addEventListener('input', event => {
+  if (event.target.id === 'mapartImageTones') syncMapartTones();
+  if (event.target.id !== 'mapartImageName') queueMapartImage();
+});
 $('#mapartImageColors')?.addEventListener('click', handleMapartImageClick);
 for (const type of ['pointerdown', 'pointermove']) $('#mapartImagePreview')?.addEventListener(type, handleMapartImageDrag);
 $('#mapartImagePreview')?.addEventListener('keydown', handleMapartImageKey);

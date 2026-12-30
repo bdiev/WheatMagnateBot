@@ -142,6 +142,16 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   const grey = new Uint8ClampedArray(128 * 128 * 4).fill(120);
   for (const dither of ['none', 'smooth', 'pattern']) assert.ok(matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither }).every(color => color === 0 || color === 15));
   const cells = matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither: 'smooth' });
+  // Black and white: colours become the grey that looks as bright, and only greys are used
+  const greys = [0, 7, 8, 15];
+  const flat = color => { const out = new Uint8ClampedArray(64 * 64 * 4); for (let at = 0; at < out.length; at += 4) out.set([...color, 255], at); return out; };
+  const shade = (color, dither) => {
+    const own = matchCarpets(flat(color), 64, 64, { palette, allowed: greys, dither, grey: true });
+    assert.ok(own.every(cell => greys.includes(cell)));
+    return own.reduce((sum, cell) => sum + palette[cell][0], 0) / own.length;
+  };
+  for (const dither of ['none', 'smooth', 'pattern']) assert.ok(shade([255, 255, 0], dither) > shade([255, 0, 0], dither) && shade([255, 0, 0], dither) > shade([0, 0, 90], dither), dither);
+  for (const own of [100, 180]) assert.ok(Math.abs(shade([own, own, own], 'smooth') - own) < 3, 'a grey keeps its brightness');
   // What hides in the shadows of a dark picture is still there in carpets
   const night = new Uint8ClampedArray(128 * 128 * 4);
   for (let index = 0; index < 128 * 128; index += 1) {
