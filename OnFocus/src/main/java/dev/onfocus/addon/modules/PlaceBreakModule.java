@@ -21,6 +21,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
@@ -618,8 +619,17 @@ public abstract class PlaceBreakModule extends Module {
     protected boolean canWork() {
         return mc.interactionManager != null && mc.getCameraEntity() == mc.player && mc.player.isAlive()
             && !mc.player.isSpectator() && !mc.player.hasVehicle() && !mc.player.isUsingItem()
-            && mc.player.getAbilities().allowModifyWorld && !(mc.currentScreen instanceof HandledScreen)
+            && mc.player.getAbilities().allowModifyWorld && screenAllowsWork()
             && !mc.options.attackKey.isPressed() && !mc.options.useKey.isPressed();
+    }
+
+    /**
+     * The player's own inventory may stay open, but not with a stack on the cursor: it might be the
+     * tool or the last items to place, which would look like they ran out.
+     */
+    private boolean screenAllowsWork() {
+        if (mc.currentScreen instanceof InventoryScreen) return mc.player.playerScreenHandler.getCursorStack().isEmpty();
+        return !(mc.currentScreen instanceof HandledScreen);
     }
 
     /** Runs right after the look was sent. */

@@ -221,6 +221,11 @@ public class AutoEat extends Module {
         return eating;
     }
 
+    /** The game has just released the keys because a screen opened or closed: keep the bite going. */
+    public void onScreenChanged() {
+        if (eating && mc.player != null) setPressed(true);
+    }
+
     /** Eating, or still holding pulled food that has to go back - other modules shouldn't move items now. */
     public boolean isBusy() {
         return eating || swapSource != -1;

@@ -1,5 +1,6 @@
 package dev.onfocus.addon.mixin;
 
+import dev.onfocus.addon.modules.AutoEat;
 import dev.onfocus.addon.modules.StayFocused;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.MinecraftClient;
@@ -7,7 +8,9 @@ import net.minecraft.client.Mouse;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Forces the {@code focused} argument of {@link MinecraftClient#onWindowFocusChanged(boolean)}
@@ -20,6 +23,17 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 public class MinecraftClientMixin {
     @Shadow
     private Mouse mouse;
+
+    /**
+     * Opening a screen releases every key, and the same tick then sees the use key up and drops the
+     * bite {@link AutoEat} is in the middle of. Closing one re-reads the keys. Hold it again at once.
+     */
+    @Inject(method = "setScreen", at = @At("RETURN"))
+    private void onScreenChanged(CallbackInfo info) {
+        Modules modules = Modules.get();
+        AutoEat eat = modules == null ? null : modules.get(AutoEat.class);
+        if (eat != null) eat.onScreenChanged();
+    }
 
     @ModifyVariable(method = "onWindowFocusChanged", at = @At("HEAD"), argsOnly = true)
     private boolean onWindowFocusChanged(boolean focused) {
