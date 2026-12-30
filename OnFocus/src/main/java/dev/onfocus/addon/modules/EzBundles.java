@@ -52,7 +52,7 @@ public class EzBundles extends Module {
     private double lastX, lastY;
 
     public EzBundles() {
-        super(OnFocusAddon.CATEGORY, "ez-bundles", "Sweep over items with a bundle on the cursor to put them in (left button) or over empty slots to take them out (right button). Ctrl + left click collects every stack of one item, Ctrl + right click on an empty slot takes everything out.");
+        super(OnFocusAddon.WORK, "ez-bundles", "Sweep over items with a bundle on the cursor to put them in (left button) or over empty slots to take them out (right button). Ctrl + left click collects every stack of one item, Ctrl + right click on an empty slot takes everything out.");
     }
 
     @Override

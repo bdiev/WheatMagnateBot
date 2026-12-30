@@ -218,7 +218,7 @@ public class BookBuyer extends Module {
     private boolean checkTold;
 
     public BookBuyer() {
-        super(OnFocusAddon.CATEGORY, "book-buyer", "Stand on a barrel next to a librarian: buys the enchanted books the barrel is short of and puts them in it. Emeralds are taken from your inventory. Remembers the barrels, and highlights the ones Chest Tracker says are not full.");
+        super(OnFocusAddon.WORK, "book-buyer", "Stand on a barrel next to a librarian: buys the enchanted books the barrel is short of and puts them in it. Emeralds are taken from your inventory. Remembers the barrels, and highlights the ones Chest Tracker says are not full.");
     }
 
     @Override
@@ -933,7 +933,7 @@ public class BookBuyer extends Module {
 
     private void report(int have) {
         String name = bookName(wanted);
-        if (have > countBefore) info("Bought (highlight)%d(default) %s: the barrel holds %d of %d.", have - countBefore, name, have, target.get());
+        if (have > countBefore) Notices.progress(this, "Bought (highlight)%d(default) %s: the barrel holds %d of %d.", have - countBefore, name, have, target.get());
         else if (have >= target.get()) info("%s: the barrel already holds %d of %d.", name, have, target.get());
         else if (reason == null) info("%s: the barrel holds %d of %d and has no free slot.", name, have, target.get());
         if (have < target.get() && reason != null) warning("%s: %d still missing, %s.", name, target.get() - have, reason);

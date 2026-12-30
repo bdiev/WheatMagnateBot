@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Theme;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.util.math.MatrixStack;
@@ -31,18 +32,6 @@ class PearlBaseScreen extends Screen {
     private static final int TEXT_LEFT = 30;
     private static final int PEARL_SPACE = 28;
     private static final long OPEN_MS = 140;
-
-    private static final int PANEL = 0xFF120F1A;
-    private static final int PANEL_BORDER = 0xFF3B2F55;
-    private static final int LINE = 0xFF2A2240;
-    private static final int CARD = 0xFF1C1828;
-    private static final int CARD_HOVER = 0xFF2A243C;
-    private static final int CARD_SELECTED = 0xFF17473F;
-    private static final int ACCENT = 0xFF3FE0B8;
-    private static final int KEY = 0xFF322A48;
-    private static final int KEY_SHADE = 0xFF0C0A12;
-    private static final int TEXT = 0xFFF2F0F8;
-    private static final int TEXT_DIM = 0xFF9A93AD;
 
     private final PearlLoad module;
     private final List<PearlLoad.Base> bases;
@@ -182,56 +171,49 @@ class PearlBaseScreen extends Screen {
 
         int right = left + panelWidth;
         int bottom = top + panelHeight();
-        rounded(context, left - 1, top - 1, right + 1, bottom + 1, PANEL_BORDER);
-        rounded(context, left, top, right, bottom, PANEL);
+        Theme.rounded(context, left - 1, top - 1, right + 1, bottom + 1, Theme.PANEL_BORDER);
+        Theme.rounded(context, left, top, right, bottom, Theme.PANEL);
 
         context.drawItem(PEARL, left + PADDING, top + PADDING - 1);
-        context.drawTextWithShadow(textRenderer, title, left + PADDING + 22, top + PADDING + 3, TEXT);
+        context.drawTextWithShadow(textRenderer, title, left + PADDING + 22, top + PADDING + 3, Theme.TEXT);
 
         int hovered = rowAt(mouseX, mouseY);
         int cardLeft = left + PADDING;
         int cardRight = right - PADDING;
         for (int i = 0; i < bases.size(); i++) {
             int y = cardsTop() + i * CARD_STEP;
-            rounded(context, cardLeft, y, cardRight, y + CARD_HEIGHT, i == hovered ? CARD_HOVER : CARD);
+            Theme.rounded(context, cardLeft, y, cardRight, y + CARD_HEIGHT, i == hovered ? Theme.CARD_HOVER : Theme.CARD);
         }
         int selectionY = cardsTop() + Math.round(shownSelection * CARD_STEP);
-        rounded(context, cardLeft, selectionY, cardRight, selectionY + CARD_HEIGHT, CARD_SELECTED);
-        context.fill(cardLeft, selectionY + 1, cardLeft + 2, selectionY + CARD_HEIGHT - 1, ACCENT);
+        Theme.rounded(context, cardLeft, selectionY, cardRight, selectionY + CARD_HEIGHT, Theme.CARD_SELECTED);
+        context.fill(cardLeft, selectionY + 1, cardLeft + 2, selectionY + CARD_HEIGHT - 1, Theme.ACCENT);
 
         for (int i = 0; i < bases.size(); i++) {
             int y = cardsTop() + i * CARD_STEP;
             PearlLoad.Base base = bases.get(i);
-            if (i < 9) key(context, String.valueOf(i + 1), cardLeft + 8, y + (CARD_HEIGHT - KEY_SIZE) / 2, i == selected ? ACCENT : TEXT);
-            context.drawTextWithShadow(textRenderer, base.word(), cardLeft + TEXT_LEFT, y + 5, TEXT);
-            context.drawText(textRenderer, base.loader(), cardLeft + TEXT_LEFT, y + 16, TEXT_DIM, false);
+            if (i < 9) key(context, String.valueOf(i + 1), cardLeft + 8, y + (CARD_HEIGHT - KEY_SIZE) / 2, i == selected ? Theme.ACCENT : Theme.TEXT);
+            context.drawTextWithShadow(textRenderer, base.word(), cardLeft + TEXT_LEFT, y + 5, Theme.TEXT);
+            context.drawText(textRenderer, base.loader(), cardLeft + TEXT_LEFT, y + 16, Theme.TEXT_DIM, false);
             if (i == selected) context.drawItem(PEARL, cardRight - 22, y + (CARD_HEIGHT - 16) / 2);
         }
 
         int lineY = cardsTop() + bases.size() * CARD_STEP + 2;
-        context.fill(cardLeft, lineY, cardRight, lineY + 1, LINE);
+        context.fill(cardLeft, lineY, cardRight, lineY + 1, Theme.LINE);
         int footerY = lineY + 6;
-        key(context, bindName(), cardLeft, footerY, TEXT);
-        context.drawText(textRenderer, "Load", cardLeft + keyWidth(bindName()) + 5, footerY + 3, TEXT_DIM, false);
+        key(context, bindName(), cardLeft, footerY, Theme.TEXT);
+        context.drawText(textRenderer, "Load", cardLeft + keyWidth(bindName()) + 5, footerY + 3, Theme.TEXT_DIM, false);
         int escLeft = cardRight - keyWidth("Esc");
-        key(context, "Esc", escLeft, footerY, TEXT);
-        context.drawText(textRenderer, "Close", escLeft - 5 - textRenderer.getWidth("Close"), footerY + 3, TEXT_DIM, false);
+        key(context, "Esc", escLeft, footerY, Theme.TEXT);
+        context.drawText(textRenderer, "Close", escLeft - 5 - textRenderer.getWidth("Close"), footerY + 3, Theme.TEXT_DIM, false);
         matrices.pop();
     }
 
     /** A keyboard key with its name, {@link #KEY_SIZE} high. */
     private void key(DrawContext context, String name, int x, int y, int color) {
         int w = keyWidth(name);
-        rounded(context, x, y + 1, x + w, y + KEY_SIZE + 1, KEY_SHADE);
-        rounded(context, x, y, x + w, y + KEY_SIZE - 1, KEY);
+        Theme.rounded(context, x, y + 1, x + w, y + KEY_SIZE + 1, Theme.KEY_SHADE);
+        Theme.rounded(context, x, y, x + w, y + KEY_SIZE - 1, Theme.KEY);
         context.drawText(textRenderer, name, x + (w - textRenderer.getWidth(name) + 1) / 2, y + 3, color, false);
-    }
-
-    /** A filled rectangle without its corner pixels. */
-    private static void rounded(DrawContext context, int x1, int y1, int x2, int y2, int color) {
-        context.fill(x1 + 1, y1, x2 - 1, y1 + 1, color);
-        context.fill(x1, y1 + 1, x2, y2 - 1, color);
-        context.fill(x1 + 1, y2 - 1, x2 - 1, y2, color);
     }
 
     /** The world stays in view: no blur or dimming. */

@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.maps.MapCache;
@@ -111,7 +112,7 @@ public class MapPreview extends Module {
     private int heldTicks;
 
     public MapPreview() {
-        super(OnFocusAddon.CATEGORY, "map-preview", "Shows the picture of filled maps in inventory slots instead of the plain map icon.");
+        super(OnFocusAddon.MAPS, "map-preview", "Shows the picture of filled maps in inventory slots instead of the plain map icon.");
     }
 
     @Override
@@ -135,11 +136,11 @@ public class MapPreview extends Module {
         if (holding) {
             heldTicks++;
             boolean loaded = FilledMapItem.getMapState(new MapIdComponent(holdMapId), mc.world) != null;
-            if (loaded || heldTicks >= holdTicks.get()) release();
+            if ((loaded || heldTicks >= holdTicks.get()) && InventoryLock.claim(this, InventoryLock.WORK)) release();
             return;
         }
 
-        if (!autoLoad.get() || mc.player.isUsingItem()) return;
+        if (!autoLoad.get() || mc.player.isUsingItem() || !InventoryLock.available(this, InventoryLock.WORK)) return;
         // Until the kept pictures are listed, any map might be one of them
         if (remember.get() && !cache.ready()) return;
         // The creative inventory's slots don't map onto real server slots
@@ -174,6 +175,7 @@ public class MapPreview extends Module {
             // Already in hand: the server is sending it anyway
             if (hotbarIndex == selected) continue;
 
+            InventoryLock.claim(this, InventoryLock.WORK);
             tried.add(id.id());
             holdMapId = id.id();
             holdSyncId = handler.syncId;

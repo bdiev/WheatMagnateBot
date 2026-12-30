@@ -55,7 +55,7 @@ public class NametagZones extends Module {
     private final List<Zone> zones = new ArrayList<>();
 
     public NametagZones() {
-        super(OnFocusAddon.CATEGORY, "nametag-zones", "Hides Meteor's nametags of everything inside the zones you add, for example at a farm full of dropped items.");
+        super(OnFocusAddon.MISC, "nametag-zones", "Hides Meteor's nametags of everything inside the zones you add, for example at a farm full of dropped items.");
     }
 
     /** Takes out of the list everything that is inside a zone of this server and dimension. */

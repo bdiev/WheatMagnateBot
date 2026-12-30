@@ -1,6 +1,8 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import dev.onfocus.addon.maps.MapMatcher;
 import it.unimi.dsi.fastutil.ints.Int2LongMap;
 import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
@@ -84,7 +86,7 @@ import java.util.List;
  * with the loaded world around you; bundled maps the client has no picture of are taken out a few
  * at a time for the server to send it.
  */
-public class MapPainter extends Module {
+public class MapPainter extends Module implements ModuleStatus.Source {
     public enum Mode { Draw, Update }
     public enum HandMode { MainHand, Offhand }
     public enum Order { Rows, Nearest }
@@ -380,7 +382,7 @@ public class MapPainter extends Module {
     private final Color color = new Color();
 
     public MapPainter() {
-        super(OnFocusAddon.CATEGORY, "map-painter", "Draws new maps over an area (or updates the maps you carry): in every cell it holds the map until drawn and puts it into a bundle. Shows what's done and where to fly next.");
+        super(OnFocusAddon.MAPS, "map-painter", "Draws new maps over an area (or updates the maps you carry): in every cell it holds the map until drawn and puts it into a bundle. Shows what's done and where to fly next.");
     }
 
     private boolean updating() {
@@ -451,8 +453,12 @@ public class MapPainter extends Module {
         if (!selecting && phase == Phase.IDLE && total() > 0 && finishedCount() == total() && (!updating() || unknown.isEmpty())) {
             if (updating()) {
                 info("All (highlight)%d map(s)(default) you carry are updated - turning off.", total());
+                Notices.done(this, "All " + total() + " maps are updated.");
                 updated.clear();
-            } else info("All (highlight)%d maps(default) of the area are drawn - turning off.", total());
+            } else {
+                info("All (highlight)%d maps(default) of the area are drawn - turning off.", total());
+                Notices.done(this, "All " + total() + " maps of the area are drawn.");
+            }
             toggle();
             return;
         }
@@ -464,6 +470,7 @@ public class MapPainter extends Module {
         warnedNothing = false;
         // Inventory clicks need the player's own screen; something else moving items waits too
         if (!canClick() || mc.player.isUsingItem()) return;
+        if (!InventoryLock.available(this, InventoryLock.WORK)) return; // eating, or a totem swap this tick
         if (Modules.get().isActive(MapArtCopier.class) || Modules.get().isActive(MapArtSorter.class)) return;
 
         long cell = cellAt(mc.player.getX(), mc.player.getZ());
@@ -534,7 +541,10 @@ public class MapPainter extends Module {
         }
         int empty = findInventory(s -> s.isOf(Items.MAP));
         if (empty == -1) {
-            if (!warnedNoMaps) warning("No empty maps in your inventory.");
+            if (!warnedNoMaps) {
+                warning("No empty maps in your inventory.");
+                Notices.stuck(this, "No empty maps in your inventory.");
+            }
             warnedNoMaps = true;
             return;
         }
@@ -624,7 +634,7 @@ public class MapPainter extends Module {
         forgetMap(jobMap);
         save();
         long left = total() - finishedCount();
-        if (blank == 0) info("Map drawn (highlight)%d/%d(default), %d left.", finishedCount(), total(), left);
+        if (blank == 0) Notices.progress(this, "Map drawn (highlight)%d/%d(default), %d left.", finishedCount(), total(), left);
         else warning("Map counted as drawn at %d%% - it stopped changing. %d/%d, %d left.", progress, finishedCount(), total(), left);
         finishJob();
     }
@@ -644,7 +654,7 @@ public class MapPainter extends Module {
         if (heldNear < updateSeconds.get() * 20 || ticks - lastChange < 20) return;
 
         updated.add(cell);
-        info("Map updated (highlight)%d/%d(default), %d left.", finishedCount(), total(), total() - finishedCount());
+        Notices.progress(this, "Map updated (highlight)%d/%d(default), %d left.", finishedCount(), total(), total() - finishedCount());
         finishJob();
     }
 
@@ -888,6 +898,7 @@ public class MapPainter extends Module {
     }
 
     private void click(int slot, int button, SlotActionType action) {
+        InventoryLock.claim(this, InventoryLock.WORK);
         mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, slot, button, action, mc.player);
     }
 
@@ -1301,6 +1312,14 @@ public class MapPainter extends Module {
     /** Text under the area lines up with its left edge, or with its right one in a right corner. */
     private int textX(String text, int x0, int size, boolean right) {
         return right ? x0 + size - mc.textRenderer.getWidth(text) : x0;
+    }
+
+    @Override
+    public ModuleStatus status() {
+        if (mc.player == null) return null;
+        if (selecting) return ModuleStatus.of("selecting the area");
+        String pause = !canClick() ? "a container is open" : phase == Phase.HOLDING ? null : warnedNoMaps ? "no empty maps" : warnedFull ? "the inventory is full" : warnedNothing ? "no maps to update" : null;
+        return ModuleStatus.of(finishedCount(), total(), pause);
     }
 
     @Override

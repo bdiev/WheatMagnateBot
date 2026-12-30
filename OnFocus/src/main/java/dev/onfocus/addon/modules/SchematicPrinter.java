@@ -4,6 +4,8 @@ import dev.onfocus.addon.CursorGuard;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
+import dev.onfocus.addon.work.Hands;
 import dev.onfocus.addon.mixin.BlockItemInvoker;
 import fi.dy.masa.litematica.data.DataManager;
 import fi.dy.masa.litematica.world.SchematicWorldHandler;
@@ -84,7 +86,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /** Builds the nearby part of a Litematica placement using normal block interactions. */
-public class SchematicPrinter extends Module {
+public class SchematicPrinter extends Module implements ModuleStatus.Source {
     private static final double[] FACE_SAMPLES = {0.5, 0.2, 0.8};
     private static final double FACE_EPSILON = 0.001;
     private static final int SEARCH_INTERVAL = 2;
@@ -214,7 +216,7 @@ public class SchematicPrinter extends Module {
     private long rotationRequestedAt;
 
     public SchematicPrinter() {
-        super(OnFocusAddon.CATEGORY, "schematic-printer", "Places nearby blocks from an enabled Litematica placement.");
+        super(OnFocusAddon.WORK, "schematic-printer", "Places nearby blocks from an enabled Litematica placement.");
     }
 
     @Override
@@ -231,6 +233,13 @@ public class SchematicPrinter extends Module {
     public void onDeactivate() {
         finishDiagnostics("disabled", System.nanoTime());
         reset();
+    }
+
+    @Override
+    public ModuleStatus status() {
+        if (mc.player == null) return null;
+        String pause = mc.currentScreen != null ? "a screen is open" : Hands.pauseReason();
+        return new ModuleStatus(confirmed + " placed", -1, pause);
     }
 
     @Override

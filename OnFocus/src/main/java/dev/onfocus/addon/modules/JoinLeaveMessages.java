@@ -78,7 +78,7 @@ public class JoinLeaveMessages extends Module {
     );
 
     public JoinLeaveMessages() {
-        super(OnFocusAddon.CATEGORY, "join-leave-messages", "Toggles join/leave chat messages for chosen players.");
+        super(OnFocusAddon.MISC, "join-leave-messages", "Toggles join/leave chat messages for chosen players.");
     }
 
     @EventHandler

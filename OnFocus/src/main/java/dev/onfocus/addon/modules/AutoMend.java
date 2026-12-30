@@ -2,6 +2,7 @@ package dev.onfocus.addon.modules;
 
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import meteordevelopment.meteorclient.events.world.PlaySoundEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
@@ -48,7 +49,7 @@ import java.util.List;
  * within 5 blocks of the spot instead of during the run. The module only turns itself off when no
  * farm is saved.
  */
-public class AutoMend extends Module {
+public class AutoMend extends Module implements ModuleStatus.Source {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgSounds = settings.createGroup("Sounds");
 
@@ -134,7 +135,7 @@ public class AutoMend extends Module {
     private boolean playingDoneSound;
 
     public AutoMend() {
-        super(OnFocusAddon.CATEGORY, "auto-mend", "Swaps every damaged Mending item into your hand one by one until all of them are repaired, then puts everything back where it was.");
+        super(OnFocusAddon.SURVIVAL, "auto-mend", "Swaps every damaged Mending item into your hand one by one until all of them are repaired, then puts everything back where it was.");
     }
 
     @Override
@@ -384,6 +385,12 @@ public class AutoMend extends Module {
 
     private static boolean needsMending(ItemStack stack) {
         return !stack.isEmpty() && stack.isDamaged() && Utils.hasEnchantment(stack, Enchantments.MENDING);
+    }
+
+    @Override
+    public ModuleStatus status() {
+        if (mc.player == null || !running) return null;
+        return ModuleStatus.of(getInfoString() == null ? "done" : getInfoString());
     }
 
     @Override

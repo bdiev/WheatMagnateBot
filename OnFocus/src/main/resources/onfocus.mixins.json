@@ -5,6 +5,7 @@
   "client": [
     "AutoReplenishMixin",
     "BlockItemInvoker",
+    "CategoryLayoutMixin",
     "ClientPlayerEntityMixin",
     "ConnectScreenMixin",
     "DrawContextMixin",

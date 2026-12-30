@@ -107,7 +107,7 @@ public class ElytraKeeper extends Module {
     private boolean warnedLow, warnedEmpty;
 
     public ElytraKeeper() {
-        super(OnFocusAddon.CATEGORY, "elytra-keeper", "Keeps you gliding: swaps in spare elytras, reopens the elytra if gliding stops mid-air, warns before the last one runs out.");
+        super(OnFocusAddon.TRAVEL, "elytra-keeper", "Keeps you gliding: swaps in spare elytras, reopens the elytra if gliding stops mid-air, warns before the last one runs out.");
     }
 
     @Override
@@ -282,7 +282,7 @@ public class ElytraKeeper extends Module {
             mc.interactionManager.clickSlot(sync, best, hotbar, SlotActionType.SWAP, mc.player);         // worn back, hotbar item back
         }
         swapCooldown = SWAP_COOLDOWN_TICKS;
-        info("Swapped elytra (highlight)(%d durability)(default), (highlight)%d(default) spare left.", durability, spares - 1);
+        Notices.progress(this, "Swapped elytra (highlight)(%d durability)(default), (highlight)%d(default) spare left.", durability, spares - 1);
     }
 
     private void warnIfLastElytra() {
@@ -303,10 +303,12 @@ public class ElytraKeeper extends Module {
         if (!warnedEmpty && secondsLeft <= 0) {
             warnedEmpty = true;
             error("Elytra is worn out and there's no spare - you're falling!");
+            Notices.danger(this, "Elytra is worn out and there's no spare!");
             alarm();
         } else if (!warnedLow && lowWarning.get() > 0 && secondsLeft <= lowWarning.get()) {
             warnedLow = true;
             warning("Last elytra: about (highlight)%d(default) seconds of flight left. Time to land.", secondsLeft);
+            Notices.danger(this, "Last elytra: about " + secondsLeft + " s of flight left. Time to land.");
             alarm();
         }
     }

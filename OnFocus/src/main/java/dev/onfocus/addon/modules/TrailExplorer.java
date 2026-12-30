@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.baritone.BaritoneElytraBridge;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
@@ -237,7 +238,7 @@ public class TrailExplorer extends Module {
     private volatile int classificationEpoch;
 
     public TrailExplorer() {
-        super(OnFocusAddon.CATEGORY, "trail-explorer", "Flies, walks, or elytra-cruises along the border between old and new chunks, dropping waypoints as it goes.");
+        super(OnFocusAddon.TRAVEL, "trail-explorer", "Flies, walks, or elytra-cruises along the border between old and new chunks, dropping waypoints as it goes.");
     }
 
     /** Plain-text line to OnFocus's log file (latest.log), regardless of the notify setting. */
@@ -454,10 +455,11 @@ public class TrailExplorer extends Module {
 
             if (mc.player.isGliding()) {
                 log("Takeoff: elytra open after %d ticks", takeoffTicks);
-                useFirework();
+                boolean free = InventoryLock.claim(this, InventoryLock.ARMOR);
+                if (free) useFirework();
                 takeoffTicks = 0;
                 elytraClimbing = true;
-                elytraClimbFireworkCooldown = 20;
+                elytraClimbFireworkCooldown = free ? 20 : 0;
                 return;
             }
         } else if (takeoffTicks % 5 == 1) {
@@ -512,8 +514,11 @@ public class TrailExplorer extends Module {
             return;
         }
 
-        useFirework();
-        elytraClimbFireworkCooldown = 20;
+        // Eating or a totem swap comes first: tried again next tick
+        if (InventoryLock.claim(this, InventoryLock.ARMOR)) {
+            useFirework();
+            elytraClimbFireworkCooldown = 20;
+        }
     }
 
     private void useFirework() {

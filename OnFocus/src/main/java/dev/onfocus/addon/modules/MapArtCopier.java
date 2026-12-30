@@ -1,6 +1,8 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
@@ -36,7 +38,7 @@ import java.util.function.Predicate;
  * into the first grid slot, picked up alone and clicked onto the bundle. Crafting results come
  * from the server, so every craft waits for the result slot to fill before taking it.
  */
-public class MapArtCopier extends Module {
+public class MapArtCopier extends Module implements ModuleStatus.Source {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
     private final Setting<Boolean> fillBundles = sgGeneral.add(new BoolSetting.Builder()
@@ -108,7 +110,7 @@ public class MapArtCopier extends Module {
     private long ticks;
 
     public MapArtCopier() {
-        super(OnFocusAddon.CATEGORY, "map-art-copier", "Copies every map in your inventory with empty maps and puts the original and each copy of the art into its own bundle.");
+        super(OnFocusAddon.MAPS, "map-art-copier", "Copies every map in your inventory with empty maps and puts the original and each copy of the art into its own bundle.");
     }
 
     @Override
@@ -229,6 +231,7 @@ public class MapArtCopier extends Module {
             return;
         }
 
+        if (!InventoryLock.available(this, InventoryLock.WORK)) return; // another module is using the inventory: next tick
         clicks = 0;
         while (running && clicks < clicksPerTick.get()) {
             if (!step()) break;
@@ -421,6 +424,7 @@ public class MapArtCopier extends Module {
     }
 
     private void click(int slot, int button, SlotActionType action) {
+        InventoryLock.claim(this, InventoryLock.WORK);
         mc.interactionManager.clickSlot(handler.syncId, slot, button, action, mc.player);
         clicks++;
     }
@@ -452,6 +456,11 @@ public class MapArtCopier extends Module {
         if (!(stack.getItem() instanceof BundleItem)) return false;
         BundleContentsComponent contents = stack.get(DataComponentTypes.BUNDLE_CONTENTS);
         return contents != null && contents.isEmpty();
+    }
+
+    @Override
+    public ModuleStatus status() {
+        return running ? ModuleStatus.of(mapsDone, mapCount, null) : null;
     }
 
     @Override

@@ -336,7 +336,7 @@ public class ElytraControl extends Module {
     private int verticalScaleTicks;
 
     public ElytraControl() {
-        super(OnFocusAddon.CATEGORY, "elytra-control", "Elytra flight like RusherHack's Control mode - set speed, no fireworks - that can avoid wearing the elytra down.");
+        super(OnFocusAddon.TRAVEL, "elytra-control", "Elytra flight like RusherHack's Control mode - set speed, no fireworks - that can avoid wearing the elytra down.");
     }
 
     /** Whether flying with this module costs no elytra durability. */

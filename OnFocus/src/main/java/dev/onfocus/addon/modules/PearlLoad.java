@@ -270,7 +270,7 @@ public class PearlLoad extends Module {
     private volatile long hideUntil;
 
     public PearlLoad() {
-        super(OnFocusAddon.CATEGORY, "pearl-load", "First press picks a base and whispers its word to WheatMagnate; once that base's loader is ready, the second press whispers \"yes\" to it. After the teleport it hands you one pearl from the nearest chest.");
+        super(OnFocusAddon.TRAVEL, "pearl-load", "First press picks a base and whispers its word to WheatMagnate; once that base's loader is ready, the second press whispers \"yes\" to it. After the teleport it hands you one pearl from the nearest chest.");
         MeteorClient.EVENT_BUS.subscribe(new AfterLoadListener());
     }
 

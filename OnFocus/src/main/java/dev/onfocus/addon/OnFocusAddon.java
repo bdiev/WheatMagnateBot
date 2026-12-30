@@ -41,16 +41,25 @@ import dev.onfocus.addon.modules.StayFocused;
 import dev.onfocus.addon.modules.TrailExplorer;
 import dev.onfocus.addon.modules.WhisperNotifier;
 import dev.onfocus.addon.modules.WitherAura;
+import dev.onfocus.addon.modules.Notices;
+import dev.onfocus.addon.hud.WorkHud;
 import dev.onfocus.addon.settings.OrderedItemListSetting;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.commands.Commands;
 import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.systems.hud.Hud;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import org.slf4j.Logger;
 
 public class OnFocusAddon extends MeteorAddon {
     public static final Logger LOG = LogUtils.getLogger();
-    public static final Category CATEGORY = new Category("bdiev_");
+    public static final Category MAPS = new Category("bdiev_ Maps", new ItemStack(Items.FILLED_MAP));
+    public static final Category WORK = new Category("bdiev_ Work", new ItemStack(Items.DIAMOND_PICKAXE));
+    public static final Category SURVIVAL = new Category("bdiev_ Survival", new ItemStack(Items.TOTEM_OF_UNDYING));
+    public static final Category TRAVEL = new Category("bdiev_ Travel", new ItemStack(Items.ELYTRA));
+    public static final Category MISC = new Category("bdiev_ Misc", new ItemStack(Items.BELL));
 
     @Override
     public void onInitialize() {
@@ -92,6 +101,8 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new NametagZones());
         Modules.get().add(new AutoTotem());
         Modules.get().add(new WitherAura());
+        Modules.get().add(new Notices());
+        Hud.get().register(WorkHud.INFO);
         // Always on: its toggle only turns it on, so a saved "off" can't turn it off either
         SetShulker setShulker = new SetShulker();
         Modules.get().add(setShulker);
@@ -110,7 +121,11 @@ public class OnFocusAddon extends MeteorAddon {
 
     @Override
     public void onRegisterCategories() {
-        Modules.registerCategory(CATEGORY);
+        Modules.registerCategory(MAPS);
+        Modules.registerCategory(WORK);
+        Modules.registerCategory(SURVIVAL);
+        Modules.registerCategory(TRAVEL);
+        Modules.registerCategory(MISC);
     }
 
     @Override

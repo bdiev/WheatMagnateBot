@@ -1,22 +1,17 @@
 package dev.onfocus.addon.modules;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import dev.onfocus.addon.explore.BaseClues;
 import dev.onfocus.addon.explore.Banners;
 import dev.onfocus.addon.explore.ChunkGrid;
 import dev.onfocus.addon.explore.DeferredChunks;
 import dev.onfocus.addon.explore.WithheldChunks;
-import dev.onfocus.addon.explore.FreshChunks;
 import dev.onfocus.addon.explore.PendingReach;
-import dev.onfocus.addon.explore.ReachStability;
 import dev.onfocus.addon.explore.ProgressEta;
 import dev.onfocus.addon.explore.SteadyEta;
-import dev.onfocus.addon.explore.FindNames;
-import dev.onfocus.addon.explore.SessionRefresh;
 import dev.onfocus.addon.explore.ContourPlanner;
 import dev.onfocus.addon.explore.Coverage;
 import dev.onfocus.addon.explore.CoveragePlanner;
@@ -31,7 +26,6 @@ import dev.onfocus.addon.explore.ItemDetails;
 import dev.onfocus.addon.explore.ExplorerDiagnostics;
 import dev.onfocus.addon.explore.MapSync;
 import dev.onfocus.addon.explore.MarkerDeletions;
-import dev.onfocus.addon.explore.NearestPoints;
 import dev.onfocus.addon.explore.NorthExit;
 import dev.onfocus.addon.explore.SafetyRetry;
 import dev.onfocus.addon.explore.ShareClient;
@@ -41,18 +35,15 @@ import dev.onfocus.addon.explore.SiteCommands;
 import dev.onfocus.addon.explore.SiteSync;
 import dev.onfocus.addon.explore.Territories;
 import dev.onfocus.addon.explore.Territories.Territory;
-import dev.onfocus.addon.explore.VisitedFavorites;
 import dev.onfocus.addon.explore.WaypointFollower;
 import dev.onfocus.addon.explore.WaypointFollower.Point;
 import dev.onfocus.addon.settings.OrderedItemListSetting;
-import dev.onfocus.addon.xaero.XaeroMapFolders;
 import dev.onfocus.addon.xaero.StaleRegions;
 import dev.onfocus.addon.xaero.XaeroMappedChunkScan;
 import dev.onfocus.addon.xaero.XaeroWaypoints;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -78,102 +69,51 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import meteordevelopment.meteorclient.systems.waypoints.Waypoint;
-import meteordevelopment.meteorclient.systems.waypoints.Waypoints;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
-import meteordevelopment.meteorclient.utils.network.Http;
-import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
-import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import meteordevelopment.meteorclient.utils.world.Dimension;
 import meteordevelopment.orbit.EventHandler;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.AbstractBannerBlock;
 import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.block.ChestBlock;
 import net.minecraft.block.ShulkerBoxBlock;
-import net.minecraft.block.entity.BannerBlockEntity;
-import net.minecraft.block.entity.BlockEntity;
-import net.minecraft.block.entity.SignBlockEntity;
-import net.minecraft.block.entity.SignText;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
 import net.minecraft.client.gui.screen.ReconfiguringScreen;
 import net.minecraft.client.gui.screen.DownloadingTerrainScreen;
-import net.minecraft.client.gui.screen.NoticeScreen;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.screen.TitleScreen;
-import net.minecraft.client.toast.SystemToast;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
-import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.network.PlayerListEntry;
-import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
-import net.minecraft.client.option.ServerList;
-import net.minecraft.block.enums.ChestType;
-import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityStatuses;
 import net.minecraft.network.packet.s2c.play.DeathMessageS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.entity.ItemEntity;
-import net.minecraft.entity.EquipmentSlot;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.passive.CatEntity;
-import net.minecraft.entity.passive.TameableEntity;
-import net.minecraft.entity.passive.WolfEntity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.nbt.NbtCompound;
-import net.minecraft.nbt.NbtElement;
-import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.NbtList;
-import net.minecraft.nbt.NbtSizeTracker;
-import net.minecraft.nbt.NbtString;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
-import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
-import net.minecraft.util.math.ChunkSectionPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
-import net.minecraft.world.chunk.ChunkSection;
-import net.minecraft.world.chunk.WorldChunk;
 
 import java.io.IOException;
-import java.lang.management.GarbageCollectorMXBean;
-import java.lang.management.ManagementFactory;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
-import java.lang.reflect.RecordComponent;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -182,16 +122,9 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -281,38 +214,38 @@ import java.util.function.Predicate;
  * the cutoff) it comes back by itself after a pause, longer each time in a row. Danger - low health, fire,
  * a totem pop, death, a fall near the ground, no usable elytra - keeps it off the server.
  */
-public class AreaExplorer extends Module {
-    private static final int MAX_MEASURED_RADIUS = 32;
-    private static final int SCAN_TIMEOUT_TICKS = 600;
+public class AreaExplorer extends Module implements ModuleStatus.Source {
+    final ExplorerMarkers markerWork = new ExplorerMarkers(this);
+    final ExplorerFinds findWork = new ExplorerFinds(this);
+    final ExplorerShare shareWork = new ExplorerShare(this);
+    final ExplorerSite siteWork = new ExplorerSite(this);
+    final ExplorerReturn returnWork = new ExplorerReturn(this);
+    final ExplorerSession sessionWork = new ExplorerSession(this);
+    final ExplorerReports reportWork = new ExplorerReports(this);
+    final ExplorerSectors sectorTour = new ExplorerSectors(this);
+    final ExplorerStrips stripWork = new ExplorerStrips(this);
+    final ExplorerCleanup cleanupWork = new ExplorerCleanup(this);
+    final ExplorerEstimate estimateWork = new ExplorerEstimate(this);
+
+    static final int MAX_MEASURED_RADIUS = 32;
+    static final int SCAN_TIMEOUT_TICKS = 600;
     /** Map regions (32 chunks) each side of where the sweep starts read before setting off; the rest is read in flight. */
     private static final int NEAR_REGIONS = 2;
     /** How often chunks around the player are checked against the map. */
     private static final int MAP_CHECK_INTERVAL_TICKS = 20;
     /** Chunks past the view distance checked too: the map draws with a delay, by then we've moved on. */
     private static final int MAP_CHECK_EXTRA = 8;
-    /** Time the map gets to draw the last chunks after a pass, before gaps are looked for. */
-    private static final int SETTLE_TICKS = 100;
-    private static final int SETTLE_TICKS_NO_MAP = 20;
     /** How often the part of the current strip flown so far gets measured. */
     private static final int MEASURE_INTERVAL_TICKS = 100;
-    /** Chunks behind the player left out of that, as the map may not have caught up there yet... */
-    private static final int REACH_SAMPLE_BEHIND = 12;
-    /** ...or more at speed: the seconds the map may take to draw the outer chunks. */
-    private static final double MAP_LAG_SECONDS = 5;
-    /** Rows of a strip measured before a width is trusted. */
-    private static final int MIN_REACH_SAMPLES = 16;
     /** Seconds of flight looked ahead when deciding a point is reached. */
     private static final double TURN_LEAD_SECONDS = 0.4;
-    private static final double SPEED_SMOOTHING = 0.05;
-    private static final double MIN_KNOWN_SPEED = 3; // blocks/s
+    static final double MIN_KNOWN_SPEED = 3; // blocks/s
     /**
      * Ticks after starting (or getting back on the server) before checking the player is flying: by
      * their speed, not the gliding flag - some elytra fly modes keep that off while flying.
      */
-    private static final int FLIGHT_CHECK_TICKS = 5 * 20;
-    private int flightCheckTicks;
-    /** Flight a run needs behind it before its average speed is trusted for estimates. */
-    private static final int RUN_SPEED_MIN_TICKS = 20 * 20;
+    static final int FLIGHT_CHECK_TICKS = 5 * 20;
+    int flightCheckTicks;
     /** Flights shorter than this don't update the remembered speed. */
     private static final int MIN_FLIGHT_SECONDS = 60;
 
@@ -321,9 +254,9 @@ public class AreaExplorer extends Module {
      * distance measured at start says little: servers send far more chunks to a player standing
      * still than to one flying past, so strips spaced by it leave wide gaps.
      */
-    private final Map<String, Integer> learnedReach = new HashMap<>();
+    final Map<String, Integer> learnedReach = new HashMap<>();
     /** Average speed of the last flight, for an estimate before we're moving. */
-    private double lastFlightSpeed;
+    double lastFlightSpeed;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgControl = settings.createGroup("Control");
@@ -331,20 +264,20 @@ public class AreaExplorer extends Module {
     private final SettingGroup sgSigns = settings.createGroup("Signs");
     private final SettingGroup sgReconnect = settings.createGroup("Reconnect");
 
-    private final Setting<Boolean> diagnosticLogging = sgGeneral.add(new BoolSetting.Builder()
+    final Setting<Boolean> diagnosticLogging = sgGeneral.add(new BoolSetting.Builder()
         .name("diagnostic-logging")
         .description("Records flight, route decisions and loaded/map chunk snapshots in onfocus/logs/area-explorer-diagnostics.jsonl (up to 32 MiB).")
         .defaultValue(true)
         .build()
     );
 
-    private final ExplorerDiagnostics diagnostics = new ExplorerDiagnostics(
+    final ExplorerDiagnostics diagnostics = new ExplorerDiagnostics(
         FabricLoader.getInstance().getGameDir().resolve("onfocus/logs/area-explorer-diagnostics.jsonl"), FILE_LOG::warn);
-    private String diagnosticRun = UUID.randomUUID().toString();
+    String diagnosticRun = UUID.randomUUID().toString();
     private int diagnosticTicks;
-    private long diagnosticChunks, diagnosticProgress, diagnosticLastExplored;
-    private long diagnosticSequence;
-    private long diagnosticMapRegions, diagnosticMapAdded;
+    long diagnosticChunks, diagnosticProgress, diagnosticLastExplored;
+    long diagnosticSequence;
+    long diagnosticMapRegions, diagnosticMapAdded;
 
     public enum Mode { Area, Spiral, Sectors }
 
@@ -360,14 +293,14 @@ public class AreaExplorer extends Module {
     /** Sector commands from Xaero's World Map. */
     public enum SectorAction { Next, Skip, Rescan }
 
-    private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
+    final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
         .name("mode")
         .description("Area: explore a selected rectangle. Sectors (experimental): finish each square, including cleanup, before moving on; works with Explore and Rescan. Spiral: spiral outwards without a selection.")
         .defaultValue(Mode.Area)
         .build()
     );
 
-    private final Setting<Pattern> pattern = sgGeneral.add(new EnumSetting.Builder<Pattern>()
+    final Setting<Pattern> pattern = sgGeneral.add(new EnumSetting.Builder<Pattern>()
         .name("pattern")
         .description("Contour: loops along the edge of the blank ground, each inside the last, spiralling in to its middle - fitted to whatever shape it has. Strips: straight parallel strips across the area.")
         .defaultValue(Pattern.Contour)
@@ -375,7 +308,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> sectorSize = sgGeneral.add(new IntSetting.Builder()
+    final Setting<Integer> sectorSize = sgGeneral.add(new IntSetting.Builder()
         .name("sector-size")
         .description("Experimental Sectors mode: square size in chunks, on a grid shared by every selection. Applied when starting a new selection; saved runs keep their size. A whole number of strips (2 x reach + 1 chunks each: 30 or 35 for reach 2) wastes no flight.")
         .defaultValue(30)
@@ -385,7 +318,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> sectorReachSetting = sgGeneral.add(new IntSetting.Builder()
+    final Setting<Integer> sectorReachSetting = sgGeneral.add(new IntSetting.Builder()
         .name("sector-reach")
         .description("Sectors mode: chunks loaded to each side of a strip. 0 = auto: one chunk inside the view distance (or the width learned in flight), back to 2 after a sector whose route left gaps, one wider again after three clean sectors.")
         .defaultValue(0)
@@ -395,7 +328,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<UnfinishedSector> unfinishedSector = sgGeneral.add(new EnumSetting.Builder<UnfinishedSector>()
+    final Setting<UnfinishedSector> unfinishedSector = sgGeneral.add(new EnumSetting.Builder<UnfinishedSector>()
         .name("unfinished-sector")
         .description("Sectors mode, for a sector still blank after the cleanup passes. Defer: move on, retry it once after every other sector, then skip it and report it at the end. Pause: stop until you press the bind to retry.")
         .defaultValue(UnfinishedSector.Defer)
@@ -403,7 +336,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> spiralMaxRadius = sgGeneral.add(new IntSetting.Builder()
+    final Setting<Integer> spiralMaxRadius = sgGeneral.add(new IntSetting.Builder()
         .name("spiral-max-radius")
         .description("Spiral mode stops once it reaches this many blocks from its centre. 0 = until you stop it.")
         .defaultValue(0)
@@ -460,7 +393,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> cleanupPasses = sgGeneral.add(new IntSetting.Builder()
+    final Setting<Integer> cleanupPasses = sgGeneral.add(new IntSetting.Builder()
         .name("cleanup-passes")
         .description("Tours over chunks the sweep missed. Area gives up after this limit; Sectors defers the sector or pauses, as unfinished-sector says.")
         .defaultValue(2)
@@ -470,7 +403,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> flightSpeed = sgGeneral.add(new IntSetting.Builder()
+    final Setting<Integer> flightSpeed = sgGeneral.add(new IntSetting.Builder()
         .name("flight-speed")
         .description("Your elytra fly speed in blocks/s, for the time estimates. 0 = measure it in flight.")
         .defaultValue(64)
@@ -550,7 +483,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> showFlown = sgGeneral.add(new BoolSetting.Builder()
+    final Setting<Boolean> showFlown = sgGeneral.add(new BoolSetting.Builder()
         .name("show-flown")
         .description("Colours the part of the area already flown over this run on Xaero's World Map (and the site's map with site-sync). Gone once the run ends.")
         .defaultValue(true)
@@ -590,7 +523,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> holdForward = sgControl.add(new BoolSetting.Builder()
+    final Setting<Boolean> holdForward = sgControl.add(new BoolSetting.Builder()
         .name("hold-forward")
         .description("Holds the forward key while exploring (needed by control-style elytra fly modes).")
         .defaultValue(true)
@@ -619,7 +552,7 @@ public class AreaExplorer extends Module {
      * that give it away. An End Portal is its frame or the portal itself: some have had the frame broken off. A banner only
      * when a player made it: the designs structures generate with aren't marked. Default colours are Xaero's own, a different one per group: Xaero only has 16.
      */
-    private enum Marker {
+    enum Marker {
         END_PORTAL("End Portal", "End Portals", "diamond", new SettingColor(85, 255, 85), true, b -> b == Blocks.END_PORTAL_FRAME || b == Blocks.END_PORTAL),
         NETHER_PORTAL("Nether Portal", "Nether Portals", "circle", new SettingColor(170, 0, 170), false, b -> b == Blocks.NETHER_PORTAL),
         SPAWNER("Spawner", "Spawners", "skull", new SettingColor(255, 0, 0), false, b -> b == Blocks.SPAWNER),
@@ -653,18 +586,11 @@ public class AreaExplorer extends Module {
         }
     }
 
-    private static final String BASES_GROUP = "Bases", ITEMS_GROUP = "Items on the ground", PETS_GROUP = "Named Pets", PEARLS_GROUP = "Thrown Pearls", CUSTOM_GROUP = "Custom Blocks";
+    static final String BASES_GROUP = "Bases", ITEMS_GROUP = "Items on the ground", PETS_GROUP = "Named Pets", PEARLS_GROUP = "Thrown Pearls", CUSTOM_GROUP = "Custom Blocks";
     /** Markers an administrator put on the site's map: a Xaero set of their own whatever group-sets says, coloured as made there, always shown. */
-    private static final String SITE_GROUP = "Site Markers";
-    /**
-     * Finds an administrator starred on the site: a Xaero set kept the same as the site's favorites, on
-     * every PC with site-favorites. Apart from Area Explorer's markers: one taken out of it takes nothing
-     * off the site. Only its "★ " waypoints are its own - one put in it by hand stays.
-     */
-    private static final String FAVORITES_GROUP = "Favorites", FAVORITE_PREFIX = "★ ";
-    private static final int FAVORITE_COLOR = 0xFFAA00;
+    static final String SITE_GROUP = "Site Markers";
 
-    private final Setting<Boolean> autoMarkers = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> autoMarkers = sgMarkers.add(new BoolSetting.Builder()
         .name("auto-markers")
         .description("Scans every chunk loaded while exploring and drops a waypoint on the places picked below (End Portal, spawners...).")
         .defaultValue(false)
@@ -674,7 +600,7 @@ public class AreaExplorer extends Module {
     /** Where the markers go. */
     public enum MarkerTarget { Xaero, Meteor }
 
-    private final Setting<MarkerTarget> markerTarget = sgMarkers.add(new EnumSetting.Builder<MarkerTarget>()
+    final Setting<MarkerTarget> markerTarget = sgMarkers.add(new EnumSetting.Builder<MarkerTarget>()
         .name("marker-target")
         .description("Xaero: Xaero's Minimap waypoints, shown on Xaero's World Map (falls back to Meteor without the Minimap). Meteor: Meteor's waypoints.")
         .defaultValue(MarkerTarget.Xaero)
@@ -682,7 +608,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> groupSets = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> groupSets = sgMarkers.add(new BoolSetting.Builder()
         .name("group-sets")
         .description("Puts each group in a Xaero waypoint set of its own: Bases, Items on the ground, End Portals, Shulker Boxes... Off: all in marker-list.")
         .defaultValue(true)
@@ -690,7 +616,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<String> markerListName = sgMarkers.add(new StringSetting.Builder()
+    final Setting<String> markerListName = sgMarkers.add(new StringSetting.Builder()
         .name("marker-list")
         .description("Xaero waypoint set the markers go into, kept apart from your own waypoints. Created if missing.")
         .defaultValue("Area Explorer")
@@ -698,7 +624,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> markersEnabled = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> markersEnabled = sgMarkers.add(new BoolSetting.Builder()
         .name("markers-enabled")
         .description("Adds the markers as enabled waypoints (shown in the world and on the minimap). Off: added disabled, turned on by hand when one's needed.")
         .defaultValue(false)
@@ -706,8 +632,8 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Map<Marker, Setting<Boolean>> markerToggles = new EnumMap<>(Marker.class);
-    private final Map<Marker, Setting<SettingColor>> markerColors = new EnumMap<>(Marker.class);
+    final Map<Marker, Setting<Boolean>> markerToggles = new EnumMap<>(Marker.class);
+    final Map<Marker, Setting<SettingColor>> markerColors = new EnumMap<>(Marker.class);
 
     {
         for (Marker marker : Marker.values()) {
@@ -719,21 +645,21 @@ public class AreaExplorer extends Module {
                 .build()
             );
             markerToggles.put(marker, toggle);
-            markerColors.put(marker, sgMarkers.add(colorSetting(marker.colorSettingName(), marker.group, marker.color, () -> autoMarkers.get() && toggle.get())));
+            markerColors.put(marker, sgMarkers.add(ExplorerMarkers.colorSetting(marker.colorSettingName(), marker.group, marker.color, () -> autoMarkers.get() && toggle.get())));
         }
     }
 
-    private final Setting<List<Block>> customMarkerBlocks = sgMarkers.add(new BlockListSetting.Builder()
+    final Setting<List<Block>> customMarkerBlocks = sgMarkers.add(new BlockListSetting.Builder()
         .name("custom-blocks")
         .description("Other blocks to mark; the waypoint is named after the block.")
         .visible(autoMarkers::get)
         .build()
     );
 
-    private final Setting<SettingColor> customColor = sgMarkers.add(colorSetting("custom-blocks-color", CUSTOM_GROUP,
+    final Setting<SettingColor> customColor = sgMarkers.add(ExplorerMarkers.colorSetting("custom-blocks-color", CUSTOM_GROUP,
         new SettingColor(255, 255, 255), () -> autoMarkers.get() && !customMarkerBlocks.get().isEmpty()));
 
-    private final Setting<Boolean> markItems = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> markItems = sgMarkers.add(new BoolSetting.Builder()
         .name("mark-items")
         .description("Marks the items picked in Signs > items lying on the ground near you. Items lying together get one marker, named after what's there: elytra first, then shulker boxes, netherite armour and the rest.")
         .defaultValue(false)
@@ -741,10 +667,10 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<SettingColor> itemsColor = sgMarkers.add(colorSetting("items-color", ITEMS_GROUP,
+    final Setting<SettingColor> itemsColor = sgMarkers.add(ExplorerMarkers.colorSetting("items-color", ITEMS_GROUP,
         new SettingColor(85, 255, 255), () -> autoMarkers.get() && markItems.get()));
 
-    private final Setting<Boolean> markPets = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> markPets = sgMarkers.add(new BoolSetting.Builder()
         .name("mark-pets")
         .description("Marks cats and dogs someone has named, one marker per pet, with whose it is like Meteor's Entity Owner tells: \"Cat: Whiskers (Steve)\", \"Dog: Rex\".")
         .defaultValue(true)
@@ -752,10 +678,10 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<SettingColor> petsColor = sgMarkers.add(colorSetting("pets-color", PETS_GROUP,
+    final Setting<SettingColor> petsColor = sgMarkers.add(ExplorerMarkers.colorSetting("pets-color", PETS_GROUP,
         new SettingColor(255, 85, 85), () -> autoMarkers.get() && markPets.get()));
 
-    private final Setting<Boolean> markPearls = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> markPearls = sgMarkers.add(new BoolSetting.Builder()
         .name("mark-pearls")
         .description("Marks thrown ender pearls lying still - a stasis chamber's - one marker per bunch, with who threw them when the game knows: \"Pearls ×3 (Steve)\". Pearls flying past aren't marked.")
         .defaultValue(true)
@@ -763,10 +689,10 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<SettingColor> pearlsColor = sgMarkers.add(colorSetting("pearls-color", PEARLS_GROUP,
+    final Setting<SettingColor> pearlsColor = sgMarkers.add(ExplorerMarkers.colorSetting("pearls-color", PEARLS_GROUP,
         new SettingColor(0, 170, 170), () -> autoMarkers.get() && markPearls.get()));
 
-    private final Setting<Integer> markerSpacing = sgMarkers.add(new IntSetting.Builder()
+    final Setting<Integer> markerSpacing = sgMarkers.add(new IntSetting.Builder()
         .name("marker-spacing")
         .description("A find within this many blocks of a waypoint with the same name doesn't get its own (one structure = one marker).")
         .defaultValue(128)
@@ -776,7 +702,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> markBases = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> markBases = sgMarkers.add(new BoolSetting.Builder()
         .name("mark-bases")
         .description("Marks places players have left their mark on as Base #1, Base #2... Each is scored on what's there: ender chests, beacons, shulkers, map art, chest rooms, farms, tamed animals, stasis chambers...")
         .defaultValue(true)
@@ -784,10 +710,10 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<SettingColor> basesColor = sgMarkers.add(colorSetting("bases-color", BASES_GROUP,
+    final Setting<SettingColor> basesColor = sgMarkers.add(ExplorerMarkers.colorSetting("bases-color", BASES_GROUP,
         new SettingColor(255, 255, 85), () -> autoMarkers.get() && markBases.get()));
 
-    private final Setting<Integer> firstBaseNumber = sgMarkers.add(new IntSetting.Builder()
+    final Setting<Integer> firstBaseNumber = sgMarkers.add(new IntSetting.Builder()
         .name("first-base-number")
         .description("Minimum number for a newly discovered base in this profile. With site-sync, numbering also continues after the site's highest number. Set a number above 1 to use local numbering if the site is unavailable.")
         .defaultValue(1)
@@ -797,7 +723,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> baseScore = sgMarkers.add(new IntSetting.Builder()
+    final Setting<Integer> baseScore = sgMarkers.add(new IntSetting.Builder()
         .name("base-score")
         .description("Score a place needs to be marked as a base. An ender chest is 10, a beacon 15, a shulker box 8, a double chest 3, a framed map 4. Lower finds more, villages and dungeons included.")
         .defaultValue(20)
@@ -807,7 +733,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> basesToFile = sgMarkers.add(new BoolSetting.Builder()
+    final Setting<Boolean> basesToFile = sgMarkers.add(new BoolSetting.Builder()
         .name("bases-to-file")
         .description("Also writes each base, with what it was scored on, to the finds file (the one signs go to).")
         .defaultValue(true)
@@ -815,7 +741,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> baseRadius = sgMarkers.add(new IntSetting.Builder()
+    final Setting<Integer> baseRadius = sgMarkers.add(new IntSetting.Builder()
         .name("base-radius")
         .description("How far, in blocks, the things that make up one base are scored together.")
         .defaultValue(32)
@@ -825,14 +751,14 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> saveSigns = sgSigns.add(new BoolSetting.Builder()
+    final Setting<Boolean> saveSigns = sgSigns.add(new BoolSetting.Builder()
         .name("save-signs")
         .description("Writes the text of every sign (hanging ones too) in the chunks loaded while exploring to a text file: .minecraft/onfocus/signs/<server>/, one file per run.")
         .defaultValue(false)
         .build()
     );
 
-    private final Setting<Boolean> signsInChat = sgSigns.add(new BoolSetting.Builder()
+    final Setting<Boolean> signsInChat = sgSigns.add(new BoolSetting.Builder()
         .name("signs-in-chat")
         .description("Also shows each sign found in chat.")
         .defaultValue(false)
@@ -840,21 +766,21 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> saveItems = sgSigns.add(new BoolSetting.Builder()
+    final Setting<Boolean> saveItems = sgSigns.add(new BoolSetting.Builder()
         .name("save-items")
         .description("Also writes the items picked below that lie on the ground near you while exploring to the same file as the signs.")
         .defaultValue(false)
         .build()
     );
 
-    private final Setting<List<Item>> savedItemKinds = sgSigns.add(new OrderedItemListSetting.Builder()
+    final Setting<List<Item>> savedItemKinds = sgSigns.add(new OrderedItemListSetting.Builder()
         .name("items")
         .description("Items on the ground worth writing down (save-items) or marking (Markers > mark-items). The file lists them in this order: move them with the arrows.")
-        .visible(() -> saveItems.get() || markingItems())
+        .visible(() -> saveItems.get() || markerWork.markingItems())
         .build()
     );
 
-    private final Setting<Boolean> itemsInChat = sgSigns.add(new BoolSetting.Builder()
+    final Setting<Boolean> itemsInChat = sgSigns.add(new BoolSetting.Builder()
         .name("items-in-chat")
         .description("Also shows each item found in chat.")
         .defaultValue(false)
@@ -862,7 +788,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> allFinds = sgSigns.add(new BoolSetting.Builder()
+    final Setting<Boolean> allFinds = sgSigns.add(new BoolSetting.Builder()
         .name("all-finds-file")
         .description("Also keeps everything found on every run in one file per server and dimension, nothing twice: 'ALL FINDS - overworld.txt' to read and 'all-finds_overworld.csv' for a spreadsheet. The finds files of earlier runs are taken into it.")
         .defaultValue(true)
@@ -871,21 +797,21 @@ public class AreaExplorer extends Module {
 
     private final SettingGroup sgSite = settings.createGroup("Site");
 
-    private final Setting<Boolean> siteSync = sgSite.add(new BoolSetting.Builder()
+    final Setting<Boolean> siteSync = sgSite.add(new BoolSetting.Builder()
         .name("site-sync")
         .description("Sends the finds (from the all-finds file, the earlier ones too) and how the run is going to the WheatMagnateBot site's Area Explorer section.")
         .defaultValue(false)
         .build()
     );
 
-    private final Setting<Boolean> siteFavorites = sgSite.add(new BoolSetting.Builder()
+    final Setting<Boolean> siteFavorites = sgSite.add(new BoolSetting.Builder()
         .name("site-favorites")
         .description("Keeps a Xaero waypoint set, Favorites, the same as the finds administrators starred on the site: starred ones put in, unstarred taken out. Needs only site-url and site-token - not site-sync, nothing is uploaded.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Integer> nearestFavorites = sgSite.add(new IntSetting.Builder()
+    final Setting<Integer> nearestFavorites = sgSite.add(new IntSetting.Builder()
         .name("nearest-favorites")
         .description("Shows only this many of the Favorites set's waypoints, the nearest to you, and hides the rest; it follows as you fly. 0 shows them all.")
         .defaultValue(3)
@@ -895,7 +821,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> unstarVisited = sgSite.add(new BoolSetting.Builder()
+    final Setting<Boolean> unstarVisited = sgSite.add(new BoolSetting.Builder()
         .name("unstar-visited")
         .description("A favorite you've been at (within 48 blocks, at any height) loses its star on the site, and so its waypoint here. A run exploring an area over one doesn't count.")
         .defaultValue(true)
@@ -903,7 +829,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<String> siteUrl = sgSite.add(new StringSetting.Builder()
+    final Setting<String> siteUrl = sgSite.add(new StringSetting.Builder()
         .name("site-url")
         .description("The site's address, e.g. https://wheat.example.com")
         .defaultValue("")
@@ -911,7 +837,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<String> siteToken = sgSite.add(new StringSetting.Builder()
+    final Setting<String> siteToken = sgSite.add(new StringSetting.Builder()
         .name("site-token")
         .description("The token an admin made on the site (Area Explorer > Mod Tokens). It lets this PC upload; keep it to yourself.")
         .defaultValue("")
@@ -919,7 +845,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> siteCommands = sgSite.add(new BoolSetting.Builder()
+    final Setting<Boolean> siteCommands = sgSite.add(new BoolSetting.Builder()
         .name("site-commands")
         .description("Lets an administrator on the site pick an area on its map and send you off to explore or rescan it. The mod checks in every few seconds for that, even while it's off.")
         .defaultValue(true)
@@ -927,7 +853,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> mapSync = sgSite.add(new BoolSetting.Builder()
+    final Setting<Boolean> mapSync = sgSite.add(new BoolSetting.Builder()
         .name("map-sync")
         .description("Also sends Xaero's World Map of this server to the site - every dimension, what was explored before too, then each region again as it gets drawn - so the site shows it. Needs Xaero's World Map.")
         .defaultValue(true)
@@ -940,14 +866,14 @@ public class AreaExplorer extends Module {
     /** Off; Serve: this PC explores (a VDS) and gives its markers and map; Take: the player's own PC takes them in. */
     public enum ShareMode { Off, Serve, Take }
 
-    private final Setting<ShareMode> shareMode = sgShare.add(new EnumSetting.Builder<ShareMode>()
+    final Setting<ShareMode> shareMode = sgShare.add(new EnumSetting.Builder<ShareMode>()
         .name("share-mode")
         .description("Serve: on the PC that explores (a VDS), gives your other PC this game's markers, with the group each is in, and Xaero's World Map files, straight from here. Take: on your own PC, takes them in - the markers into your groups here, the map merged into Xaero's chunk by chunk.")
         .defaultValue(ShareMode.Off)
         .build()
     );
 
-    private final Setting<Integer> sharePort = sgShare.add(new IntSetting.Builder()
+    final Setting<Integer> sharePort = sgShare.add(new IntSetting.Builder()
         .name("share-port")
         .description("The port your other PC connects to. Open it in the VDS's firewall (TCP).")
         .defaultValue(25590)
@@ -957,7 +883,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<String> takeFrom = sgShare.add(new StringSetting.Builder()
+    final Setting<String> takeFrom = sgShare.add(new StringSetting.Builder()
         .name("take-from")
         .description("The PC that serves: its address and share-port, e.g. 203.0.113.5:25590.")
         .defaultValue("")
@@ -965,7 +891,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<String> shareSecret = sgShare.add(new StringSetting.Builder()
+    final Setting<String> shareSecret = sgShare.add(new StringSetting.Builder()
         .name("share-secret")
         .description("A password of your own, the same on both PCs: nobody without it gets anything.")
         .defaultValue("")
@@ -973,14 +899,14 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> autoReconnect = sgReconnect.add(new BoolSetting.Builder()
+    final Setting<Boolean> autoReconnect = sgReconnect.add(new BoolSetting.Builder()
         .name("auto-reconnect")
         .description("Kicked or dropped from the server while exploring: reconnects and carries on with the same area and the same sign file. Leaving by hand still stops it.")
         .defaultValue(true)
         .build()
     );
 
-    private final Setting<Integer> reconnectDelay = sgReconnect.add(new IntSetting.Builder()
+    final Setting<Integer> reconnectDelay = sgReconnect.add(new IntSetting.Builder()
         .name("reconnect-delay")
         .description("Seconds to wait before each reconnect attempt.")
         .defaultValue(10)
@@ -990,7 +916,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Integer> reconnectAttempts = sgReconnect.add(new IntSetting.Builder()
+    final Setting<Integer> reconnectAttempts = sgReconnect.add(new IntSetting.Builder()
         .name("reconnect-attempts")
         .description("Failed attempts in a row before giving up and stopping. 0 = keep trying.")
         .defaultValue(0)
@@ -1007,7 +933,7 @@ public class AreaExplorer extends Module {
         .build()
     );
 
-    private final Setting<Boolean> leaveOnFinish = sgReconnect.add(new BoolSetting.Builder()
+    final Setting<Boolean> leaveOnFinish = sgReconnect.add(new BoolSetting.Builder()
         .name("leave-on-finish")
         .description("Leaves the server once the area is explored (or the spiral reaches its max radius).")
         .defaultValue(true)
@@ -1015,214 +941,154 @@ public class AreaExplorer extends Module {
     );
 
     /** Leave the server at this health or less; damage above it is only reported. */
-    private static final float SAFETY_HEALTH = 14;
+    static final float SAFETY_HEALTH = 14;
     private static final long DAMAGE_REPORT_INTERVAL_MS = 60_000L;
     private long damageReportedAt;
-    private static final int TAKEOFF_STALL_TICKS = 60;
-    private static final int CRUISE_Y = NorthExit.MIN_Y + 2;
-    private NorthExit northExit;
-    private double lastSafetyY = Double.NaN;
-    private boolean takeoffInProgress;
-    private double takeoffPeakY = Double.NaN;
-    private int takeoffWaitTicks;
-    private boolean startedElytraControl;
-    private boolean rejoinFlightStarted;
-    private String pendingSafetyLeave;
+    NorthExit northExit;
+    double lastSafetyY = Double.NaN;
+    double takeoffPeakY = Double.NaN;
+    boolean startedElytraControl;
+    boolean rejoinFlightStarted;
+    String pendingSafetyLeave;
     /** The pending leave is for good; otherwise it comes back after a pause. */
-    private boolean pendingLeaveFinal;
-    private final SafetyRetry safetyRetry = new SafetyRetry();
+    boolean pendingLeaveFinal;
+    final SafetyRetry safetyRetry = new SafetyRetry();
     /** Seconds to wait before the first attempt after a flight problem; 0 after a kick. */
-    private int retryPauseSeconds;
+    int retryPauseSeconds;
     private boolean startedAutoTotem;
-
-    /** Back in the world, how far from where we were dropped still counts as the same spot (not a queue or a lobby). */
-    private static final double MAX_REJOIN_DISTANCE = 1024;
-    /** Ticks back in place before steering again: chunks arrive, the elytra module gets going. */
-    private static final int REJOIN_SETTLE_TICKS = 60;
-    /** Back in the run's dimension but far from where we were dropped: carry on from there after this long. */
-    private static final int REJOIN_ELSEWHERE_TICKS = 20 * 20;
-    private int elsewhereTicks;
+    int elsewhereTicks;
 
     /** Dropped from the server and waiting to get back; everything else is kept as it was. */
-    private boolean reconnecting;
-    private ServerInfo lastRunServer;
-    private ServerInfo reconnectServer;
-    private RegistryKey<World> leftDimension;
-    private double leftX, leftZ;
-    private int reconnectTicks, reconnectTries, rejoinTicks;
+    boolean reconnecting;
+    ServerInfo lastRunServer;
+    ServerInfo reconnectServer;
+    RegistryKey<World> leftDimension;
+    double leftX, leftZ;
+    int reconnectTicks, reconnectTries, rejoinTicks;
     /** The map read before the sweep was still going when we were dropped: it starts over on return. */
-    private boolean rescanOnReturn;
-    private boolean warnedElsewhere;
-    /** What the last disconnect screen said, for ours. */
-    private String reconnectReason = "";
-    private String reconnectAuthMessage = "";
-    /**
-     * Failed attempts go to the site's events only now and then: a server restart fails a dozen or
-     * more in a row, and each on its own says nothing new. The first is sent, then one every this long.
-     */
-    private static final long RECONNECT_REPORT_INTERVAL_MS = 10 * 60_000L;
-    private long reconnectReportedAt;
+    boolean rescanOnReturn;
 
     /**
      * The run stopped before it was done (paused and the game closed, turned off, dropped from the
      * server), saved per server: turning the module on again carries on with it, after a restart too.
      */
     private static final int SESSION_SAVE_INTERVAL_TICKS = 1200;
-    /** Chunks per string in the saved file: NBT strings are limited to 64 KB. */
-    private static final int SESSION_STRING_PART = 16_000;
     private int sessionSaveTicks;
     /** Turned on from the map's "Explore": starts afresh rather than carrying on with the saved run. */
     private boolean freshStart;
     /** Explored chunks of the saved run, for start() to take - only saved without Xaero's map. */
-    private long[] restoredExplored;
+    long[] restoredExplored;
     /** The saved run's flight so far, for resetFlightState to start from. */
-    private int restoredActiveTicks;
-    private double restoredFlightDistance;
-
-    private static final DateTimeFormatter SIGN_FILE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
-    private static final DateTimeFormatter SIGN_DATE_TIME = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
-    private static final DateTimeFormatter SIGN_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
+    int restoredActiveTicks;
+    double restoredFlightDistance;
+    static final DateTimeFormatter SIGN_DATE_TIME = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
     /** Lines the boxes up under the coordinates of their entry. */
-    private static final String SIGN_INDENT = "      ";
+    static final String SIGN_INDENT = "      ";
     /** Signs already written this run, so a chunk loaded twice doesn't repeat them. */
-    private final LongOpenHashSet savedSigns = new LongOpenHashSet();
+    final LongOpenHashSet savedSigns = new LongOpenHashSet();
     /** Item entities already written this run; the server keeps an entity's UUID across chunk reloads. */
-    private final Set<UUID> savedItems = new HashSet<>();
+    final Set<UUID> savedItems = new HashSet<>();
     /** How many of each item were found (whole stacks counted), for the file name. */
-    private final Map<Item, Integer> itemCounts = new HashMap<>();
-    private static final int MAX_NAMED_ITEM_KINDS = 4;
+    final Map<Item, Integer> itemCounts = new HashMap<>();
     /** The file name without the item counts in front. */
-    private String fileBaseName;
-    /** How often the entities around the player are checked for items. */
-    private static final int ITEM_CHECK_INTERVAL_TICKS = 20;
-    private int itemCheckTicks;
+    String fileBaseName;
+    int itemCheckTicks;
     /** The file's signs so far. It's written whole each time, so the items stay in a section of their own under the signs. */
-    private final StringBuilder signLog = new StringBuilder();
+    final StringBuilder signLog = new StringBuilder();
     /** Items found, in the order found; written sorted by {@link #itemRank}. */
-    private final List<FoundItem> foundItems = new ArrayList<>();
+    final List<FoundItem> foundItems = new ArrayList<>();
 
     /** {@code details}: what's on it and in it (see {@link ItemDetails#of}), written on the line under it. */
-    private record FoundItem(Item item, BlockPos pos, String what, LocalTime time, String details) {}
-    private String fileHeader;
+    record FoundItem(Item item, BlockPos pos, String what, LocalTime time, String details) {}
+    String fileHeader;
     /** This run's file, made on the first sign or item found. */
-    private Path signFile;
-    private boolean signWriteFailed;
+    Path signFile;
+    boolean signWriteFailed;
     /** Finds not in the run's file yet: it's written whole, so at most every {@link #FOUND_FILE_INTERVAL_TICKS}, not on each find. */
-    private boolean foundFileDirty;
-    private int foundFileTicks;
-    private static final int FOUND_FILE_INTERVAL_TICKS = 20 * 20;
-
-    /**
-     * The all-finds archives, by table file: only ever touched on {@link #FILES}, so reading and
-     * writing them never holds the game up.
-     */
-    private static final Map<Path, FindsArchive> ARCHIVES = new HashMap<>();
-    private static final ExecutorService FILES = Executors.newSingleThreadExecutor(r -> {
+    boolean foundFileDirty;
+    int foundFileTicks;
+    static final ExecutorService FILES = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "Area Explorer files");
         thread.setDaemon(true);
         return thread;
     });
-    private static final int ARCHIVE_INTERVAL_TICKS = 30 * 20;
     /** Uploads to the site; only used on {@link #FILES}, like the archives. */
-    private static final SiteSync SITE = new SiteSync();
+    static final SiteSync SITE = new SiteSync();
     /**
      * Writes and deletes of the saved run, in order: a run with a lot of finds is megabytes of
      * gzipped NBT, which held the game up for a second on every save. Its own thread, so a slow
      * upload on {@link #FILES} doesn't hold a save (or a read waiting for one) up.
      */
-    private static final ExecutorService SESSION_FILES = Executors.newSingleThreadExecutor(r -> {
+    static final ExecutorService SESSION_FILES = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "Area Explorer saved run");
         thread.setDaemon(true);
         return thread;
     });
     /** The last write or delete queued on {@link #SESSION_FILES}: the ones before it are done when it is. */
-    private static CompletableFuture<Void> sessionFileWork = CompletableFuture.completedFuture(null);
+    static CompletableFuture<Void> sessionFileWork = CompletableFuture.completedFuture(null);
     static {
         // The files thread is a daemon: a save queued just before the game closes still gets written
-        Runtime.getRuntime().addShutdownHook(new Thread(AreaExplorer::awaitSessionFiles, "Area Explorer saved run on exit"));
+        Runtime.getRuntime().addShutdownHook(new Thread(ExplorerSession::awaitSessionFiles, "Area Explorer saved run on exit"));
     }
     /** Sends Xaero's map to the site, on a thread of its own. */
-    private static final MapSync MAP = new MapSync();
+    static final MapSync MAP = new MapSync();
     private static final Path SHARED = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("shared");
     /** The markers taken out here, on the other PC or on the site: the PC that keeps them (share-mode Serve, or the site alone) has these. */
-    private static final MarkerDeletions DELETIONS = new MarkerDeletions(SHARED);
+    static final MarkerDeletions DELETIONS = new MarkerDeletions(SHARED);
     /** The colours markers from the site's map were given there: what the other PC gets, not the one given them here. */
-    private static final SiteMarkerColors SITE_COLORS = new SiteMarkerColors(SHARED);
+    static final SiteMarkerColors SITE_COLORS = new SiteMarkerColors(SHARED);
     /** Gives the markers and the map to the player's other PC (share-mode Serve), on threads of its own. */
-    private static final ShareServer SHARE_SERVER = new ShareServer(SHARED, DELETIONS);
+    static final ShareServer SHARE_SERVER = new ShareServer(SHARED, DELETIONS);
     /** Takes them from the other PC (share-mode Take), on a thread of its own. */
-    private static final ShareClient SHARE_CLIENT = new ShareClient(SHARED);
+    static final ShareClient SHARE_CLIENT = new ShareClient(SHARED);
     /** How often what's shared is looked at again: the markers and the map folder handed over. */
     private static final int SHARE_CHECK_TICKS = 5 * 20;
     private int shareTicks = SHARE_CHECK_TICKS - 20;
-    /**
-     * With the module off or the server left, what the site didn't take yet (finds, run log lines)
-     * is tried again this often, on {@link #FILES}, until it has it all.
-     */
-    private static final long SITE_RETRY_SECONDS = 30;
-    private static final ScheduledExecutorService SITE_RETRY = Executors.newSingleThreadScheduledExecutor(r -> {
+    static final ScheduledExecutorService SITE_RETRY = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "Area Explorer site retry");
         thread.setDaemon(true);
         return thread;
     });
-    private static ScheduledFuture<?> siteRetry;
-    /** A retry waits on {@link #FILES}: no second one goes behind it. */
-    private static final AtomicBoolean SITE_RETRY_QUEUED = new AtomicBoolean();
-    /** The site and token last sent to: the retries and the last try on closing the game use them. */
-    private static volatile String lastSite, lastSiteToken;
-    /** Servers (folder and site) whose leftovers were picked up this session with the module off. */
-    private static final Set<String> SITE_CAUGHT_UP = new HashSet<>();
     static {
-        Runtime.getRuntime().addShutdownHook(new Thread(AreaExplorer::sendSiteOnExit, "Area Explorer site on exit"));
+        Runtime.getRuntime().addShutdownHook(new Thread(ExplorerSite::sendSiteOnExit, "Area Explorer site on exit"));
     }
     /** What became of the site's commands, by id: told to the site until it confirms, never run twice. */
-    private static final SiteCommands COMMANDS = new SiteCommands(FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("site-commands.tsv"));
-    /** Favorites the player has been at, till the site has taken their stars off. */
-    private static final VisitedFavorites VISITED = new VisitedFavorites(FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("visited-favorites.tsv"));
+    static final SiteCommands COMMANDS = new SiteCommands(FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("site-commands.tsv"));
     /** The site command select() is starting, so it isn't taken for a run that replaces it. */
-    private String startingSiteCommand;
-    /** Archives whose earlier finds were tracked for the site this session, by archive and site. */
-    private static final Set<String> SITE_BACKFILLED = new HashSet<>();
-    private int archiveTicks;
+    String startingSiteCommand;
+    int archiveTicks;
     private long lastLiveSiteNanos;
-    /** A find for the site is waiting: it goes this many ticks on, not with the half-minute sync - the page shows it in seconds. */
-    private static final int SITE_FIND_DELAY_TICKS = 3 * 20;
-    private int siteFindTicks;
-    /** Where the site's run log goes while off the server: the scope last seen in a world. */
-    private SiteSync.Scope lastSiteScope;
+    int siteFindTicks;
     /** How the run ended went to the site's log already (done, gave up...): turning off doesn't add "stopped". */
-    private boolean stopLogged;
+    boolean stopLogged;
     /** A saved run is being carried on, for the start line of the log. */
-    private boolean carryingOn;
-    /** When we were dropped, for how long it took to get back. */
-    private long leftAtMillis;
+    boolean carryingOn;
 
-    private static final String BASE_PREFIX = "Base #";
-    private boolean warnedNoMinimap;
+    static final String BASE_PREFIX = "Base #";
     /** Item entities already marked this run (or seen near a marker of their kind). */
-    private final Set<UUID> markedItems = new HashSet<>();
+    final Set<UUID> markedItems = new HashSet<>();
     /** Named pets already marked this run (or seen near their marker). */
-    private final Set<UUID> markedPets = new HashSet<>();
-    private int petCheckTicks;
+    final Set<UUID> markedPets = new HashSet<>();
+    int petCheckTicks;
     /** Thrown pearls already marked this run (or seen near their marker). */
-    private final Set<UUID> markedPearls = new HashSet<>();
+    final Set<UUID> markedPearls = new HashSet<>();
     /** Where each pearl not marked yet was on the last scan: one still there since is lying still, not flying. */
-    private final Map<UUID, Vec3d> pearlsSeen = new HashMap<>();
+    final Map<UUID, Vec3d> pearlsSeen = new HashMap<>();
 
     /**
      * Blocks the player placed during the run - their ender chest, a shulker box to sort loot into:
      * never marked, nor scored for a base, even when the chunk is scanned again later.
      */
-    private final LongOpenHashSet playerPlaced = new LongOpenHashSet();
+    final LongOpenHashSet playerPlaced = new LongOpenHashSet();
     /** Blocks the player broke lately, to when: what drops there is theirs, not loot. */
     private final Long2LongOpenHashMap playerBroken = new Long2LongOpenHashMap();
     /** Items that dropped where the player broke something. */
-    private final Set<UUID> playerDrops = new HashSet<>();
+    final Set<UUID> playerDrops = new HashSet<>();
     /** How long, and how near a block the player broke, a new item on the ground counts as its drop. */
     private static final long PLAYER_DROP_MILLIS = 60_000;
     private static final double PLAYER_DROP_RADIUS = 3;
     /** Where the player died this run: what lies around there was theirs, for the rest of the run. */
-    private final List<BlockPos> deathSpots = new ArrayList<>();
+    final List<BlockPos> deathSpots = new ArrayList<>();
     /** How far a death's drops scatter and roll. */
     private static final double DEATH_DROP_RADIUS = 8;
     private ClientPlayerEntity deadPlayer;
@@ -1230,62 +1096,51 @@ public class AreaExplorer extends Module {
     private static final double TOSS_RADIUS = 4;
 
     /** Base clues seen while exploring, by chunk: rescanning a chunk replaces its blocks, its entities stay. */
-    private final Long2ObjectOpenHashMap<BaseClues.Chunk> baseChunks = new Long2ObjectOpenHashMap<>();
+    final Long2ObjectOpenHashMap<BaseClues.Chunk> baseChunks = new Long2ObjectOpenHashMap<>();
     /** Entities already scored; the server keeps an entity's UUID across chunk reloads. */
-    private final Set<UUID> scoredEntities = new HashSet<>();
-    /** How often the entities around the player are checked for base clues. */
-    private static final int BASE_ENTITY_CHECK_INTERVAL_TICKS = 20;
-    private int baseEntityCheckTicks;
+    final Set<UUID> scoredEntities = new HashSet<>();
+    int baseEntityCheckTicks;
     /** The file's bases section so far. */
-    private final StringBuilder baseLog = new StringBuilder();
-    private int basesFound;
-    /** How much further than the base radius a structure (a village) is looked for. */
-    private static final int STRUCTURE_REACH = 96;
-    /** How much further a Trial Chamber's spawners and vaults are looked for: its corridors run a hundred blocks and more from them. */
-    private static final int TRIAL_CHAMBER_REACH = 160;
-    /** How long a place has to keep scoring before it's marked. */
-    private static final int BASE_CONFIRM_TICKS = 10 * 20;
+    final StringBuilder baseLog = new StringBuilder();
+    int basesFound;
     /** Chunks around which a base scored, and the tick they first did. */
-    private final Long2IntOpenHashMap baseCandidates = new Long2IntOpenHashMap();
-    private record BaseNumberLookup(String site, SiteSync.Scope scope, CompletableFuture<Long> result) {}
-    private BaseNumberLookup baseNumberLookup;
-    private long retryBaseNumberAt;
-    private int baseTicks;
+    final Long2IntOpenHashMap baseCandidates = new Long2IntOpenHashMap();
+    record BaseNumberLookup(String site, SiteSync.Scope scope, CompletableFuture<Long> result) {}
+    BaseNumberLookup baseNumberLookup;
+    long retryBaseNumberAt;
 
     /**
      * SCAN: reading the map before the sweep. SETTLE: between passes, letting the map catch up and
      * reading it again. CLEANUP: touring the chunks the passes before missed.
      */
-    private enum Phase { IDLE, SCAN, SWEEP, SETTLE, CLEANUP, SPIRAL }
+    enum Phase { IDLE, SCAN, SWEEP, SETTLE, CLEANUP, SPIRAL }
 
-    private Phase phase = Phase.IDLE;
-    private int phaseTicks;
+    Phase phase = Phase.IDLE;
+    int phaseTicks;
 
     // Selected area, and the chunks of it known to be explored: drawn on the map with Xaero, sent by the server without
-    private Area area;
-    private RegistryKey<World> areaDimension;
+    Area area;
+    RegistryKey<World> areaDimension;
     /** Flying the whole area again (the map's "Rescan"): explored means loaded this run, not drawn on the map. */
-    private boolean rescan;
+    boolean rescan;
     /** The area's ground flown over this run, for the map and the site; null with no area run going. */
-    private Coverage coverage;
+    Coverage coverage;
     /** The run's territory, kept as it goes: a new one for each area picked. */
-    private String territoryId;
+    String territoryId;
     /** Chunks around a find taken as scanned when rebuilding earlier runs from the finds: the player was that near at least. */
     private static final int FIND_SCANNED_REACH = 4;
-    private long[] restoredCoverage;
+    long[] restoredCoverage;
     private long lastCoverageChunk = Long.MIN_VALUE;
     private int coverageCheckTicks;
     /** The coverage version last sent to the site, and when: sent on change, and again every so often in case one got lost. */
-    private int coverageSentVersion = -1;
-    private long coverageSentNanos;
-    private static final long COVERAGE_SITE_MIN_NANOS = 5_000_000_000L, COVERAGE_SITE_RESEND_NANOS = 30_000_000_000L;
+    int coverageSentVersion = -1;
     private long lastRescannedChunk = Long.MIN_VALUE;
     private int rescanCheckTicks, lastRescanCheckTick;
-    private final LongSet explored = new LongOpenHashSet();
+    final LongSet explored = new LongOpenHashSet();
     /** Reused for every plan: see {@link #planGrid}. */
-    private ChunkGrid planGrid;
+    ChunkGrid planGrid;
     /** {@link #explored} as a grid over the area, kept up as chunks get explored; null until a plan needs it. */
-    private ChunkGrid exploredGrid;
+    ChunkGrid exploredGrid;
     /**
      * The re-plan after a strip, worked out on {@link #PLANNER} so the game doesn't stall at every
      * turn: ordering the strips takes up to 15 ms. Null with none under way.
@@ -1293,95 +1148,90 @@ public class AreaExplorer extends Module {
     private CompletableFuture<PlannedSweep> pendingSweep;
     /** First task in the strip route, including its approach waypoint. */
     private Segment sweepHead;
-    private CompletableFuture<PlannedCleanup> pendingCleanup;
-    private List<Segment> cleanupPlan = List.of();
-    private int cleanupIndex;
-    private double cleanupTailBlocks;
-    private static final int CLEANUP_BATCH_SIZE = 256;
-    private record PlannedCleanup(int generation, List<Segment> spots, double tailBlocks, long nanos) {}
+    CompletableFuture<PlannedCleanup> pendingCleanup;
+    List<Segment> cleanupPlan = List.of();
+    int cleanupIndex;
+    double cleanupTailBlocks;
+    record PlannedCleanup(int generation, List<Segment> spots, double tailBlocks, long nanos) {}
     /** Bumped by every plan: a background one finishing after another plan was made is dropped. */
-    private int planGeneration;
+    int planGeneration;
 
     private record PlannedSweep(int generation, List<Segment> plan, long prepareNanos, long planNanos) {}
 
-    private static final ExecutorService PLANNER = Executors.newSingleThreadExecutor(r -> {
+    static final ExecutorService PLANNER = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "Area Explorer planner");
         thread.setDaemon(true);
         return thread;
     });
-    private boolean xaero;
-    private XaeroMappedChunkScan scan;
-    private int mapCheckTicks;
-    private int cleanupPass;
-    private SectorTraversal sectors;
-    private boolean sectorBlocked;
-    private boolean sectorEarlyReadDone;
+    boolean xaero;
+    XaeroMappedChunkScan scan;
+    int mapCheckTicks;
+    int cleanupPass;
+    SectorTraversal sectors;
+    boolean sectorBlocked;
     private boolean sectorExitOnly;
-    private final SectorReach sectorSwath = new SectorReach();
-    private final SectorEta sectorEta = new SectorEta();
+    final SectorReach sectorSwath = new SectorReach();
+    final SectorEta sectorEta = new SectorEta();
     /** The current sector's own route was flown: its result says whether the swath was right. */
-    private boolean sectorWorked;
-    private int sectorTimed = -1, sectorTicks;
-    private long sectorStartMissing;
-    private long[] sectorWork;
+    boolean sectorWorked;
+    int sectorTimed = -1, sectorTicks;
+    long[] sectorWork;
     private int sectorWorkTick;
     private List<int[]> sectorGaps = List.of();
-    private long sectorGapsNanos;
-    private int[] restoredSwath;
+    long sectorGapsNanos;
+    int[] restoredSwath;
 
-    private int radius; // server view distance, in chunks
-    private int reach;  // chunks to each side of a strip that actually get explored
+    int radius; // server view distance, in chunks
+    int reach;  // chunks to each side of a strip that actually get explored
     /** Rescan: a swath width measured in the middle of a strip, taken on once it's flown to the end. */
-    private final PendingReach pendingReach = new PendingReach();
+    final PendingReach pendingReach = new PendingReach();
 
-    private final WaypointFollower follower = new WaypointFollower();
+    final WaypointFollower follower = new WaypointFollower();
     /** Chunks actually loaded within reach along the flight path, pending the map drawing them. */
-    private DeferredChunks flownOver;
-    private long lastFlownChunk = Long.MIN_VALUE;
+    DeferredChunks flownOver;
+    long lastFlownChunk = Long.MIN_VALUE;
     /** Rescan: chunks the server won't send though we fly right by them, planned around. */
-    private WithheldChunks withheld;
+    WithheldChunks withheld;
     /** Contour pattern: blank chunks left when the current loop was planned, for the time estimate and to notice a loop that changed nothing. */
-    private long contourOpen = -1;
-    private int idleLoops;
+    long contourOpen = -1;
+    int idleLoops;
 
     // The strip being flown. u runs along it, v across; its width is measured on the side facing blank ground.
-    private boolean onStrip;
-    private boolean stripAlongX;
-    private int stripV, stripStartU, stripEndU, stripSide;
+    boolean onStrip;
+    boolean stripAlongX;
     /** Chunks on that side explored before the strip: they say nothing about how wide it draws. */
-    private final LongOpenHashSet stripPre = new LongOpenHashSet();
+    final LongOpenHashSet stripPre = new LongOpenHashSet();
     /** Row the player was actually on at each u of the strip: the width is measured from there. */
-    private final Int2IntOpenHashMap stripPath = new Int2IntOpenHashMap();
-    private int measureTicks;
+    final Int2IntOpenHashMap stripPath = new Int2IntOpenHashMap();
+    int measureTicks;
     // For the debug log: the strips flown, and how measuring the last one went
-    private int stripNumber, stripStartTicks;
-    private String stripMeasureNote = "", swathStats = "";
+    int stripNumber, stripStartTicks;
     /** Chunks around each cleanup spot that passing it loads. */
-    private int cleanupRadius;
+    int cleanupRadius;
 
-    private boolean paused;
+    boolean paused;
     private boolean forcingToggle, suppressToggleMsg;
     private boolean startedKeeper;
 
     // Spiral: square rings around a centre chunk. The extents are chunk offsets from the centre
     // reached so far on each side; each leg pushes the next side out by one spacing.
-    private int spiralCX, spiralCZ;
-    private int spiralMinX, spiralMaxX, spiralMinZ, spiralMaxZ;
-    private int spiralDir; // 0 east (+X), 1 south (+Z), 2 west, 3 north
-    private int legCX, legCZ;
+    int spiralCX, spiralCZ;
+    int spiralMinX, spiralMaxX, spiralMinZ, spiralMaxZ;
+    int spiralDir; // 0 east (+X), 1 south (+Z), 2 west, 3 north
+    int legCX, legCZ;
 
     // Time estimate
-    private double speed; // horizontal blocks per second, smoothed
-    private double lastX, lastZ;
-    private double flightDistance;
-    private int activeTicks;
-    private final ProgressEta coverageEta = new ProgressEta();
+    double speed; // horizontal blocks per second, smoothed
+    double lastX, lastZ;
+    double flightDistance;
+    int activeTicks;
+    final ProgressEta coverageEta = new ProgressEta();
     /** What the HUD, the site and the chat show: the raw estimate, steadied. */
-    private final SteadyEta shownEta = new SteadyEta();
-    private int nextProgressReport;
+    final SteadyEta shownEta = new SteadyEta();
+    int nextProgressReport;
 
     public AreaExplorer() {
-        super(OnFocusAddon.CATEGORY, "area-explorer", "Automatically takes off and flies over an area picked on Xaero's World Map (right click > Explore) until every chunk in it is loaded.");
+        super(OnFocusAddon.TRAVEL, "area-explorer", "Automatically takes off and flies over an area picked on Xaero's World Map (right click > Explore) until every chunk in it is loaded.");
         // Stays on through a disconnect so it can reconnect and carry on: Meteor turns other modules off on leaving
         runInMainMenu = true;
         MeteorClient.EVENT_BUS.subscribe(new OffBindListener());
@@ -1392,19 +1242,19 @@ public class AreaExplorer extends Module {
     private class ShareListener {
         @EventHandler
         private void onTick(TickEvent.Post event) {
-            tickNearFavorites();
+            siteWork.tickNearFavorites();
             // Off a server, every tick: joining one has to stop the merging into its map before Xaero opens it
             if (++shareTicks < SHARE_CHECK_TICKS && mc.world != null) return;
             shareTicks = 0;
-            tickMarkerDeletions();
-            tickShare();
-            tickFavorites();
+            shareWork.tickMarkerDeletions();
+            shareWork.tickShare();
+            siteWork.tickFavorites();
         }
     }
 
     /** How often the mod checks in with the site for commands while it's off. */
     private static final int OFF_CHECK_IN_TICKS = 3 * 20;
-    private int offCheckInTicks;
+    int offCheckInTicks;
 
     /** Meteor only runs the pause keybind's action while the module is on: this one carries on with a saved run when it's off. */
     private class OffBindListener {
@@ -1412,27 +1262,27 @@ public class AreaExplorer extends Module {
         @EventHandler
         private void onTick(TickEvent.Post event) {
             if (isActive()) return;
-            if (joinCommand != null) {
-                tickJoinCommand();
+            if (siteWork.joinCommand != null) {
+                siteWork.tickJoinCommand();
                 return;
             }
             if (mc.world == null) {
-                if (++offCheckInTicks >= OFF_CHECK_IN_TICKS) checkInFromMenu();
+                if (++offCheckInTicks >= OFF_CHECK_IN_TICKS) siteWork.checkInFromMenu();
                 return;
             }
             if (mc.player == null || mc.getCurrentServerEntry() == null) return;
-            String site = siteTarget();
+            String site = siteWork.siteTarget();
             if (site == null) return;
-            catchUpSite(site);
+            siteWork.catchUpSite(site);
             if ((!siteCommands.get() && !COMMANDS.hasPending(site)) || ++offCheckInTicks < OFF_CHECK_IN_TICKS) return;
             offCheckInTicks = 0;
-            syncLiveSite();
+            siteWork.syncLiveSite();
         }
 
         @EventHandler
         private void onKey(KeyEvent event) {
             if (event.action != KeyAction.Release || isActive() || mc.world == null || mc.currentScreen != null) return;
-            if (!pauseKey.get().matches(true, event.key, event.modifiers) || !hasSession()) return;
+            if (!pauseKey.get().matches(true, event.key, event.modifiers) || !sessionWork.hasSession()) return;
             // The same key as the module's bind: Meteor turns it on already
             if (keybind.matches(true, event.key, event.modifiers)) return;
             toggle();
@@ -1449,11 +1299,11 @@ public class AreaExplorer extends Module {
                 warning("Turn the module off first - it saves the run again when turned off.");
                 return;
             }
-            if (!hasSession()) {
+            if (!sessionWork.hasSession()) {
                 info("No saved run for this server.");
                 return;
             }
-            forgetSession();
+            sessionWork.forgetSession();
             area = null;
             rescan = false;
             info("Saved run forgotten - it starts afresh next time.");
@@ -1498,14 +1348,14 @@ public class AreaExplorer extends Module {
 
     /** This server's territories, or null off any server. */
     private Territories territories() {
-        String key = sessionKey();
+        String key = sessionWork.sessionKey();
         if (key == null) return null;
         Path dir = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("area-explorer").resolve("territories").resolve(fileSafe(key));
         return Territories.of(dir, problem -> FILE_LOG.warn(problem));
     }
 
     /** The run's ground so far, as its territory: on every save of the run and when it's done. */
-    private void saveRunTerritory() {
+    void saveRunTerritory() {
         if (coverage == null || area == null || territoryId == null) return;
         Territories territories = territories();
         RegistryKey<World> dimension = areaDimension != null ? areaDimension : mc.world != null ? mc.world.getRegistryKey() : leftDimension;
@@ -1522,7 +1372,7 @@ public class AreaExplorer extends Module {
     private boolean rebuildFindsTerritory(Runnable done) {
         if (mc.world == null) return false;
         String dimension = fileSafe(mc.world.getRegistryKey().getValue().getPath());
-        return withArchive(archive -> {
+        return siteWork.withArchive(archive -> {
             List<FindsArchive.Find> finds = archive.all();
             if (finds.isEmpty()) {
                 mc.execute(() -> info("No finds in this dimension to rebuild from."));
@@ -1615,11 +1465,11 @@ public class AreaExplorer extends Module {
             rescanOnReturn = false;
         }
         // The site command running until now is done with: another area takes its place
-        String site = siteTarget();
+        String site = siteWork.siteTarget();
         if (site != null) {
             String running = COMMANDS.current(site);
             if (running != null && !running.equals(startingSiteCommand)) {
-                reportSiteCommand(SiteCommands.State.STOPPED, "Replaced by another area" + (area != null && phase != Phase.SPIRAL && phase != Phase.IDLE ? " at %d%%".formatted(percent()) : ""), true);
+                siteWork.reportSiteCommand(SiteCommands.State.STOPPED, "Replaced by another area" + (area != null && phase != Phase.SPIRAL && phase != Phase.IDLE ? " at %d%%".formatted(percent()) : ""), true);
             }
             COMMANDS.setCurrent(startingSiteCommand == null ? null : site, startingSiteCommand);
         }
@@ -1632,7 +1482,7 @@ public class AreaExplorer extends Module {
         if (mode.get() == Mode.Spiral) mode.set(Mode.Area);
 
         // A new area: the saved run is done with
-        forgetSession();
+        sessionWork.forgetSession();
         if (isActive()) {
             paused = false;
             start();
@@ -1725,8 +1575,8 @@ public class AreaExplorer extends Module {
                         finish();
                         return;
                     }
-                    enteredSector();
-                    reportSector();
+                    sectorTour.enteredSector();
+                    sectorTour.reportSector();
                 }
             }
             case Rescan -> {
@@ -1747,12 +1597,12 @@ public class AreaExplorer extends Module {
             if (phase == Phase.SETTLE) scan = null;
             if (pendingCleanup != null) pendingCleanup.cancel(false);
             pendingCleanup = null;
-            endStrip(false);
+            stripWork.endStrip(false);
             phase = Phase.SWEEP;
             phaseTicks = 0;
             if (!paused) planSweep();
         }
-        saveSession();
+        sessionWork.saveSession();
     }
 
     /** "Skipped sectors: X a..b, Z c..d (n blank), ..." for the end of a run. */
@@ -1809,7 +1659,7 @@ public class AreaExplorer extends Module {
     }
 
     /** Really turns the module off, bypassing the pause-on-bind behaviour. */
-    private void turnOff() {
+    void turnOff() {
         if (!isActive()) return;
         forcingToggle = true;
         try {
@@ -1823,26 +1673,26 @@ public class AreaExplorer extends Module {
         if (isActive() && phase != Phase.IDLE) setPaused(!paused);
     }
 
-    private void setPaused(boolean pause) {
+    void setPaused(boolean pause) {
         if (reconnecting) {
-            carryOnHere();
+            returnWork.carryOnHere();
             return;
         }
         if (pause == paused) return;
         paused = pause;
-        diagnostic("pause-change", paused ? "paused" : "resumed");
-        diagnosticSnapshot(paused ? "pause" : "resume", false);
+        reportWork.diagnostic("pause-change", paused ? "paused" : "resumed");
+        reportWork.diagnosticSnapshot(paused ? "pause" : "resume", false);
         if (paused) {
-            stopExplorerTakeoff();
+            returnWork.stopExplorerTakeoff();
             if (holdForward.get()) mc.options.forwardKey.setPressed(false);
-            if (phase == Phase.SWEEP) endStrip(false); // what's flown of it so far counts
+            if (phase == Phase.SWEEP) stripWork.endStrip(false); // what's flown of it so far counts
             if (phase == Phase.SPIRAL) info("Paused - press the bind again to continue the spiral.");
             else info("Paused at (highlight)%d%%(default) - press the bind again to continue.", percent());
-            siteEvent("info", "pause", phase == Phase.SPIRAL ? "Paused the spiral" : "Paused at %d%%".formatted(percent()));
+            siteWork.siteEvent("info", "pause", phase == Phase.SPIRAL ? "Paused the spiral" : "Paused at %d%%".formatted(percent()));
             // Quitting the game now leaves it to carry on next time
-            saveSession();
+            sessionWork.saveSession();
         } else {
-            if (northExit == null && mc.player.isOnGround()) startExplorerFlight();
+            if (northExit == null && mc.player.isOnGround()) returnWork.startExplorerFlight();
             lastX = mc.player.getX();
             lastZ = mc.player.getZ();
             if (sectorBlocked) {
@@ -1853,204 +1703,28 @@ public class AreaExplorer extends Module {
                 phase = Phase.SWEEP;
             }
             // The chunks around came while paused, maybe long ago: they're in reach all the same
-            seedFreshChunks();
-            loadedSamples.clear();
+            stripWork.seedFreshChunks();
+            stripWork.loadedSamples.clear();
             // We may be anywhere now: the sweep is planned again from here, other routes just carry on
             if (phase == Phase.SWEEP) planSweep();
             else follower.restartLeg(mc.player.getX(), mc.player.getZ());
-            info("Resuming - %s", timeLeftText());
-            siteEvent("info", "resume", "Resumed - " + timeLeftText());
+            info("Resuming - %s", estimateWork.timeLeftText());
+            siteWork.siteEvent("info", "resume", "Resumed - " + estimateWork.timeLeftText());
         }
     }
 
     /** The module's own log file, onfocus/logs/area-explorer.log; the game log gets the lines too. */
     public static final ModuleLog FILE_LOG = new ModuleLog("area-explorer", "AreaExplorer");
 
-    private static void log(String fmt, Object... args) {
+    static void log(String fmt, Object... args) {
         FILE_LOG.info(fmt.formatted(args));
     }
 
-    private JsonObject diagnosticEvent(String event) {
-        JsonObject data = new JsonObject();
-        data.addProperty("event", event);
-        data.addProperty("run", diagnosticRun);
-        data.addProperty("sequence", ++diagnosticSequence);
-        data.addProperty("tick", activeTicks);
-        data.addProperty("phase", phase.name());
-        data.addProperty("paused", paused);
-        data.addProperty("reconnecting", reconnecting);
-        data.addProperty("pattern", pattern.get().name());
-        data.addProperty("mode", sectors != null ? "Sectors" : mode.get().name());
-        if (sectors != null && sectors.current() != null) {
-            Area sector = sectors.current();
-            data.addProperty("pattern", "Strips");
-            data.addProperty("sector", sectors.visited() + 1);
-            data.addProperty("sectorCount", sectors.total());
-            data.addProperty("sectorMinCX", sector.minCX());
-            data.addProperty("sectorMinCZ", sector.minCZ());
-            data.addProperty("sectorMaxCX", sector.maxCX());
-            data.addProperty("sectorMaxCZ", sector.maxCZ());
-            data.addProperty("sectorTransit", sectors.transit());
-            Area next = sectors.plannedNext();
-            if (next != null) {
-                data.addProperty("nextSectorMinCX", next.minCX());
-                data.addProperty("nextSectorMinCZ", next.minCZ());
-                data.addProperty("nextSectorMaxCX", next.maxCX());
-                data.addProperty("nextSectorMaxCZ", next.maxCZ());
-            }
-        }
-        data.addProperty("rescan", rescan);
-        data.addProperty("reach", reach);
-        data.addProperty("radius", radius);
-        data.addProperty("spacing", spacing());
-        data.addProperty("cleanupPass", cleanupPass);
-        data.addProperty("cleanupRadius", cleanupRadius);
-        data.addProperty("explored", explored.size());
-        double observedRate = coverageEta.chunksPerSecond();
-        if (observedRate >= 0) data.addProperty("coverageChunksPerMinute", observedRate * 60);
-        if (area != null) {
-            data.addProperty("areaMinCX", area.minCX());
-            data.addProperty("areaMinCZ", area.minCZ());
-            data.addProperty("areaMaxCX", area.maxCX());
-            data.addProperty("areaMaxCZ", area.maxCZ());
-            data.addProperty("missing", area.total() - explored.size());
-        }
-        if (mc.player != null) {
-            data.addProperty("x", mc.player.getX());
-            data.addProperty("y", mc.player.getY());
-            data.addProperty("z", mc.player.getZ());
-            data.addProperty("yaw", mc.player.getYaw());
-            data.addProperty("speed", speed);
-            data.addProperty("velocityX", mc.player.getVelocity().x);
-            data.addProperty("velocityZ", mc.player.getVelocity().z);
-            data.addProperty("arriveBlocks", phase == Phase.CLEANUP ? cleanupArriveBlocks() : phase == Phase.SWEEP && contour() ? contourArriveBlocks() : arriveBlocks());
-            data.addProperty("remainingBlocks", follower.remainingDistance(mc.player.getX(), mc.player.getZ()));
-        }
-        if (mc.world != null) data.addProperty("dimension", mc.world.getRegistryKey().getValue().toString());
-        Point target = follower.current();
-        if (target != null) data.add("target", diagnosticPoint(target));
-        Point previous = follower.previous();
-        if (previous != null) data.add("previousWaypoint", diagnosticPoint(previous));
-        data.addProperty("waypointIndex", follower.pointIndex());
-        data.addProperty("routePointCount", follower.pointCount());
-        if (scan != null) data.addProperty("pendingMapRegions", scan.pendingRegions());
-        return data;
-    }
-
-    private static JsonObject diagnosticPoint(Point point) {
-        JsonObject data = new JsonObject();
-        data.addProperty("x", point.x());
-        data.addProperty("z", point.z());
-        data.addProperty("sweep", point.sweep());
-        return data;
-    }
-
-    private void diagnostic(String event, String reason) {
-        if (!diagnosticLogging.get()) return;
-        JsonObject data = diagnosticEvent(event);
-        data.addProperty("reason", reason);
-        diagnostics.log(data);
-    }
-
-    private void diagnosticRoute(List<Point> points, String reason) {
-        if (!diagnosticLogging.get()) return;
-        JsonObject data = diagnosticEvent("route");
-        data.addProperty("reason", reason);
-        data.addProperty("pointCount", points.size());
-        data.addProperty("planGeneration", planGeneration);
-        data.addProperty("contourOpen", contourOpen);
-        data.addProperty("idleLoops", idleLoops);
-        JsonArray head = new JsonArray();
-        for (int i = 0; i < Math.min(128, points.size()); i++) head.add(diagnosticPoint(points.get(i)));
-        data.add("firstPoints", head);
-        if (!points.isEmpty()) data.add("lastPoint", diagnosticPoint(points.getLast()));
-        diagnostics.log(data);
-    }
-
-    /** Compact bit masks preserve the exact distinction between unloaded, blank and unknown map. */
-    private int diagnosticChunk(int cx, int cz) {
-        int mask = mc.world.getChunkManager().isChunkLoaded(cx, cz) ? 1 : 0;
-        if (xaero) {
-            int state = XaeroMappedChunkScan.mapState(cx, cz);
-            if (state == XaeroMappedChunkScan.MAPPED) mask |= 2;
-            if (state == XaeroMappedChunkScan.UNKNOWN) mask |= 4;
-        }
-        if (explored.contains(ChunkPos.toLong(cx, cz))) mask |= 8;
-        if (flownOver != null && flownOver.test(cx, cz)) mask |= 16;
-        if (area.contains(cx, cz)) mask |= 32;
-        return mask;
-    }
-
-    private void diagnosticSnapshot(String reason, boolean wholeArea) {
-        if (!diagnosticLogging.get() || area == null || mc.world == null || mc.player == null) return;
-        long started = System.nanoTime();
-        JsonObject data = diagnosticEvent("snapshot");
-        data.addProperty("reason", reason);
-        data.addProperty("chunkEventsSinceSnapshot", diagnosticChunks);
-        data.addProperty("newExploredSinceSnapshot", diagnosticProgress - diagnosticLastExplored);
-        data.addProperty("mapRegionsReadSinceSnapshot", diagnosticMapRegions);
-        data.addProperty("newExploredFromRegionReads", diagnosticMapAdded);
-        data.addProperty("readsMap", readsMap());
-        data.addProperty("coverageShare", coverage == null ? 0 : coverage.coveredShare());
-        diagnosticChunks = 0;
-        diagnosticMapRegions = diagnosticMapAdded = 0;
-        diagnosticLastExplored = diagnosticProgress;
-        ChunkPos player = mc.player.getChunkPos();
-        int r = Math.min(20, Math.max(8, reach + 2));
-        int minX = wholeArea ? area.minCX() : player.x - r;
-        int minZ = wholeArea ? area.minCZ() : player.z - r;
-        int maxX = wholeArea ? area.maxCX() : player.x + r;
-        int maxZ = wholeArea ? area.maxCZ() : player.z + r;
-        // Global snapshots are sampled, never an unbounded scan over the selected rectangle.
-        int stepX = wholeArea ? Math.max(1, (int) Math.ceil(area.width() / 64.0)) : 1;
-        int stepZ = wholeArea ? Math.max(1, (int) Math.ceil(area.depth() / 64.0)) : 1;
-        data.addProperty("minCX", minX);
-        data.addProperty("minCZ", minZ);
-        data.addProperty("stepX", stepX);
-        data.addProperty("stepZ", stepZ);
-        data.addProperty("wholeArea", wholeArea);
-        if (wholeArea && exploredGrid != null) {
-            JsonArray gaps = new JsonArray();
-            for (int[] gap : exploredGrid.uncoveredSamples(128)) {
-                JsonArray coordinates = new JsonArray();
-                coordinates.add(gap[0]);
-                coordinates.add(gap[1]);
-                coordinates.add(diagnosticChunk(gap[0], gap[1]));
-                gaps.add(coordinates);
-            }
-            data.add("firstMissingChunks", gaps);
-        }
-        data.addProperty("maskLegend", "1=loaded,2=mapped,4=mapUnknown,8=explored,16=deferred,32=inArea; two hex digits per chunk, rows increase Z, columns increase X");
-        JsonArray rows = new JsonArray();
-        int sampled = 0, deferredBlank = 0, deferredUnknown = 0, loadedBlank = 0;
-        final String hex = "0123456789abcdef";
-        for (int cz = minZ; cz <= maxZ; cz += stepZ) {
-            StringBuilder row = new StringBuilder();
-            for (int cx = minX; cx <= maxX; cx += stepX) {
-                int mask = diagnosticChunk(cx, cz);
-                row.append(hex.charAt(mask >>> 4)).append(hex.charAt(mask & 15));
-                sampled++;
-                if ((mask & 32) == 0) continue;
-                if ((mask & 22) == 16) deferredBlank++;
-                if ((mask & 20) == 20) deferredUnknown++;
-                if ((mask & 7) == 1) loadedBlank++;
-            }
-            rows.add(row.toString());
-        }
-        data.add("chunkRows", rows);
-        data.addProperty("sampled", sampled);
-        data.addProperty("deferredButBlank", deferredBlank);
-        data.addProperty("deferredMapUnknown", deferredUnknown);
-        data.addProperty("loadedButBlank", loadedBlank);
-        data.addProperty("sampleMillis", (System.nanoTime() - started) / 1_000_000.0);
-        diagnostics.log(data);
-    }
-
-    private Point updateFollower(double arrive) {
+    Point updateFollower(double arrive) {
         Point reached = follower.update(mc.player.getX(), mc.player.getZ(), arrive);
         if (reached != null && diagnosticLogging.get()) {
-            JsonObject data = diagnosticEvent("waypoint-reached");
-            data.add("reached", diagnosticPoint(reached));
+            JsonObject data = reportWork.diagnosticEvent("waypoint-reached");
+            data.add("reached", ExplorerReports.diagnosticPoint(reached));
             double distance = Math.hypot(reached.x() - mc.player.getX(), reached.z() - mc.player.getZ());
             data.addProperty("distance", distance);
             data.addProperty("tolerance", arrive);
@@ -2061,13 +1735,13 @@ public class AreaExplorer extends Module {
     }
 
     /** Chat with notify on, the log file either way. */
-    private void report(String fmt, Object... args) {
+    void report(String fmt, Object... args) {
         if (notify.get()) info(fmt, args);
         else log(fmt, args);
     }
 
     /** Routine progress: chat only with chat-progress on Every (see {@link #tickChatSummary} for Summary), the log file either way. */
-    private void progress(String fmt, Object... args) {
+    void progress(String fmt, Object... args) {
         if (notify.get() && chatProgress.get() == ChatProgress.Every) info(fmt, args);
         else log(fmt, args);
     }
@@ -2086,12 +1760,12 @@ public class AreaExplorer extends Module {
         if (lastChatSummary == 0) lastChatSummary = now;
         if (now - lastChatSummary < summaryMinutes.get() * 60_000L) return;
         lastChatSummary = now;
-        int eta = etaSeconds();
+        int eta = estimateWork.etaSeconds();
         String where = sectors != null
             ? "Sector (highlight)%d/%d(default), ".formatted(Math.min(sectors.visited() + 1, sectors.total()), sectors.total())
             : "";
         info("%s(highlight)%d%%(default) %s%s. This run: %s.", where, percent(), rescan ? "rescanned" : "explored",
-            eta < 0 ? "" : ", about (highlight)%s(default) left".formatted(formatDuration(eta)), foundSummary());
+            eta < 0 ? "" : ", about (highlight)%s(default) left".formatted(formatDuration(eta)), findWork.foundSummary());
     }
 
     // Everything said in chat goes to the log file as well
@@ -2108,7 +1782,7 @@ public class AreaExplorer extends Module {
         String text = message.formatted(args);
         FILE_LOG.warn(text);
         // Not the site's own problems: they'd go round in circles while it can't be reached
-        if (!text.startsWith("Site:")) siteEvent("warn", "warning", text);
+        if (!text.startsWith("Site:")) siteWork.siteEvent("warn", "warning", text);
     }
 
     @Override
@@ -2116,7 +1790,7 @@ public class AreaExplorer extends Module {
         super.error(message, args);
         String text = message.formatted(args);
         FILE_LOG.warn(text);
-        if (!text.startsWith("Site:")) siteEvent("error", "error", text);
+        if (!text.startsWith("Site:")) siteWork.siteEvent("error", "error", text);
     }
 
     @Override
@@ -2129,13 +1803,13 @@ public class AreaExplorer extends Module {
         deadPlayer = mc.player.isDead() ? mc.player : null;
         stopLogged = false;
         StaleRegions.setMaxAgeDays(useXaeroMap.get() ? redrawAfterDays.get() : 0);
-        stopSiteRetry(); // the run sends every half minute itself
+        ExplorerSite.stopSiteRetry(); // the run sends every half minute itself
         // Turned on in game while joining for a site command: that run, not the command's
-        if (joinCommand != null) failJoin(joinCommand, "A run was started in game instead");
+        if (siteWork.joinCommand != null) siteWork.failJoin(siteWork.joinCommand, "A run was started in game instead");
         boolean fresh = freshStart;
         freshStart = false;
         long stepStart = System.nanoTime();
-        if (!fresh && resumeSession()) {
+        if (!fresh && sessionWork.resumeSession()) {
             stepStart = slowStep("carrying on with the saved run", stepStart);
             if (!isActive()) return;
         } else if (mode.get() == Mode.Spiral) {
@@ -2154,12 +1828,12 @@ public class AreaExplorer extends Module {
                 autoTotem.toggle();
                 startedAutoTotem = true;
             }
-            scanLoadedChunksForMarkers();
-            scanLoadedChunksForSigns();
+            markerWork.scanLoadedChunksForMarkers();
+            findWork.scanLoadedChunksForSigns();
             stepStart = slowStep("checking the loaded chunks for markers and signs", stepStart);
             // Reads the all-finds file and takes the earlier runs' files in, before any find comes
-            withArchive(archive -> {});
-            importMarkerWaypoints();
+            siteWork.withArchive(archive -> {});
+            markerWork.importMarkerWaypoints();
             stepStart = slowStep("taking earlier markers from Xaero's waypoints", stepStart);
             // Markers from before the groups: into their groups' sets, so the old and the new ones are together
             if (autoMarkers.get() && groupSets.get()) {
@@ -2180,23 +1854,23 @@ public class AreaExplorer extends Module {
 
     @Override
     public void onDeactivate() {
-        diagnosticSnapshot("deactivate", true);
-        diagnostic("deactivate", "module disabled or run finished");
+        reportWork.diagnosticSnapshot("deactivate", true);
+        reportWork.diagnostic("deactivate", "module disabled or run finished");
         if (phase != Phase.IDLE && !stopLogged) {
-            siteEvent("info", "stop", phase == Phase.SPIRAL ? "Stopped the spiral %s out - turning it on carries on".formatted(formatBlocks(spiralExtent() * 16))
+            siteWork.siteEvent("info", "stop", phase == Phase.SPIRAL ? "Stopped the spiral %s out - turning it on carries on".formatted(formatBlocks(spiralExtent() * 16))
                 : area == null ? "Stopped" : "Stopped at %d%% - the run is saved, turning it on carries on".formatted(percent()));
-            if (phase != Phase.SPIRAL) reportSiteCommand(SiteCommands.State.STOPPED, area == null ? "Stopped in game"
+            if (phase != Phase.SPIRAL) siteWork.reportSiteCommand(SiteCommands.State.STOPPED, area == null ? "Stopped in game"
                 : "Stopped in game at %d%% - turning the module on carries on".formatted(percent()), false);
         }
         stopLogged = true;
         StaleRegions.saveAll();
         // Stopped before done: turning it on again carries on, even after a restart. Done runs forget it right after.
-        saveSession();
+        sessionWork.saveSession();
         if (phase != Phase.IDLE && activeTicks >= MIN_FLIGHT_SECONDS * 20) lastFlightSpeed = flightDistance * 20 / activeTicks;
         if (northExit != null || phase != Phase.IDLE && holdForward.get()) mc.options.forwardKey.setPressed(false);
         northExit = null;
         lastSafetyY = Double.NaN;
-        stopExplorerTakeoff();
+        returnWork.stopExplorerTakeoff();
         ElytraControl flight = Modules.get().get(ElytraControl.class);
         if (startedElytraControl) {
             startedElytraControl = false;
@@ -2234,8 +1908,8 @@ public class AreaExplorer extends Module {
         playerDrops.clear();
         deathSpots.clear();
         deadPlayer = null;
-        if (mc.world != null) markLootPiles(true);
-        lootPiles.clear();
+        if (mc.world != null) markerWork.markLootPiles(true);
+        markerWork.lootPiles.clear();
         baseEntityCheckTicks = 0;
         reconnecting = false;
         lastRunServer = null;
@@ -2245,14 +1919,14 @@ public class AreaExplorer extends Module {
 
         // Finds not written yet make the file if there's none: its writes wait for a few to gather
         if (signFile != null || (foundFileDirty && mc.world != null)) {
-            writeFoundFile("─".repeat(58) + "\n  Total: %s · finished %s\n".formatted(foundSummary(), LocalDateTime.now().format(SIGN_DATE_TIME)));
-            report("Saved (highlight)%s(default) to (highlight)%s(default).", foundSummary(), signFile);
+            findWork.writeFoundFile("─".repeat(58) + "\n  Total: %s · finished %s\n".formatted(findWork.foundSummary(), LocalDateTime.now().format(SIGN_DATE_TIME)));
+            report("Saved (highlight)%s(default) to (highlight)%s(default).", findWork.foundSummary(), signFile);
         }
-        flushArchive();
+        siteWork.flushArchive();
         // The site hears the run stopped, and gets the finds still waiting - and what it doesn't take, later
-        syncSite();
-        finishMap();
-        retrySite();
+        siteWork.syncSite();
+        siteWork.finishMap();
+        siteWork.retrySite();
         foundFileDirty = false;
         foundFileTicks = 0;
         archiveTicks = 0;
@@ -2290,6 +1964,14 @@ public class AreaExplorer extends Module {
     }
 
     @Override
+    public ModuleStatus status() {
+        String text = getInfoString();
+        if (text == null) return null;
+        boolean counted = phase != Phase.SPIRAL && area != null;
+        return new ModuleStatus(text, counted ? percent() / 100.0 : -1, paused ? "press the bind to go on" : null);
+    }
+
+    @Override
     public String getInfoString() {
         if (phase == Phase.IDLE) return null;
         if (northExit != null) return "Exiting north";
@@ -2311,24 +1993,24 @@ public class AreaExplorer extends Module {
     private String infoText() {
         if (paused) return "Paused %d%%".formatted(percent());
         if (phase == Phase.SCAN) return "Reading map";
-        int eta = etaSeconds();
+        int eta = estimateWork.etaSeconds();
         if (phase == Phase.SETTLE) return "%d%% checking%s".formatted(percent(),
             sectors != null && eta >= 0 ? " ~" + formatDuration(eta) : "");
         return eta < 0 ? "%d%%".formatted(percent()) : "%d%% ~%s".formatted(percent(), formatDuration(eta));
     }
 
     /** Explored is what's drawn on Xaero's map: with it installed, and not on a rescan. */
-    private boolean readsMap() {
+    boolean readsMap() {
         return xaero && !rescan;
     }
 
     /** A rescan always flies strips: the loops follow the edge of blank map, and there's none. */
-    private boolean contour() {
+    boolean contour() {
         return sectors == null && mode.get() != Mode.Sectors && pattern.get() == Pattern.Contour && !rescan;
     }
 
     /** Coverage remains global; only route planning and cleanup are confined to the active sector. */
-    private Area planningArea() {
+    Area planningArea() {
         return sectors != null && sectors.current() != null ? sectors.current() : area;
     }
 
@@ -2338,7 +2020,7 @@ public class AreaExplorer extends Module {
         boolean useSectors = mode.get() == Mode.Sectors;
         if (useSectors == (sectors != null)) return false;
 
-        endStrip(false);
+        stripWork.endStrip(false);
         planGeneration++;
         if (pendingSweep != null) pendingSweep.cancel(false);
         pendingSweep = null;
@@ -2352,10 +2034,10 @@ public class AreaExplorer extends Module {
         follower.clear();
         sweepHead = null;
         shownEta.reset();
-        sectors = useSectors ? newSectors() : null;
+        sectors = useSectors ? sectorTour.newSectors() : null;
         if (useSectors) {
-            startSectorSwath();
-            enteredSector();
+            sectorTour.startSectorSwath();
+            sectorTour.enteredSector();
         } else if (sectorSwath.auto()) reach = sectorSwath.ceiling() + 1;
         report("Switched the current run to (highlight)%s(default); keeping %d confirmed chunks and rebuilding the route.",
             useSectors ? "Sectors" : "Area", explored.size());
@@ -2369,126 +2051,19 @@ public class AreaExplorer extends Module {
             }
             phase = Phase.SWEEP;
             phaseTicks = 0;
-            if (sectors != null) reportSector();
+            if (sectors != null) sectorTour.reportSector();
             if (!paused) planSweep();
         }
-        saveSession();
+        sessionWork.saveSession();
         return true;
     }
 
-    private boolean confirmedChunk(int x, int z) {
+    boolean confirmedChunk(int x, int z) {
         return explored.contains(ChunkPos.toLong(x, z));
     }
 
-    private boolean prepareSector() {
-        if (sectors == null) return true;
-        int before = sectors.currentIndex();
-        while (sectors.advance(this::confirmedChunk, playerChunkX(), playerChunkZ())) {
-            sectorFinished();
-            cleanupPass = 0;
-        }
-        if (sectors.current() == null) {
-            finish();
-            return false;
-        }
-        if (before != sectors.currentIndex()) {
-            enteredSector();
-            reportSector();
-        }
-        return true;
-    }
-
-    /** New runs use the world-aligned grid: the same sectors whatever rectangle is selected. */
-    private SectorTraversal newSectors() {
-        return new SectorTraversal(area, sectorSize.get(), true, playerChunkX(), playerChunkZ());
-    }
-
-    /** Called with {@link #reach} holding the swath expected from the view distance or learned before. */
-    private void startSectorSwath() {
-        if (restoredSwath != null) sectorSwath.restore(restoredSwath[0], restoredSwath[1], sectorReachSetting.get());
-        else sectorSwath.start(reach, sectorReachSetting.get());
-        restoredSwath = null;
-        applySectorSwath();
-        int fitted = SectorPlanner.fittedSize(sectors.size(), reach);
-        log("Sectors: swath %d chunks to each side (%s), strips %d chunks apart%s", reach,
-            sectorSwath.auto() ? "auto, at most " + sectorSwath.ceiling() : "fixed", SectorPlanner.spacing(reach),
-            fitted == sectors.size() ? "" : "; sector-size %d would fit whole strips without overlap".formatted(fitted));
-    }
-
-    private void applySectorSwath() {
-        reach = sectorSwath.current();
-        pendingReach.clear();
-        if (sectors != null) sectors.setReach(reach);
-    }
-
-    /** The sector just left was finished: learn from it for the swath and the estimate. */
-    private void sectorFinished() {
-        if (sectorWorked && cleanupPass == 0 && sectorSwath.swept(false)) {
-            applySectorSwath();
-            log("Sectors: %d sectors in a row without gaps, swath widened to %d chunks", SectorReach.CLEAN_TO_WIDEN, reach);
-        }
-        if (sectorTimed >= 0) sectorEta.finished(sectorTicks / 20.0, sectorStartMissing);
-        sectorTimed = -1;
-    }
-
-    /** A new current sector: start timing it, and give a deferred one a fresh unavailable-chunk budget. */
-    private void enteredSector() {
-        sectorWorked = false;
-        sectorWork = null;
-        sectorGapsNanos = 0;
-        if (sectors == null || sectors.current() == null) return;
-        sectorTimed = sectors.currentIndex();
-        sectorTicks = 0;
-        sectorStartMissing = sectors.missing(this::confirmedChunk);
-        if (sectors.state(sectors.currentIndex()) == SectorTraversal.State.DEFERRED) {
-            withheld = new WithheldChunks(area);
-            flownOver = new DeferredChunks(area);
-        }
-    }
-
-    private void reportSector() {
-        Area sector = sectors.current();
-        boolean retry = sectors.state(sectors.currentIndex()) == SectorTraversal.State.DEFERRED;
-        progress("%s (highlight)%d/%d(default): %dx%d chunks at X %d..%d, Z %d..%d; %d unconfirmed.",
-            sectors.transit() ? "Mapped transit sector" : retry ? "Retrying deferred sector" : "Sector",
-            Math.min(sectors.visited() + 1, sectors.total()), sectors.total(), sector.width(), sector.depth(),
-            sector.minCX() * 16, sector.maxCX() * 16 + 15, sector.minCZ() * 16, sector.maxCZ() * 16 + 15, sectors.missing(this::confirmedChunk));
-    }
-
-    /**
-     * The sector is still blank after its cleanup passes: carry on elsewhere and come back to it
-     * once, after every other sector; a second failure skips it. Pause mode waits for the bind instead.
-     */
-    private void deferSector() {
-        int index = sectors.currentIndex();
-        Area sector = sectors.current();
-        long left = sectors.missing(this::confirmedChunk);
-        if (pendingCleanup != null) pendingCleanup.cancel(false);
-        pendingCleanup = null;
-        if (scan != null) scan.cancel();
-        scan = null;
-        endStrip(false);
-        boolean more = sectors.defer(this::confirmedChunk, playerChunkX(), playerChunkZ());
-        boolean skipped = sectors.state(index) == SectorTraversal.State.SKIPPED;
-        warning("Sector at X %d..%d, Z %d..%d %s: %d chunks never confirmed.",
-            sector.minCX() * 16, sector.maxCX() * 16 + 15, sector.minCZ() * 16, sector.maxCZ() * 16 + 15,
-            skipped ? "skipped after its retry" : "deferred - retried after every other sector", left);
-        sectorTimed = -1;
-        cleanupPass = 0;
-        if (!more) {
-            finish();
-            return;
-        }
-        enteredSector();
-        reportSector();
-        phase = Phase.SWEEP;
-        phaseTicks = 0;
-        planSweep();
-        saveSession();
-    }
-
     /** Unconfirmed chunks of every sector still to work, re-counted every few seconds for the estimate. */
-    private long[] sectorWork() {
+    long[] sectorWork() {
         if (sectorWork == null || activeTicks - sectorWorkTick >= 100 || activeTicks < sectorWorkTick) {
             sectorWork = sectors.remainingWork(this::confirmedChunk);
             sectorWorkTick = activeTicks;
@@ -2496,11 +2071,11 @@ public class AreaExplorer extends Module {
         return sectorWork;
     }
 
-    private int percent() {
+    int percent() {
         return area == null ? 0 : (int) (explored.size() * 100L / area.total());
     }
 
-    private void start() {
+    void start() {
         if (areaDimension != null && !areaDimension.equals(mc.world.getRegistryKey())) {
             error("The selected area is in another dimension.");
             turnOff();
@@ -2508,7 +2083,7 @@ public class AreaExplorer extends Module {
         }
 
         if (mode.get() == Mode.Sectors) {
-            if (sectors == null) sectors = newSectors();
+            if (sectors == null) sectors = sectorTour.newSectors();
         } else sectors = null;
         resetFlightState();
         cleanupPass = 0;
@@ -2530,8 +2105,8 @@ public class AreaExplorer extends Module {
         restoredCoverage = null;
         lastCoverageChunk = Long.MIN_VALUE;
         coverageSentVersion = -1;
-        loadedSamples.clear();
-        seedFreshChunks();
+        stripWork.loadedSamples.clear();
+        stripWork.seedFreshChunks();
 
         if (rescan) {
             markRescanned();
@@ -2556,9 +2131,9 @@ public class AreaExplorer extends Module {
         }
 
         String verb = rescan ? (carryingOn ? "Carrying on rescanning" : "Started rescanning") : (carryingOn ? "Carrying on exploring" : "Started exploring");
-        siteEvent("info", "start", "%s a %dx%d chunk area (X %d to %d, Z %d to %d)".formatted(verb, area.width(), area.depth(),
+        siteWork.siteEvent("info", "start", "%s a %dx%d chunk area (X %d to %d, Z %d to %d)".formatted(verb, area.width(), area.depth(),
             area.minCX() * 16, area.maxCX() * 16 + 15, area.minCZ() * 16, area.maxCZ() * 16 + 15));
-        reportSiteCommand(SiteCommands.State.RUNNING, carryingOn ? "Carrying on" : "", false);
+        siteWork.reportSiteCommand(SiteCommands.State.RUNNING, carryingOn ? "Carrying on" : "", false);
 
         if (readsMap() && useXaeroMap.get()) {
             phase = Phase.SCAN;
@@ -2571,8 +2146,8 @@ public class AreaExplorer extends Module {
     }
 
     /** State both modes start from: counters, view distance and swath width. */
-    private void resetFlightState() {
-        startExplorerFlight();
+    void resetFlightState() {
+        returnWork.startExplorerFlight();
         diagnosticRun = UUID.randomUUID().toString();
         diagnosticSequence = diagnosticTicks = 0;
         diagnosticChunks = diagnosticProgress = diagnosticLastExplored = 0;
@@ -2589,9 +2164,9 @@ public class AreaExplorer extends Module {
         restoredFlightDistance = 0;
         restoredActiveTicks = 0;
         mapCheckTicks = 0;
-        loadedSamples.clear();
-        seedFreshChunks();
-        loadedReachStability.reset();
+        stripWork.loadedSamples.clear();
+        stripWork.seedFreshChunks();
+        stripWork.loadedReachStability.reset();
         coverageEta.reset();
         shownEta.reset();
         sectorEta.reset();
@@ -2611,12 +2186,12 @@ public class AreaExplorer extends Module {
         // Xaero leaves the outermost loaded ring undrawn; the real value gets measured in flight
         reach = xaero ? Math.max(1, radius - 1) : radius;
         pendingReach.clear();
-        Integer learned = learnedReach.get(reachKey());
+        Integer learned = learnedReach.get(stripWork.reachKey());
         if (xaero && learned != null && learned != reach) {
             log("Using swath width %d learned in flight instead of %d from the view distance", learned, reach);
             reach = learned;
         }
-        if (sectors != null) startSectorSwath();
+        if (sectors != null) sectorTour.startSectorSwath();
 
         if (useElytraKeeper.get()) {
             ElytraKeeper keeper = Modules.get().get(ElytraKeeper.class);
@@ -2627,7 +2202,7 @@ public class AreaExplorer extends Module {
         }
         flightCheckTicks = FLIGHT_CHECK_TICKS;
         if (diagnosticLogging.get()) {
-            JsonObject data = diagnosticEvent("flight-start");
+            JsonObject data = reportWork.diagnosticEvent("flight-start");
             data.addProperty("schema", 1);
             data.addProperty("server", mc.getCurrentServerEntry() == null ? "singleplayer" : mc.getCurrentServerEntry().address);
             data.addProperty("viewDistanceSetting", viewDistance.get());
@@ -2642,7 +2217,7 @@ public class AreaExplorer extends Module {
         }
     }
 
-    private XaeroMappedChunkScan newScan() {
+    XaeroMappedChunkScan newScan() {
         Area readArea = phase == Phase.SETTLE ? planningArea() : area;
         return new XaeroMappedChunkScan(readArea.minCX(), readArea.minCZ(), readArea.maxCX(), readArea.maxCZ(), true);
     }
@@ -2656,7 +2231,7 @@ public class AreaExplorer extends Module {
     }
 
     /** A map region got read (from memory or its file): its drawn chunks are explored. */
-    private void onRegionRead(long region, LongArrayList mapped) {
+    void onRegionRead(long region, LongArrayList mapped) {
         int before = explored.size();
         for (int i = 0; i < mapped.size(); i++) addExplored(mapped.getLong(i));
         diagnosticMapRegions++;
@@ -2702,9 +2277,9 @@ public class AreaExplorer extends Module {
     private void beginSweep() {
         phase = Phase.SWEEP;
         if (sectors != null) {
-            if (!prepareSector()) return;
-            if (sectorTimed < 0) enteredSector();
-            reportSector();
+            if (!sectorTour.prepareSector()) return;
+            if (sectorTimed < 0) sectorTour.enteredSector();
+            sectorTour.reportSector();
         }
         if (rescan) {
             report("Rescanning (highlight)%dx%d(default) chunks in strips, view distance (highlight)%d(default), strip spacing (highlight)%d(default): items, signs and markers are looked for again and the map is redrawn.",
@@ -2715,17 +2290,17 @@ public class AreaExplorer extends Module {
                 scan != null ? "explored so far - the rest of the World Map is read in flight, the route and time shrink as it comes in" : "already explored");
         }
         planSweep();
-        if (phase == Phase.SWEEP) reportEstimate();
+        if (phase == Phase.SWEEP) estimateWork.reportEstimate();
     }
 
     /** Plans the sweep over blank ground, deferring chunks actually loaded along the flight path. */
-    private void planSweep() {
-        if (!prepareSector()) return;
+    void planSweep() {
+        if (!sectorTour.prepareSector()) return;
         if (contour()) {
             planLoop();
             return;
         }
-        takePendingReach();
+        stripWork.takePendingReach();
         planGeneration++;
         pendingSweep = null;
         long started = System.nanoTime();
@@ -2739,13 +2314,13 @@ public class AreaExplorer extends Module {
             : CoveragePlanner.sweep(area, reach, overlap.get(), done, playerChunkX(), playerChunkZ());
         if (sectors != null && !sectorExitOnly && !plan.isEmpty()) sectorWorked = true;
         if (plan.isEmpty()) {
-            startSettle();
+            cleanupWork.startSettle();
             return;
         }
         long sweepDone = System.nanoTime();
         setRoute(plan);
         long took = System.nanoTime() - started;
-        notePlan("planning the sweep", took);
+        reportWork.notePlan("planning the sweep", took);
         log("Sweep planned: %d strips, %.0f blocks, in %d ms (grid %d, strips %d, route %d)", plan.size(),
             follower.remainingDistance(mc.player.getX(), mc.player.getZ()), took / 1_000_000,
             (gridDone - started) / 1_000_000, (sweepDone - gridDone) / 1_000_000, (System.nanoTime() - sweepDone) / 1_000_000);
@@ -2760,12 +2335,12 @@ public class AreaExplorer extends Module {
             planSweep();
             return;
         }
-        if (!prepareSector()) return;
+        if (!sectorTour.prepareSector()) return;
         if (contour()) {
             planLoop();
             return;
         }
-        takePendingReach();
+        stripWork.takePendingReach();
         long started = System.nanoTime();
         ChunkGrid done = planGrid(true).copy();
         int generation = ++planGeneration;
@@ -2799,13 +2374,13 @@ public class AreaExplorer extends Module {
         }
         if (planned.generation() != planGeneration) return false;
         if (planned.plan().isEmpty()) {
-            startSettle();
+            cleanupWork.startSettle();
             return false;
         }
         long started = System.nanoTime();
         setRoute(planned.plan());
         long onTick = planned.prepareNanos() + System.nanoTime() - started;
-        notePlan("planning the sweep", onTick);
+        reportWork.notePlan("planning the sweep", onTick);
         log("Sweep planned: %d strips, %.0f blocks, in %d ms in the background, %d ms on the game thread", planned.plan().size(),
             follower.remainingDistance(mc.player.getX(), mc.player.getZ()), planned.planNanos() / 1_000_000, onTick / 1_000_000);
         return false;
@@ -2816,7 +2391,7 @@ public class AreaExplorer extends Module {
      * actual flight path while the map catches up. Rebuilt for every plan from
      * {@link #exploredGrid}: copying its bits is quick, adding a big map's chunks one by one took 10 ms.
      */
-    private ChunkGrid planGrid(boolean withFlownOver) {
+    ChunkGrid planGrid(boolean withFlownOver) {
         if (planGrid == null || !planGrid.area().equals(area)) planGrid = new ChunkGrid(area);
         if (exploredGrid == null || !exploredGrid.area().equals(area)) {
             exploredGrid = new ChunkGrid(area);
@@ -2837,10 +2412,10 @@ public class AreaExplorer extends Module {
             // The map read at the start has finished: plan again without what turned out drawn
             log("Map read: %s", scan.summary());
             scan = null;
-            endStrip(false);
+            stripWork.endStrip(false);
             planSweep();
             if (phase == Phase.SWEEP) {
-                int eta = etaSeconds();
+                int eta = estimateWork.etaSeconds();
                 report("World Map read in full: (highlight)%d%%(default) explored%s.", percent(),
                     eta < 0 ? "" : ", about (highlight)%s(default) left plus cleanup".formatted(formatDuration(eta)));
             }
@@ -2850,9 +2425,9 @@ public class AreaExplorer extends Module {
             tickLoop();
             return;
         }
-        if (advanceConfirmedSector()) return;
+        if (cleanupWork.advanceConfirmedSector()) return;
         if (sectors != null && !sectorExitOnly && sectors.missing(this::confirmedChunk) == 0) {
-            endStrip(false);
+            stripWork.endStrip(false);
             planSweep();
             return;
         }
@@ -2866,8 +2441,8 @@ public class AreaExplorer extends Module {
                 Math.max(sweepHead.z1(), sweepHead.z2()) + reach)) {
             // Approaching a strip or a leftover spot can load all of it before we arrive.
             // Re-plan from here instead of finishing its obsolete transit or sweep leg.
-            diagnostic("covered-sweep-replan", "first strip task already confirmed covered");
-            endStrip(false);
+            reportWork.diagnostic("covered-sweep-replan", "first strip task already confirmed covered");
+            stripWork.endStrip(false);
             planSweepInBackground();
             return;
         }
@@ -2880,7 +2455,7 @@ public class AreaExplorer extends Module {
         Point reached = updateFollower(arriveBlocks());
         if (reached != null) {
             if (reached.sweep()) {
-                endStrip(true);
+                stripWork.endStrip(true);
                 // Re-plan after every strip. The just-flown swath is now covered, and starting
                 // again from this endpoint keeps the explorer working through nearby blank ground
                 // instead of following a stale global route and returning to this pocket later.
@@ -2890,20 +2465,20 @@ public class AreaExplorer extends Module {
                 }
             }
             if (follower.isDone()) {
-                startSettle();
+                cleanupWork.startSettle();
                 return;
             }
-            if (follower.current().sweep()) beginStrip();
+            if (follower.current().sweep()) stripWork.beginStrip();
         }
 
         if (sectors != null) return; // fixed two-chunk footprint and a stable route for this sector
         if (onStrip && readsMap() && ++measureTicks >= MEASURE_INTERVAL_TICKS) {
             measureTicks = 0;
-            measureStrip();
-        } else if (onStrip && rescan && ++measureTicks >= LOADED_SAMPLE_TICKS) {
+            stripWork.measureStrip();
+        } else if (onStrip && rescan && ++measureTicks >= ExplorerStrips.LOADED_SAMPLE_TICKS) {
             measureTicks = 0;
             // Just turned onto the strip from one a spacing away: the far rows across it are still coming
-            if (activeTicks - stripStartTicks >= LOADED_SETTLE_TICKS) sampleLoadedReach();
+            if (activeTicks - stripStartTicks >= ExplorerStrips.LOADED_SETTLE_TICKS) stripWork.sampleLoadedReach();
         }
     }
 
@@ -2916,10 +2491,10 @@ public class AreaExplorer extends Module {
         long open = ContourPlanner.openCells(area, done);
         // A loop that left as much blank as before won't do better a second time
         if (contourOpen >= 0 && open >= contourOpen && ++idleLoops >= 2) {
-            diagnostic("contour-stop", "two loops without planned coverage progress");
-            diagnosticSnapshot("contour-stalled", true);
+            reportWork.diagnostic("contour-stop", "two loops without planned coverage progress");
+            reportWork.diagnosticSnapshot("contour-stalled", true);
             log("Loops stopped making progress, %d chunks left for the cleanup", open);
-            startSettle();
+            cleanupWork.startSettle();
             return;
         }
         if (open < contourOpen) idleLoops = 0;
@@ -2927,9 +2502,9 @@ public class AreaExplorer extends Module {
 
         List<double[]> loop = ContourPlanner.nextLoop(area, reach, overlap.get(), done, playerChunkX(), playerChunkZ());
         if (loop.isEmpty()) {
-            diagnostic("contour-stop", "planner returned no loop");
-            diagnosticSnapshot("contour-empty", true);
-            startSettle();
+            reportWork.diagnostic("contour-stop", "planner returned no loop");
+            reportWork.diagnosticSnapshot("contour-empty", true);
+            cleanupWork.startSettle();
             return;
         }
         List<Point> points = new ArrayList<>(loop.size());
@@ -2937,20 +2512,20 @@ public class AreaExplorer extends Module {
         follower.setRoute(points, mc.player.getX(), mc.player.getZ());
         boolean corridor = points.size() > 1 && (points.getFirst().x() != points.getLast().x()
             || points.getFirst().z() != points.getLast().z());
-        diagnosticRoute(points, corridor ? "corridor-centre" : "contour-loop");
+        reportWork.diagnosticRoute(points, corridor ? "corridor-centre" : "contour-loop");
         onStrip = false;
         long took = System.nanoTime() - started;
-        notePlan("planning a loop", took);
+        reportWork.notePlan("planning a loop", took);
         log("%s planned: %d points, %.0f blocks, %d chunks blank, in %d ms", corridor ? "Corridor centre line" : "Loop",
             points.size(), follower.remainingDistance(mc.player.getX(), mc.player.getZ()), open, took / 1_000_000);
     }
 
     private void tickLoop() {
-        if (++measureTicks >= LOADED_SAMPLE_TICKS) {
+        if (++measureTicks >= ExplorerStrips.LOADED_SAMPLE_TICKS) {
             measureTicks = 0;
             // Contours have no fixed strip axis; sample across the actual flight direction.
             var velocity = mc.player.getVelocity();
-            sampleLoadedReach(Math.abs(velocity.x) >= Math.abs(velocity.z));
+            stripWork.sampleLoadedReach(Math.abs(velocity.x) >= Math.abs(velocity.z));
         }
         markFlownOver();
         updateFollower(contourArriveBlocks());
@@ -2964,7 +2539,7 @@ public class AreaExplorer extends Module {
                 Point target = follower.current();
                 if (CoveragePlanner.hasOpenAlong(area, reach + 1, confirmed, playerChunkX(), playerChunkZ(),
                     (target.x() - 8) / 16, (target.z() - 8) / 16)) break;
-                diagnostic("covered-leg-skip", "remaining leg swath already confirmed explored");
+                reportWork.diagnostic("covered-leg-skip", "remaining leg swath already confirmed explored");
                 follower.skip(mc.player.getX(), mc.player.getZ());
             }
         }
@@ -2988,12 +2563,12 @@ public class AreaExplorer extends Module {
     }
 
     /** Blocks still to fly in the sweep: the rest of the route, plus for loops a guess at the ones to come. */
-    private double sweepBlocksLeft() {
+    double sweepBlocksLeft() {
         return sweepBlocksLeft(mc.player.getX(), mc.player.getZ());
     }
 
     /** The same from the given spot - where we were dropped, while off the server. */
-    private double sweepBlocksLeft(double x, double z) {
+    double sweepBlocksLeft(double x, double z) {
         double blocks = follower.remainingDistance(x, z) + (phase == Phase.CLEANUP ? cleanupTailBlocks : 0);
         if (phase == Phase.SWEEP && contour() && area != null) {
             // Use current missing coverage, not the count frozen when the loop was planned.
@@ -3002,602 +2577,17 @@ public class AreaExplorer extends Module {
         return blocks;
     }
 
-    private void beginStrip() {
-        Point from = follower.previous(), to = follower.current();
-        int x1 = chunk(from.x()), z1 = chunk(from.z()), x2 = chunk(to.x()), z2 = chunk(to.z());
-        stripAlongX = z1 == z2;
-        stripV = stripAlongX ? z1 : x1;
-        stripStartU = stripAlongX ? x1 : z1;
-        stripEndU = stripAlongX ? x2 : z2;
-        onStrip = true;
-        measureTicks = 0;
-        stripPath.clear();
-        stripNumber++;
-        stripStartTicks = activeTicks;
-        stripMeasureNote = readsMap() ? "not measured" : rescan ? "measured from the chunks loaded" : "no map to measure on";
-
-        // The side with more blank ground is the one this strip's width shows on
-        stripSide = 0;
-        stripPre.clear();
-        if (!readsMap()) {
-            logStripStart();
-            return;
-        }
-        int lo = Math.min(stripStartU, stripEndU), hi = Math.max(stripStartU, stripEndU);
-        int plus = 0, minus = 0;
-        for (int u = lo; u <= hi; u++) {
-            for (int k = 1; k <= 2 * reach; k++) {
-                if (inArea(u, stripV + k) && !explored.contains(stripKey(u, stripV + k))) plus++;
-                if (inArea(u, stripV - k) && !explored.contains(stripKey(u, stripV - k))) minus++;
-            }
-        }
-        if (plus == 0 && minus == 0) {
-            stripMeasureNote = "no blank ground beside it to measure on";
-            logStripStart();
-            return;
-        }
-        stripSide = plus >= minus ? 1 : -1;
-        // From a bit behind the line too: the player may fly off it to the other side
-        for (int u = lo; u <= hi; u++) {
-            for (int k = -4; k <= MAX_MEASURED_RADIUS + 4 && inArea(u, stripV + stripSide * k); k++) {
-                long key = stripKey(u, stripV + stripSide * k);
-                if (explored.contains(key)) stripPre.add(key);
-            }
-        }
-        logStripStart();
-    }
-
-    private void logStripStart() {
-        log("Strip %d: %d chunks along %s at %s %d, swath %d, blank side %s", stripNumber, Math.abs(stripEndU - stripStartU) + 1,
-            stripAlongX ? "X" : "Z", stripAlongX ? "chunk Z" : "chunk X", stripV, reach, stripSide == 0 ? "none" : stripSide > 0 ? "+" : "-");
-    }
-
-    /** Logs the current strip's progress; coverage is recorded from actual loaded chunks. */
-    private void endStrip(boolean complete) {
-        if (!onStrip) return;
-        onStrip = false;
-        int to = stripEndU;
-        if (!complete) {
-            int dir = Integer.signum(stripEndU - stripStartU);
-            double x = mc.player == null ? leftX : mc.player.getX();
-            double z = mc.player == null ? leftZ : mc.player.getZ();
-            int pu = chunk(stripAlongX ? x : z);
-            if ((pu - stripStartU) * dir <= 0) {
-                log("Strip %d left before getting onto it", stripNumber);
-                return; // not started on it yet
-            }
-            if ((pu - stripEndU) * dir < 0) to = pu;
-        }
-        double seconds = (activeTicks - stripStartTicks) / 20.0;
-        int flown = Math.abs(to - stripStartU) + 1;
-        log("Strip %d %s: %d of %d chunks in %.0f s (%.0f blocks/s), %s", stripNumber, complete ? "done" : "cut short", flown,
-            Math.abs(stripEndU - stripStartU) + 1, seconds, seconds > 0 ? flown * 16 / seconds : 0, stripMeasureNote);
-        if (complete) strikeUnsentAlongStrip();
-    }
-
-    /**
-     * Rescan: the chunks the finished strip was planned to cover that still didn't come get a strike.
-     * The planner counts a strip's ends as covering a swath further on, so those count too.
-     */
-    private void strikeUnsentAlongStrip() {
-        if (!rescan || withheld == null || area == null) return;
-        int lo = Math.min(stripStartU, stripEndU) - reach, hi = Math.max(stripStartU, stripEndU) + reach;
-        int gaveUp = 0;
-        var cm = mc.world.getChunkManager();
-        for (int u = lo; u <= hi; u++) {
-            for (int v = stripV - reach; v <= stripV + reach; v++) {
-                int cx = stripAlongX ? u : v, cz = stripAlongX ? v : u;
-                if (!area.contains(cx, cz) || explored.contains(ChunkPos.toLong(cx, cz))) continue;
-                // Came in since the last check: counted as rescanned on the next one
-                if (cm.isChunkLoaded(cx, cz)) continue;
-                if (withheld.missedStrip(cx, cz)) gaveUp++;
-            }
-        }
-        if (gaveUp > 0) logWithheld(gaveUp, "after %d strips over them".formatted(WithheldChunks.GIVE_UP_STRIPS));
-    }
-
-    private void logWithheld(int gaveUp, String how) {
-        ChunkPos p = mc.player.getChunkPos();
-        log("The server hasn't sent %d chunk%s near %d, %d %s - skipping %s (%d in all)", gaveUp, gaveUp == 1 ? "" : "s",
-            p.x * 16 + 8, p.z * 16 + 8, how, gaveUp == 1 ? "it" : "them", withheld.size());
-        diagnostic("withheld-skip", "gave up on " + gaveUp + " chunks the server doesn't send, " + how);
-    }
-
-
-    /** Rescan: how often the loaded width across the strip is sampled, and how many samples make a width. */
-    private static final int LOADED_SAMPLE_TICKS = 20, LOADED_SAMPLES = 15;
-    /** Rescan: not sampled for the first seconds of a strip, while the server still sends the rows across it. */
-    private static final int LOADED_SETTLE_TICKS = 100;
-    private final IntArrayList loadedSamples = new IntArrayList();
-    private final ReachStability loadedReachStability = new ReachStability();
-    /** When the chunks around came, so ones left from an earlier strip don't count as loaded across this one. */
-    private final FreshChunks freshChunks = new FreshChunks();
-
-    /**
-     * Rescan and contours: without a measurable straight strip on blank map, the chunks
-     * loaded across the strip are counted instead - on the side loading less - and the lower decile of
-     * the last samples becomes the swath. Widening needs three stable windows. The server sends fewer chunks to a player flying past, and
-     * may cut its view distance under load: a width learned on another day would leave gaps.
-     */
-    private void sampleLoadedReach() {
-        sampleLoadedReach(stripAlongX);
-    }
-
-    private void sampleLoadedReach(boolean alongX) {
-        ChunkPos p = mc.player.getChunkPos();
-        var chunks = mc.world.getChunkManager();
-        int plus = 0, minus = 0;
-        while (plus < MAX_MEASURED_RADIUS && (alongX ? freshLoaded(p.x, p.z + plus + 1) : freshLoaded(p.x + plus + 1, p.z))) plus++;
-        while (minus < MAX_MEASURED_RADIUS && (alongX ? freshLoaded(p.x, p.z - minus - 1) : freshLoaded(p.x - minus - 1, p.z))) minus++;
-        loadedSamples.add(Math.min(plus, minus));
-        if (loadedSamples.size() < LOADED_SAMPLES) return;
-        IntArrayList sorted = new IntArrayList(loadedSamples);
-        sorted.sort(null);
-        // Use the lower decile: alternating loaded rings must not inflate coverage.
-        int loaded = sorted.getInt(sorted.size() / 10);
-        loadedSamples.clear();
-        // Xaero leaves the outermost loaded ring undrawn: a strip redraws one less
-        int measured = Math.max(1, xaero ? loaded - 1 : loaded);
-        // Against the width already waiting for the next strip, so it isn't measured all over again
-        int accepted = loadedReachStability.update(pendingReach.target(reach), measured);
-        if (diagnosticLogging.get()) {
-            JsonObject data = diagnosticEvent("loaded-width");
-            data.addProperty("alongX", alongX);
-            data.addProperty("currentPlus", plus);
-            data.addProperty("currentMinus", minus);
-            data.addProperty("measuredReach", measured);
-            data.addProperty("acceptedReach", accepted);
-            JsonArray samples = new JsonArray();
-            for (int i = 0; i < sorted.size(); i++) samples.add(sorted.getInt(i));
-            data.add("sortedSamples", samples);
-            diagnostics.log(data);
-        }
-        stripMeasureNote = "loaded %d each side, swath %d".formatted(loaded, measured);
-        if (onStrip && !contour()) {
-            // Flown to its end first: re-planning now would turn back off it
-            if (pendingReach.offer(reach, measured, accepted)) {
-                log("Loaded width in flight: %d chunks each side, swath %d -> %d from the next strip, flying this one to its end",
-                    loaded, reach, accepted);
-                diagnostic("reach-pending", "old=" + reach + ", new=" + accepted + ", from the next strip");
-            }
-            learnedReach.put(reachKey(), pendingReach.target(reach));
-            return;
-        }
-        if (accepted == reach) return;
-        log("Loaded width in flight: %d chunks each side, swath %d -> %d", loaded, reach, accepted);
-        applyReach(accepted);
-    }
-
-    /** Takes on the width measured in the middle of the strip just ended, before planning the next. */
-    private void takePendingReach() {
-        if (sectors != null) {
-            applySectorSwath();
-            return;
-        }
-        int measured = pendingReach.take(reach);
-        if (measured == reach) return;
-        diagnostic("reach-change", "old=" + reach + ", new=" + measured + ", measured on the strip before");
-        log("Swath width %d -> %d chunks, planning the sweep for it", reach, measured);
-        reach = measured;
-    }
-
-    /** Loaded and sent lately: one kept from a strip flown earlier says nothing of how far the server sends now. */
-    private boolean freshLoaded(int cx, int cz) {
-        return mc.world.getChunkManager().isChunkLoaded(cx, cz) && freshChunks.isFresh(ChunkPos.toLong(cx, cz));
-    }
-
-    /** Counts the chunks loaded around now as just sent: on starting or resuming, before any came while watching. */
-    private void seedFreshChunks() {
-        freshChunks.clear();
-        if (mc.player == null || mc.world == null) return;
-        ChunkPos p = mc.player.getChunkPos();
-        var chunks = mc.world.getChunkManager();
-        for (int dx = -MAX_MEASURED_RADIUS; dx <= MAX_MEASURED_RADIUS; dx++) {
-            for (int dz = -MAX_MEASURED_RADIUS; dz <= MAX_MEASURED_RADIUS; dz++) {
-                if (chunks.isChunkLoaded(p.x + dx, p.z + dz)) freshChunks.arrived(ChunkPos.toLong(p.x + dx, p.z + dz));
-            }
-        }
-    }
-
-    /**
-     * Measures how wide the part of the current strip flown so far got drawn (the map has had a few
-     * seconds to catch up on it), so a wrong width is caught on the very first strip.
-     */
-    private void measureStrip() {
-        if (stripSide == 0) return;
-        int dir = Integer.signum(stripEndU - stripStartU);
-        if (dir == 0) return;
-        int pu = stripAlongX ? mc.player.getChunkPos().x : mc.player.getChunkPos().z;
-        int behind = Math.max(REACH_SAMPLE_BEHIND, (int) Math.ceil(speed * MAP_LAG_SECONDS / 16));
-        int flownTo = pu - dir * behind;
-        if ((flownTo - stripStartU) * dir < 16) {
-            // Too little flown yet. Many such strips in a row mean the width never gets checked.
-            stripMeasureNote = "too short to measure (needs %d chunks flown, the last %d don't count as the map lags)".formatted(16 + behind, behind);
-            return;
-        }
-        int measured = measureSwath(Math.min(stripStartU, flownTo), Math.max(stripStartU, flownTo));
-        stripMeasureNote = measured < 0 ? "width not measured: " + swathStats : "width measured %d (%s)".formatted(measured, swathStats);
-        diagnostic("mapped-width", stripMeasureNote);
-        applyReach(measured);
-    }
-
-    /**
-     * Width drawn beside the current strip between u = from and u = to: the median of how many
-     * chunks in a row got drawn on its blank side, counted from the row the player was actually on,
-     * or -1 without enough good samples. A low percentile would plan for the spots where the map
-     * lagged, putting every strip only a couple of rows past the drawn edge while the far side drew
-     * twice that.
-     */
-    private int measureSwath(int from, int to) {
-        IntArrayList widths = new IntArrayList();
-        int unknownSamples = 0, blankSamples = 0;
-        for (int u = from; u <= to; u++) {
-            if (!stripPath.containsKey(u)) continue;
-            int base = stripPath.get(u);
-            int k = 0;
-            boolean unknown = false;
-            while (k < MAX_MEASURED_RADIUS) {
-                int v = base + stripSide * (k + 1);
-                if (!inArea(u, v) || stripPre.contains(stripKey(u, v))) {
-                    unknown = true; // hit the area edge or old ground: can't tell how far it would have reached
-                    break;
-                }
-                int cx = stripAlongX ? u : v, cz = stripAlongX ? v : u;
-                int state = XaeroMappedChunkScan.mapState(cx, cz);
-                if (state == XaeroMappedChunkScan.UNKNOWN) {
-                    unknown = true; // region not in memory right now, not the edge of the swath
-                    break;
-                }
-                if (state != XaeroMappedChunkScan.MAPPED) break;
-                k++;
-            }
-            // Zero means that spot didn't get drawn at all, not a narrow swath
-            if (!unknown && k > 0) widths.add(k);
-            else if (unknown) unknownSamples++;
-            else blankSamples++;
-        }
-        if (widths.size() < MIN_REACH_SAMPLES) {
-            swathStats = "only %d good samples of %d needed (%d at old ground / map not in memory, %d not drawn at all)"
-                .formatted(widths.size(), MIN_REACH_SAMPLES, unknownSamples, blankSamples);
-            return -1;
-        }
-
-        widths.sort(null);
-        swathStats = "%d samples, lowest %d, 10%% %d, median %d, 90%% %d, highest %d; %d unknown, %d not drawn".formatted(widths.size(),
-            widths.getInt(0), widths.getInt(widths.size() / 10), widths.getInt(widths.size() / 2), widths.getInt(widths.size() * 9 / 10),
-            widths.getInt(widths.size() - 1), unknownSamples, blankSamples);
-        // Can't draw further than the server sends; guards the spacing against any bad reading
-        return Math.min(widths.getInt(widths.size() / 2), Math.max(1, radius));
-    }
-
-    /**
-     * A narrower swath than planned leaves gaps, a wider one puts the strip off-centre, close to the
-     * drawn edge: either way the rest of the sweep is re-planned right away.
-     */
-    private void applyReach(int measured) {
-        if (sectors != null) return;
-        if (measured < 1) return;
-        learnedReach.put(reachKey(), measured);
-        if (measured == reach) return;
-
-        diagnostic("reach-change", "old=" + reach + ", new=" + measured);
-        log("Swath width %d -> %d chunks, re-planning the rest of the sweep", reach, measured);
-        reach = measured;
-        endStrip(false);
-        planSweep();
-    }
-
-    private boolean inArea(int u, int v) {
-        return stripAlongX ? area.contains(u, v) : area.contains(v, u);
-    }
-
-    private long stripKey(int u, int v) {
-        return stripAlongX ? ChunkPos.toLong(u, v) : ChunkPos.toLong(v, u);
-    }
-
-    /** Server (or singleplayer) plus dimension: what the learned swath width belongs to. */
-    private String reachKey() {
-        var server = mc.getCurrentServerEntry();
-        String where = server != null ? server.address : "singleplayer";
-        return where + "|" + mc.world.getRegistryKey().getValue();
-    }
-
-    // Cleanup
-
-    /**
-     * After a pass: head for the nearest chunk still blank - where the cleanup most likely starts -
-     * while the map catches up, then read it again.
-     */
-    private void startSettle() {
-        if (advanceConfirmedSector()) return;
-        if (sectors != null && sectors.missing(this::confirmedChunk) == 0) {
-            phase = Phase.SWEEP;
-            planSweep();
-            return;
-        }
-        diagnosticSnapshot("before-settle", true);
-        diagnostic("settle-start", "sweep or cleanup route exhausted");
-        onStrip = false;
-        if (scan != null) scan.cancel(); // a read still going from before; a fresh one comes after the wait
-        scan = null;
-        phase = Phase.SETTLE;
-        phaseTicks = 0;
-        sectorEarlyReadDone = false;
-
-        ChunkPos p = mc.player.getChunkPos();
-        Area settleArea = planningArea();
-        int bestX = Math.floorDiv(settleArea.minCX() + settleArea.maxCX(), 2), bestZ = Math.floorDiv(settleArea.minCZ() + settleArea.maxCZ(), 2);
-        long bestDist = Long.MAX_VALUE;
-        for (int cx = settleArea.minCX(); cx <= settleArea.maxCX(); cx++) {
-            for (int cz = settleArea.minCZ(); cz <= settleArea.maxCZ(); cz++) {
-                if (explored.contains(ChunkPos.toLong(cx, cz)) || isWithheld(cx, cz)) continue;
-                long d = (long) (cx - p.x) * (cx - p.x) + (long) (cz - p.z) * (cz - p.z);
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestX = cx;
-                    bestZ = cz;
-                }
-            }
-        }
-        if (sectors != null) {
-            Area inner = SectorPlanner.flightArea(settleArea, reach);
-            bestX = MathHelper.clamp(bestX, inner.minCX(), inner.maxCX());
-            bestZ = MathHelper.clamp(bestZ, inner.minCZ(), inner.maxCZ());
-        }
-        follower.setRoute(List.of(new Point(blockCentre(bestX), blockCentre(bestZ), false)), mc.player.getX(), mc.player.getZ());
-        diagnostic("settle-target", "nearest unconfirmed chunk selected");
-    }
-
-    private void tickSettle() {
-        if (sectors != null && sectors.missing(this::confirmedChunk) == 0) {
-            startSettle();
-            return;
-        }
-        if (pendingCleanup != null) {
-            applyPlannedCleanup();
-            return;
-        }
-        double arrive = arriveBlocks();
-        updateFollower(arrive);
-        holdAtSettlePoint(arrive);
-        phaseTicks++;
-        if (scan == null) {
-            int wait = readsMap() ? SETTLE_TICKS : SETTLE_TICKS_NO_MAP;
-            if (sectors != null && !sectorEarlyReadDone) wait = SETTLE_TICKS_NO_MAP;
-            if (phaseTicks < wait) return;
-            if (!readsMap()) {
-                planCleanup();
-                return;
-            }
-            scan = newScan();
-            return;
-        }
-
-        boolean done = scan.tick(this::onRegionRead);
-        if (!done && phaseTicks < SETTLE_TICKS + SCAN_TIMEOUT_TICKS) return;
-        diagnostic("settle-map-read", done ? "complete" : "timed out; remaining regions=" + scan.pendingRegions());
-        scan.cancel();
-        scan = null;
-        if (sectors != null) {
-            if (sectors.missing(this::confirmedChunk) == 0) {
-                startSettle();
-                return;
-            }
-            sectorEarlyReadDone = true;
-            // An early read can confirm completion after one second. Real gaps still get
-            // the original settling time and a final fresh read before consuming cleanup.
-            if (phaseTicks < SETTLE_TICKS) return;
-        }
-        planCleanup();
-    }
-
-    /** Confirmed coverage can arrive during settling; no fixed wait or cleanup is needed then. */
-    private boolean advanceConfirmedSector() {
-        if (sectors == null || !sectors.canAdvance(this::confirmedChunk, playerChunkX(), playerChunkZ())) return false;
-        if (scan != null) scan.cancel();
-        scan = null;
-        if (pendingCleanup != null) pendingCleanup.cancel(false);
-        pendingCleanup = null;
-        if (!prepareSector()) return true;
-        phase = Phase.SWEEP;
-        phaseTicks = 0;
-        planSweep();
-        return true;
-    }
-
-    /**
-     * The wait and the map read take seconds, and the elytra keeps flying the last heading: past the
-     * settle point it once went some 600 blocks straight out of the area. Circle back to it instead,
-     * once out of the arrive distance, so it isn't "reached" again on every tick.
-     */
-    private void holdAtSettlePoint(double arrive) {
-        if (!follower.isDone()) return;
-        Point hold = follower.previous();
-        if (hold == null) {
-            // Nothing flown to yet (a restored run): hold where we are, kept inside the area
-            Area holdArea = sectors != null ? SectorPlanner.flightArea(planningArea(), reach) : area;
-            hold = new Point(blockCentre(MathHelper.clamp(chunk(mc.player.getX()), holdArea.minCX(), holdArea.maxCX())),
-                blockCentre(MathHelper.clamp(chunk(mc.player.getZ()), holdArea.minCZ(), holdArea.maxCZ())), false);
-        } else if (Math.hypot(hold.x() - mc.player.getX(), hold.z() - mc.player.getZ()) <= arrive) {
-            return;
-        }
-        follower.setRoute(List.of(hold), mc.player.getX(), mc.player.getZ());
-    }
-
-    private void planCleanup() {
-        diagnosticSnapshot("before-cleanup", true);
-        if (sectors != null) {
-            if (sectors.missing(this::confirmedChunk) == 0) {
-                startSettle();
-                return;
-            }
-            int before = sectors.currentIndex();
-            if (!prepareSector()) return;
-            if (before != sectors.currentIndex()) {
-                phase = Phase.SWEEP;
-                planSweep();
-                return;
-            }
-            Area sector = sectors.current();
-            if (cleanupPass >= cleanupPasses.get()
-                || !planGrid(false).hasOpenRect(sector.minCX(), sector.minCZ(), sector.maxCX(), sector.maxCZ())) {
-                if (unfinishedSector.get() == UnfinishedSector.Defer) {
-                    deferSector();
-                    return;
-                }
-                sectorBlocked = true;
-                warning("Sector %d/%d remains unfinished: %d chunks unconfirmed. Paused; press the bind to retry this sector.",
-                    sectors.visited() + 1, sectors.total(), sectors.missing(this::confirmedChunk));
-                setPaused(true);
-                return;
-            }
-            // The sector's own route left gaps: the swath was wider than the server really loads
-            if (cleanupPass == 0 && sectorWorked) {
-                sectorWorked = false;
-                int was = reach;
-                if (sectorSwath.swept(true)) {
-                    applySectorSwath();
-                    log("Sectors: the route left %d chunks blank with a swath of %d, falling back to %d",
-                        sectors.missing(this::confirmedChunk), was, reach);
-                }
-            }
-        }
-        long missing = area.total() - explored.size();
-        // The ones the server won't send aren't worth another pass
-        if (sectors == null && (missing - (withheld != null ? withheld.size() : 0) <= 0 || cleanupPass >= cleanupPasses.get())) {
-            finish();
-            return;
-        }
-        cleanupPass++;
-
-        // Spots are passed within the arrive distance, so each one covers that much less
-        cleanupRadius = sectors != null ? reach : CoveragePlanner.cleanupRadius(reach, cleanupArriveBlocks());
-        long started = System.nanoTime();
-        ChunkGrid done = planGrid(false).copy();
-        int generation = ++planGeneration;
-        Area planArea = planningArea();
-        int planRadius = cleanupRadius;
-        boolean sectorCleanup = sectors != null;
-        Area nextSector = sectorCleanup ? sectors.next(this::confirmedChunk, playerChunkX(), playerChunkZ()) : null;
-        double fromX = playerChunkX(), fromZ = playerChunkZ();
-        pendingCleanup = CompletableFuture.supplyAsync(() -> {
-            long planStarted = System.nanoTime();
-            List<Segment> spots = sectorCleanup ? SectorPlanner.cleanup(planArea, planRadius, done, fromX, fromZ, nextSector)
-                : CoveragePlanner.cleanup(planArea, planRadius, done, fromX, fromZ);
-            double tail = 0;
-            for (int i = 1; i < spots.size(); i++) tail += Math.hypot(
-                spots.get(i).x1() - spots.get(i - 1).x1(), spots.get(i).z1() - spots.get(i - 1).z1()) * 16;
-            return new PlannedCleanup(generation, spots, tail, System.nanoTime() - planStarted);
-        }, PLANNER);
-        phase = Phase.SETTLE;
-        diagnostic("cleanup-plan-start", "background cleanup planning");
-        notePlan("preparing cleanup snapshot", System.nanoTime() - started);
-    }
-
-    private void applyPlannedCleanup() {
-        if (!pendingCleanup.isDone()) return;
-        CompletableFuture<PlannedCleanup> future = pendingCleanup;
-        pendingCleanup = null;
-        PlannedCleanup planned;
-        try {
-            planned = future.join();
-        } catch (CompletionException | CancellationException e) {
-            FILE_LOG.error("Planning the cleanup in the background failed", e);
-            cleanupPass--; // retry preparation without consuming a completed pass
-            phaseTicks = 0;
-            return;
-        }
-        if (planned.generation() != planGeneration) return;
-        long started = System.nanoTime();
-        cleanupPlan = planned.spots();
-        cleanupIndex = 0;
-        cleanupTailBlocks = planned.tailBlocks();
-        if (cleanupPlan.isEmpty()) {
-            startSettle();
-            return;
-        }
-        phase = Phase.CLEANUP;
-        installCleanupBatch();
-        notePlan("installing cleanup batch", System.nanoTime() - started);
-        long missing = sectors != null ? sectors.missing(this::confirmedChunk) : area.total() - explored.size();
-        log("Cleanup pass %d planned: %d spots, radius %d, %.0f blocks, in %d ms in the background",
-            cleanupPass, cleanupPlan.size(), cleanupRadius, sweepBlocksLeft(), planned.nanos() / 1_000_000);
-        diagnostic("cleanup-plan-ready", "background plan ready; bounded waypoint batches");
-
-        int eta = etaSeconds();
-        String text = "%s: (highlight)%d(default) chunks still blank, picking them up at (highlight)%d(default) spots%s.".formatted(
-            cleanupPass == 1 ? "Sweep done" : "Cleanup pass " + cleanupPass, missing, cleanupPlan.size(),
-            eta < 0 ? "" : (sectors != null ? ", about (highlight)%s(default) left for the whole selection" : ", about (highlight)%s(default)").formatted(formatDuration(eta)));
-        // Once a sector with sectors: routine, unlike the one sweep of a whole selection
-        if (sectors != null) progress("%s", text);
-        else report("%s", text);
-        siteEvent("info", "phase", text);
-    }
-
-    private void installCleanupBatch() {
-        int end = Math.min(cleanupPlan.size(), cleanupIndex + CLEANUP_BATCH_SIZE);
-        // The uninstalled tail starts at the final point of this batch. The joining leg is
-        // transferred into follower.remainingDistance when the next batch is installed.
-        for (int i = Math.max(1, cleanupIndex); i < end; i++) cleanupTailBlocks -= Math.hypot(
-            cleanupPlan.get(i).x1() - cleanupPlan.get(i - 1).x1(),
-            cleanupPlan.get(i).z1() - cleanupPlan.get(i - 1).z1()) * 16;
-        cleanupTailBlocks = Math.max(0, cleanupTailBlocks);
-        setRoute(cleanupPlan.subList(cleanupIndex, end));
-        cleanupIndex = end;
-    }
-
-    private void tickCleanup() {
-        if (sectors != null && sectors.missing(this::confirmedChunk) == 0) {
-            startSettle();
-            return;
-        }
-        updateFollower(cleanupArriveBlocks());
-        // Check before steering on every tick: at 64 blocks/s a one-second delay can
-        // send us several chunks back towards a spot that the map has already filled.
-        // Bound both the number of skips and the work between checks on the game thread.
-        long skipStarted = System.nanoTime();
-        for (int skipped = 0; skipped < 32 && !follower.isDone()
-            && System.nanoTime() - skipStarted < 2_000_000; skipped++) {
-            if (spotHasOpen(follower.current())) break;
-            diagnostic("cleanup-skip", "target footprint already explored");
-            follower.skip(mc.player.getX(), mc.player.getZ());
-        }
-        if (follower.isDone()) {
-            if (cleanupIndex < cleanupPlan.size()) installCleanupBatch();
-            else {
-                cleanupPlan = List.of();
-                cleanupTailBlocks = 0;
-                startSettle();
-            }
-        }
-    }
-
-    private boolean spotHasOpen(Point spot) {
-        int x = chunk(spot.x()), z = chunk(spot.z());
-        Area spotArea = planningArea();
-        for (int cx = Math.max(spotArea.minCX(), x - cleanupRadius); cx <= Math.min(spotArea.maxCX(), x + cleanupRadius); cx++) {
-            for (int cz = Math.max(spotArea.minCZ(), z - cleanupRadius); cz <= Math.min(spotArea.maxCZ(), z + cleanupRadius); cz++) {
-                if (!explored.contains(ChunkPos.toLong(cx, cz)) && !isWithheld(cx, cz)) return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean isWithheld(int cx, int cz) {
-        return withheld != null && withheld.test(cx, cz);
-    }
-
-    private void finish() {
-        diagnosticSnapshot("finish", true);
-        diagnostic("finish", explored.size() >= area.total() ? "fully explored" : "cleanup pass limit reached with gaps");
+    void finish() {
+        reportWork.diagnosticSnapshot("finish", true);
+        reportWork.diagnostic("finish", explored.size() >= area.total() ? "fully explored" : "cleanup pass limit reached with gaps");
         long missing = area.total() - explored.size();
         String took = formatDuration(activeTicks / 20);
         String text = missing <= 0 ? "Area fully %s in (highlight)%s(default).".formatted(rescan ? "rescanned" : "explored", took)
             : "Done in (highlight)%s(default), (highlight)%d(default) chunks could not be loaded.".formatted(took, missing);
         if (sectors != null && sectors.skippedCount() > 0) text += " " + skippedSectorsText();
         report("%s", text);
-        siteEvent("success", "finish", text + " Found: " + foundSummary() + ".");
-        reportSiteCommand(SiteCommands.State.COMPLETED, text + " Found: " + foundSummary() + ".", true);
+        siteWork.siteEvent("success", "finish", text + " Found: " + findWork.foundSummary() + ".");
+        siteWork.reportSiteCommand(SiteCommands.State.COMPLETED, text + " Found: " + findWork.foundSummary() + ".", true);
         stopLogged = true;
         saveRunTerritory();
         territoryId = null;
@@ -3606,8 +2596,8 @@ public class AreaExplorer extends Module {
         sectorBlocked = false;
         rescan = false;
         turnOff();
-        forgetSession();
-        leaveServer();
+        sessionWork.forgetSession();
+        returnWork.leaveServer();
     }
 
     /** A block the player places during a run is theirs (Meteor's place event: by hand or a module of theirs). */
@@ -3647,7 +2637,7 @@ public class AreaExplorer extends Module {
     public void observeDamage(ClientPlayerEntity player, float health) {
         if (phase == Phase.IDLE || player != mc.player || health <= 0 || health >= player.getHealth()) return;
         if (health <= SAFETY_HEALTH) {
-            queueSafetyLeave("error", "Took damage (%.1f health left)".formatted(health));
+            returnWork.queueSafetyLeave("error", "Took damage (%.1f health left)".formatted(health));
             return;
         }
         long now = System.currentTimeMillis();
@@ -3656,7 +2646,7 @@ public class AreaExplorer extends Module {
         String text = "Took damage (%.1f -> %.1f health) at X %.1f, Y %.1f, Z %.1f - carrying on, leaving at %.0f or less"
             .formatted(player.getHealth(), health, player.getX(), player.getY(), player.getZ(), SAFETY_HEALTH);
         FILE_LOG.warn(text);
-        siteEvent("warn", "warning", text);
+        siteWork.siteEvent("warn", "warning", text);
     }
 
     /**
@@ -3672,10 +2662,10 @@ public class AreaExplorer extends Module {
         String how = cause == null ? "" : cause.getString().replaceAll("\\s+", " ").strip();
         String message = "Died %s at X %d, Y %d, Z %d%s".formatted(paused ? "while paused" : reconnecting ? "while rejoining" : "while scanning",
             pos.getX(), pos.getY(), pos.getZ(), how.isEmpty() ? "" : " - " + how);
-        String line = "%s  %s  %s  %s  %s%n".formatted(Instant.now(), mc.getSession().getUsername(), sessionKey(),
+        String line = "%s  %s  %s  %s  %s%n".formatted(Instant.now(), mc.getSession().getUsername(), sessionWork.sessionKey(),
             mc.world.getRegistryKey().getValue(), message);
         Path file = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("area-explorer").resolve("scan-deaths.log");
-        onSessionFiles(() -> {
+        ExplorerSession.onSessionFiles(() -> {
             try {
                 Files.createDirectories(file.getParent());
                 Files.writeString(file, line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -3684,13 +2674,13 @@ public class AreaExplorer extends Module {
             }
         });
         FILE_LOG.warn(message);
-        siteEvent("error", "death", message);
-        saveSession();
-        queueSafetyLeave("error", "Player died");
+        siteWork.siteEvent("error", "death", message);
+        sessionWork.saveSession();
+        returnWork.queueSafetyLeave("error", "Player died");
     }
 
     /** True for an item the player threw, dropped dying, or that dropped where it broke something lately; remembered after. */
-    private boolean isPlayerDrop(Entity item) {
+    boolean isPlayerDrop(Entity item) {
         if (playerDrops.contains(item.getUuid())) return true;
         for (BlockPos death : deathSpots) {
             if (item.squaredDistanceTo(death.getX() + 0.5, death.getY() + 0.5, death.getZ() + 0.5) <= DEATH_DROP_RADIUS * DEATH_DROP_RADIUS) {
@@ -3726,235 +2716,14 @@ public class AreaExplorer extends Module {
         if (mc.world == null || mc.player == null || packet.getEntity(mc.world) != mc.player) return;
         ClientPlayerEntity player = mc.player;
         mc.execute(() -> {
-            if (player == mc.player) queueSafetyLeave("totem", "Totem popped");
-        });
-    }
-
-    /** Danger: leaves and stays off. */
-    private void queueSafetyLeave(String kind, String reason) {
-        queueLeave(kind, reason, true);
-    }
-
-    /** A flight problem: leaves, and comes back after a pause if that can help. */
-    private void queueSafetyRetry(String kind, String reason) {
-        queueLeave(kind, reason, false);
-    }
-
-    private void queueLeave(String kind, String reason, boolean isFinal) {
-        if (!isActive() || phase == Phase.IDLE || mc.world == null || mc.player == null) return;
-        // Danger showing up before a retry has left takes its place
-        if (pendingSafetyLeave != null && (pendingLeaveFinal || !isFinal)) return;
-        pendingSafetyLeave = reason;
-        pendingLeaveFinal = isFinal;
-        var world = mc.world;
-        // Finish the current packet or movement event before tearing down the client world.
-        mc.send(() -> {
-            if (isActive() && pendingSafetyLeave == reason && mc.world == world && mc.player != null) {
-                safetyLeave(kind, reason);
-            } else if (pendingSafetyLeave == reason) {
-                pendingSafetyLeave = null;
-            }
-        });
-    }
-
-    /** Why rejoining after a flight problem would not help or could kill the player, or null to come back. */
-    private String noRetryReason() {
-        if (!autoReconnect.get()) return "auto-reconnect is off";
-        if (mc.getCurrentServerEntry() == null) return "no multiplayer server to come back to";
-        if (paused) return "paused";
-        if (!LivingEntity.canGlideWith(mc.player.getEquippedStack(EquipmentSlot.CHEST), EquipmentSlot.CHEST)) return "no usable elytra on";
-        BlockPos pos = mc.player.getBlockPos();
-        // Not loaded yet: assume ground up to the build limit
-        double ground = mc.world.getChunkManager().isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)
-            ? mc.world.getTopY(Heightmap.Type.MOTION_BLOCKING, pos.getX(), pos.getZ()) : NorthExit.MIN_Y;
-        if (SafetyRetry.deadlyFall(mc.player.isOnGround(), mc.player.isGliding(), mc.player.getVelocity().y, mc.player.getY(), ground)) {
-            return "falling close to the ground";
-        }
-        return null;
-    }
-
-    private void safetyLeave(String kind, String reason) {
-        if (!pendingLeaveFinal) {
-            String noRetry = noRetryReason();
-            if (noRetry == null) {
-                leaveAndRetry(reason);
-                return;
-            }
-            reason += " (not coming back: " + noRetry + ")";
-        }
-        String why = "%s at X %.1f, Y %.1f, Z %.1f. Leaving with progress saved."
-            .formatted(reason, mc.player.getX(), mc.player.getY(), mc.player.getZ());
-        stopLogged = true;
-        // Close the connection before the run's save and file cleanup.
-        mc.world.disconnect();
-        FILE_LOG.warn(why);
-        siteEvent("leave".equals(kind) ? "info" : "error", kind, why);
-        if (phase != Phase.SPIRAL) reportSiteCommand(SiteCommands.State.STOPPED, why, false);
-        turnOff();
-        mc.disconnect(new NoticeScreen(() -> mc.setScreen(new MultiplayerScreen(new TitleScreen())),
-            Text.literal("Area Explorer"), Text.literal(why)));
-    }
-
-    /** Leaves over a flight problem with the run kept, and reconnects after a pause. */
-    private void leaveAndRetry(String reason) {
-        int pause = safetyRetry.next();
-        String why = "%s at X %.1f, Y %.1f, Z %.1f. Left the server, coming back in %s."
-            .formatted(reason, mc.player.getX(), mc.player.getY(), mc.player.getZ(), formatDuration(pause));
-        rememberRunConnection();
-        mc.world.disconnect();
-        FILE_LOG.warn(why);
-        siteEvent("warn", "reconnect", why);
-        beginReconnect();
-        retryPauseSeconds = pause;
-        reconnectReason = reason;
-        reconnectAuthMessage = "";
-        mc.disconnect(reconnectScreen(false));
-    }
-
-    private ReconnectScreen reconnectScreen(boolean invalidSession) {
-        return new ReconnectScreen(this::reconnectStatus,
-            () -> reconnectTicks = reconnectWaitTicks(), // connects on the next tick
-            () -> mc.setScreen(new MultiplayerScreen(new TitleScreen())), // seen as leaving by hand
-            invalidSession ? this::sessionRefreshed : null);
-    }
-
-    /** The pause after a flight problem goes before the first attempt; failed attempts follow at the usual pace. */
-    private int reconnectWaitTicks() {
-        return (reconnectTries == 0 && retryPauseSeconds > 0 ? retryPauseSeconds : reconnectDelay.get()) * 20;
-    }
-
-    private ElytraControl enableExplorerFlight() {
-        ElytraControl flight = Modules.get().get(ElytraControl.class);
-        if (!flight.isActive()) {
-            flight.toggle();
-            startedElytraControl = true;
-        }
-        return flight;
-    }
-
-    private void startExplorerFlight() {
-        startExplorerFlight(false);
-    }
-
-    /** Rejoined below the cutoff, it climbs back from the air too: exiting north again would only repeat itself. */
-    private void startExplorerFlight(boolean rejoined) {
-        boolean low = mc.player.getY() < NorthExit.MIN_Y;
-        if (mc.player.isGliding() && !(rejoined && low)) {
-            stopExplorerTakeoff();
-            return;
-        }
-        ElytraControl flight = enableExplorerFlight();
-        if (rejoined) flight.rejoinedForExplorer();
-        takeoffInProgress = true;
-        takeoffPeakY = low && (rejoined || mc.player.isOnGround()) ? mc.player.getY() : Double.NaN;
-        takeoffWaitTicks = 0;
-    }
-
-    private void stopExplorerTakeoff() {
-        takeoffInProgress = false;
-        takeoffPeakY = Double.NaN;
-        takeoffWaitTicks = 0;
-        Modules.get().get(ElytraControl.class).stopExplorerClimb();
-    }
-
-    /** Hold the route while opening the elytra or climbing vertically from a ground launch. */
-    private boolean prepareExplorerFlight(double y) {
-        if (y >= CRUISE_Y || y < takeoffPeakY - 2 || NorthExit.needed(y, lastSafetyY, false)) {
-            takeoffPeakY = Double.NaN;
-        }
-        boolean climbing = !Double.isNaN(takeoffPeakY);
-        boolean flying = enableExplorerFlight().takeOffForExplorer(climbing);
-        if (flying && !climbing) {
-            stopExplorerTakeoff();
-            return false;
-        }
-        if (climbing && flying && y >= takeoffPeakY + 0.5) {
-            takeoffPeakY = y;
-            takeoffWaitTicks = 0;
-        } else if (++takeoffWaitTicks >= TAKEOFF_STALL_TICKS) {
-            queueSafetyRetry("error", climbing && flying ? "Climb after takeoff stalled" : "Could not open the elytra");
-        }
-        return true;
-    }
-
-    /** Runs even while paused or waiting for the flight to resume after a reconnect. */
-    private boolean checkFlightSafety() {
-        if (pendingSafetyLeave != null) return true;
-        if (mc.player.isDead()) return true;
-        boolean burning = mc.player.isInLava() || mc.player.isOnFire();
-        if (!mc.player.getAbilities().invulnerable && (burning || mc.player.getHealth() <= SAFETY_HEALTH)) {
-            queueSafetyLeave("error", burning ? "Player is in lava or on fire"
-                : "Health fell to %.1f".formatted(mc.player.getHealth()));
-            return true;
-        }
-
-        if (reconnecting && (!mc.world.getRegistryKey().equals(leftDimension)
-            || mc.currentScreen instanceof DownloadingTerrainScreen)) return false;
-        double y = mc.player.getY();
-        boolean canTakeOff = !paused && northExit == null && (!reconnecting || readyForRejoinFlight());
-        if (canTakeOff && reconnecting && !rejoinFlightStarted) {
-            startExplorerFlight(true);
-            rejoinFlightStarted = true;
-        }
-        boolean preparing = canTakeOff && takeoffInProgress && prepareExplorerFlight(y);
-        if (pendingSafetyLeave != null) return true;
-        Vec3d velocity = mc.player.getVelocity();
-        boolean airborne = !mc.player.isOnGround() && !mc.player.isTouchingWater()
-            && (mc.player.isGliding() || mc.player.getAbilities().flying || velocity.horizontalLengthSquared() >= 0.25
-                || velocity.y <= -0.35);
-        boolean belowCutoff = NorthExit.needed(y, lastSafetyY, airborne);
-        lastSafetyY = y;
-        if (northExit == null) {
-            if (!belowCutoff || preparing && !Double.isNaN(takeoffPeakY)) return preparing && !reconnecting;
-            stopExplorerTakeoff();
-            northExit = new NorthExit(phase == Phase.SPIRAL ? null : area, y, mc.player.getZ(),
-                mc.player.getWidth() / 2.0);
-            siteEvent("warn", "warning", "Below Y=%d, exiting north".formatted(NorthExit.MIN_Y));
-        }
-
-        NorthExit.Result result = northExit.tick(y, mc.player.getZ());
-        String reason = switch (result) {
-            case EXITED -> "Completed the north exit";
-            case LOST_ALTITUDE -> "Lost more altitude during the north exit";
-            case STALLED -> "The north exit stalled";
-            case FLY_NORTH -> null;
-        };
-        if (reason != null || mc.player.isOnGround() || mc.player.isTouchingWater()) {
-            queueSafetyRetry(result == NorthExit.Result.EXITED ? "leave" : "error",
-                reason != null ? reason : "Flight ended during the north exit");
-        } else {
-            if (!mc.player.isGliding()) enableExplorerFlight().takeOffForExplorer(false);
-            float yaw = mc.player.getYaw();
-            mc.player.setYaw(yaw + MathHelper.clamp(MathHelper.wrapDegrees(180 - yaw), -30, 30));
-            mc.player.setPitch(-5);
-            mc.options.forwardKey.setPressed(true);
-        }
-        return true;
-    }
-
-    private boolean readyForRejoinFlight() {
-        ServerInfo server = mc.getCurrentServerEntry();
-        return server != null && reconnectServer != null && server.address.equalsIgnoreCase(reconnectServer.address)
-            && Math.hypot(mc.player.getX() - leftX, mc.player.getZ() - leftZ) <= MAX_REJOIN_DISTANCE;
-    }
-
-    /** Leaves the server once done, with leave-on-finish. */
-    private void leaveServer() {
-        if (!leaveOnFinish.get() || mc.world == null || mc.isInSingleplayer()) return;
-        log("Leaving the server");
-        siteEvent("info", "leave", "Left the server (leave-on-finish)");
-        // After this tick: other listeners of it still expect a world
-        mc.send(() -> {
-            if (mc.world == null) return;
-            mc.world.disconnect();
-            mc.disconnect(new MultiplayerScreen(new TitleScreen()));
+            if (player == mc.player) returnWork.queueSafetyLeave("totem", "Totem popped");
         });
     }
 
     // Shared
 
     /** Installs direct legs to each task, without intermediate detours around covered ground. */
-    private void setRoute(List<Segment> plan) {
+    void setRoute(List<Segment> plan) {
         sweepHead = phase == Phase.SWEEP && !plan.isEmpty() ? plan.getFirst() : null;
         List<Point> points = new ArrayList<>();
         for (Segment s : plan) {
@@ -3963,7 +2732,7 @@ public class AreaExplorer extends Module {
             if (!s.isSpot()) points.add(new Point(blockCentre(s.x2()), blockCentre(s.z2()), true));
         }
         follower.setRoute(points, mc.player.getX(), mc.player.getZ());
-        diagnosticRoute(points, "sweep-or-cleanup");
+        reportWork.diagnosticRoute(points, "sweep-or-cleanup");
         onStrip = false;
     }
 
@@ -3996,7 +2765,7 @@ public class AreaExplorer extends Module {
                     default -> DeferredChunks.State.UNKNOWN;
                 };
             }, this::addExplored);
-            if (released > 0) diagnostic("deferred-release", "returned " + released + " unconfirmed chunks to planning");
+            if (released > 0) reportWork.diagnostic("deferred-release", "returned " + released + " unconfirmed chunks to planning");
         }
         ChunkPos p = mc.player.getChunkPos();
         int r = radius + MAP_CHECK_EXTRA;
@@ -4039,449 +2808,7 @@ public class AreaExplorer extends Module {
                 if (withheld.missed(cx, cz, waited)) gaveUp++;
             }
         }
-        if (gaveUp > 0) logWithheld(gaveUp, "in %d s in reach while sending the ones around".formatted(WithheldChunks.GIVE_UP_TICKS / 20));
-    }
-
-    // Auto markers
-
-    /** Block -> waypoint name for everything the markers look for right now, or empty with them off. */
-    private Map<Block, String> markerBlocks() {
-        Map<Block, String> wanted = new HashMap<>();
-        if (!autoMarkers.get()) return wanted;
-        boolean end = mc.world != null && mc.world.getRegistryKey() == World.END;
-        for (Block block : customMarkerBlocks.get()) wanted.put(block, block.getName().getString());
-        for (Marker marker : Marker.values()) {
-            if (!markerToggles.get(marker).get()) continue;
-            for (Block block : Registries.BLOCK) {
-                // The End's own exit portal is no stronghold
-                if (block == Blocks.END_PORTAL && end) continue;
-                if (marker.blocks.test(block)) wanted.put(block, marker.title);
-            }
-        }
-        return wanted;
-    }
-
-    /** Chunks already loaded around the player when exploring starts: the event won't come for them. */
-    private void scanLoadedChunksForMarkers() {
-        Map<Block, String> wanted = markerBlocks();
-        if (wanted.isEmpty() && !markingBases()) return;
-        ChunkPos p = mc.player.getChunkPos();
-        int r = measureRadius() + 1;
-        for (int cx = p.x - r; cx <= p.x + r; cx++) {
-            for (int cz = p.z - r; cz <= p.z + r; cz++) {
-                WorldChunk chunk = mc.world.getChunkManager().getWorldChunk(cx, cz);
-                if (chunk != null) scanChunkForMarkers(chunk, wanted);
-            }
-        }
-    }
-
-    private boolean markingBases() {
-        return autoMarkers.get() && markBases.get();
-    }
-
-    private boolean markingItems() {
-        return autoMarkers.get() && markItems.get();
-    }
-
-    /** A group's waypoint colour. */
-    private static ColorSetting colorSetting(String name, String group, SettingColor color, IVisible visible) {
-        return new ColorSetting.Builder()
-            .name(name)
-            .description("Waypoint colour of the " + group + " group. Xaero rounds it to the nearest of its 16 colours.")
-            .defaultValue(color)
-            .visible(visible)
-            .build();
-    }
-
-    /**
-     * Drops a waypoint on the first block of each wanted kind in the chunk, unless one with that name
-     * is already close, and records its base clues for the base check.
-     */
-    private void scanChunkForMarkers(WorldChunk chunk, Map<Block, String> wanted) {
-        boolean bases = markingBases();
-        Map<Block, BaseClues.Clue> clues = bases ? BaseClues.blockClues(mc.world.getRegistryKey()) : Map.of();
-        BaseClues.Chunk baseChunk = new BaseClues.Chunk();
-        Map<String, BlockPos> found = new HashMap<>();
-        String bannerDesign = null;
-        ChunkSection[] sections = chunk.getSectionArray();
-        int baseX = chunk.getPos().getStartX(), baseZ = chunk.getPos().getStartZ();
-        for (int i = 0; i < sections.length; i++) {
-            ChunkSection section = sections[i];
-            if (section.isEmpty()) continue;
-            if (bases && section.hasAny(BaseClues::isTrialChamberSign)) baseChunk.markTrialChamber();
-            else if (bases && section.hasAny(BaseClues::isStructureSign)) baseChunk.markStructure();
-            // The palette says cheaply whether a section has any of the blocks at all
-            if (!section.hasAny(state -> wanted.containsKey(state.getBlock())
-                || (bases && (clues.containsKey(state.getBlock()) || state.getBlock() instanceof ChestBlock
-                    || state.getBlock() instanceof AbstractBannerBlock
-                    || BaseClues.isVillagePath(state) || BaseClues.isChamberCopper(state))))) continue;
-            int baseY = ChunkSectionPos.getBlockCoord(chunk.sectionIndexToCoord(i));
-            for (int y = 0; y < 16; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        // The player's own blocks: their ender chest, their shulker box
-                        if (!playerPlaced.isEmpty() && playerPlaced.contains(BlockPos.asLong(baseX + x, baseY + y, baseZ + z))) continue;
-                        BlockState state = section.getBlockState(x, y, z);
-                        String name = wanted.get(state.getBlock());
-                        boolean banner = Marker.BANNER.title.equals(name);
-                        // A banner a structure put up is no find, and gives no base away; a plain one is no find either
-                        String design = (banner || bases) && state.getBlock() instanceof AbstractBannerBlock
-                            ? playerBannerDesign(chunk, new BlockPos(baseX + x, baseY + y, baseZ + z)) : null;
-                        if (banner && (design == null || Banners.plain(design))) name = null;
-                        if (name != null && !found.containsKey(name)) {
-                            found.put(name, new BlockPos(baseX + x, baseY + y, baseZ + z));
-                            if (banner) bannerDesign = design;
-                        }
-                        if (!bases) continue;
-                        if (design != null) {
-                            baseChunk.addBlock(BaseClues.Clue.BANNER, baseX + x, baseY + y, baseZ + z);
-                            continue;
-                        }
-                        BaseClues.Clue clue = clues.get(state.getBlock());
-                        // One half of each pair, so a double chest counts once; single chests say nothing
-                        if (clue == null && state.getBlock() instanceof ChestBlock && state.get(ChestBlock.CHEST_TYPE) == ChestType.LEFT) {
-                            clue = BaseClues.Clue.DOUBLE_CHEST;
-                        }
-                        if (clue != null) baseChunk.addBlock(clue, baseX + x, baseY + y, baseZ + z);
-                        else if (BaseClues.isVillagePath(state)) baseChunk.addVillagePath();
-                        else if (BaseClues.isChamberCopper(state)) baseChunk.addChamberCopper();
-                    }
-                }
-            }
-        }
-        String design = bannerDesign;
-        found.forEach((name, pos) -> placeMarker(name, pos, Marker.BANNER.title.equals(name) && design != null ? design : ""));
-
-        if (!bases) return;
-        long key = chunk.getPos().toLong();
-        BaseClues.Chunk old = baseChunks.get(key);
-        if (old != null) baseChunk.keepEntitiesOf(old);
-        if (baseChunk.isEmpty()) {
-            baseChunks.remove(key);
-            return;
-        }
-        baseChunks.put(key, baseChunk);
-        checkBase(chunk.getPos());
-    }
-
-    /** Scores the entities around the player that aren't scored yet. Entities don't come with the chunk, so they're polled. */
-    private void scanBaseEntities() {
-        if (!markingBases() || ++baseEntityCheckTicks < BASE_ENTITY_CHECK_INTERVAL_TICKS) return;
-        baseEntityCheckTicks = 0;
-        RegistryKey<World> dimension = mc.world.getRegistryKey();
-        LongOpenHashSet changed = new LongOpenHashSet();
-        for (Entity entity : mc.world.getEntities()) {
-            BaseClues.Clue clue = BaseClues.entityClue(entity, dimension);
-            if (clue == null || !scoredEntities.add(entity.getUuid())) continue;
-            long key = entity.getChunkPos().toLong();
-            baseChunks.computeIfAbsent(key, k -> new BaseClues.Chunk()).addEntity(clue, entity.getBlockPos());
-            changed.add(key);
-        }
-        changed.forEach(key -> checkBase(new ChunkPos(key)));
-    }
-
-    /** The known chunks with base clues whose centres are within the given distance of the chunk's (plus half a chunk's diagonal, so chunks partly inside count). */
-    private List<BaseClues.Chunk> chunksAround(ChunkPos around, int blocks) {
-        int chunkR = (blocks + 15) >> 4;
-        long reach2 = (long) (blocks + 11) * (blocks + 11);
-        List<BaseClues.Chunk> chunks = new ArrayList<>();
-        for (int cx = around.x - chunkR; cx <= around.x + chunkR; cx++) {
-            for (int cz = around.z - chunkR; cz <= around.z + chunkR; cz++) {
-                long dx = (cx - around.x) * 16L, dz = (cz - around.z) * 16L;
-                if (dx * dx + dz * dz > reach2) continue;
-                BaseClues.Chunk chunk = baseChunks.get(ChunkPos.toLong(cx, cz));
-                if (chunk != null) chunks.add(chunk);
-            }
-        }
-        return chunks;
-    }
-
-    /** What's within the base radius of the chunk, scored, with structures looked for further out: a village spreads far past its bell. */
-    private BaseClues.Score scoreAround(ChunkPos around) {
-        BaseClues.Nearby nearby = BaseClues.nearby(chunksAround(around, baseRadius.get() + STRUCTURE_REACH),
-            chunksAround(around, baseRadius.get() + TRIAL_CHAMBER_REACH));
-        return BaseClues.score(chunksAround(around, baseRadius.get()), nearby);
-    }
-
-    /**
-     * A place around the chunk that scores enough becomes a candidate: it's marked only if it still
-     * does a few seconds later, once the chunks and villagers around have come in - often the ones
-     * that show it's a village.
-     */
-    private void checkBase(ChunkPos around) {
-        BaseClues.Score score = scoreAround(around);
-        if (score.total() < baseScore.get() || baseCandidates.containsKey(around.toLong())) return;
-        baseCandidates.put(around.toLong(), baseTicks);
-        log("Base candidate near %d, %d, score %.0f: %s", score.centre().getX(), score.centre().getZ(), score.total(), score.summary());
-    }
-
-    private void confirmBaseCandidates() {
-        baseTicks++;
-        if (baseCandidates.isEmpty() || baseTicks % 20 != 0) return;
-        long siteNumber = highestSiteBaseNumber();
-        if (siteNumber < 0) return;
-        for (long key : new LongArrayList(baseCandidates.keySet())) {
-            if (baseTicks - baseCandidates.get(key) < BASE_CONFIRM_TICKS) continue;
-            baseCandidates.remove(key);
-            BaseClues.Score score = scoreAround(new ChunkPos(key));
-            if (score.total() >= baseScore.get()) markBase(score, siteNumber);
-            else log("Base candidate near %d, %d dropped on the recheck, score %.0f now: %s", score.centre().getX(), score.centre().getZ(), score.total(), score.summary());
-        }
-    }
-
-    /** A negative result leaves the candidates queued until the site's numbering is known. */
-    private long highestSiteBaseNumber() {
-        String site = siteTarget();
-        if (site == null || mc.getCurrentServerEntry() == null) return 0;
-        SiteSync.Scope scope = archiveSpot().scope();
-        if (baseNumberLookup == null || !site.equals(baseNumberLookup.site()) || !scope.equals(baseNumberLookup.scope())) {
-            baseNumberLookup = new BaseNumberLookup(site, scope, SITE.fetchHighestBaseNumber(site, siteToken.get().trim(), scope));
-            retryBaseNumberAt = 0;
-        }
-        CompletableFuture<Long> result = baseNumberLookup.result();
-        if (!result.isDone()) return -1;
-        try {
-            return result.join();
-        } catch (CompletionException e) {
-            long now = System.currentTimeMillis();
-            if (retryBaseNumberAt == 0) {
-                FILE_LOG.warn("Couldn't read the site's highest base number for %s: %s".formatted(scope, e.getCause().getMessage()));
-                warning("Couldn't read the site's highest base number. Update the site or set first-base-number above 1 to continue locally.");
-                retryBaseNumberAt = now + 30_000;
-            } else if (now >= retryBaseNumberAt) {
-                baseNumberLookup = null;
-            }
-            return firstBaseNumber.get() > 1 ? 0 : -1;
-        }
-    }
-
-    /** Marks the base unless it has its marker already. */
-    private void markBase(BaseClues.Score score, long siteNumber) {
-        int r = baseRadius.get();
-        BlockPos centre = score.centre();
-        long spacing = Math.max(markerSpacing.get(), r);
-        List<XaeroWaypoints.Spot> existing = existingMarkers();
-        long highestNumber = Math.max(siteNumber, firstBaseNumber.get() - 1L);
-        for (XaeroWaypoints.Spot spot : existing) {
-            if (!spot.name().startsWith(BASE_PREFIX)) continue;
-            try {
-                long number = Long.parseLong(spot.name().substring(BASE_PREFIX.length()).trim());
-                if (number < Long.MAX_VALUE) highestNumber = Math.max(highestNumber, number);
-            } catch (NumberFormatException ignored) {
-            }
-            if (near(spot, centre, spacing)) return; // this base already has its marker
-        }
-
-        long nextNumber = highestNumber + 1;
-        String name = BASE_PREFIX + nextNumber;
-        if (!addMarker(BASES_GROUP, name, "B" + nextNumber, "star", basesColor.get(), centre)) return;
-        int points = (int) Math.round(score.total());
-        report("Marked (highlight)%s(default) at (highlight)%d, %d, %d(default), score (highlight)%d(default): %s.",
-            name, centre.getX(), centre.getY(), centre.getZ(), points, score.summary());
-
-        if (!basesToFile.get()) return;
-        basesFound++;
-        baseLog.append(entryLine(basesFound, centre, name)).append(SIGN_INDENT).append("score ").append(points).append(": ").append(score.summary()).append("\n\n");
-        foundFileDirty = true;
-        archiveFind(new FindsArchive.Find(FindsArchive.Kind.BASE, centre.getX(), centre.getY(), centre.getZ(), LocalDateTime.now(),
-            name, 0, "", "score " + points + ": " + score.summary()));
-    }
-
-    /**
-     * "Red Banner: black creeper, white border" for a banner a player made; null for one a structure
-     * generates with, or one whose design isn't loaded.
-     */
-    private static String playerBannerDesign(WorldChunk chunk, BlockPos pos) {
-        if (!(chunk.getBlockEntity(pos) instanceof BannerBlockEntity banner)) return null;
-        String base = banner.getColorForState().asString();
-        List<String> layers = new ArrayList<>();
-        for (var layer : banner.getPatterns().layers()) {
-            String pattern = layer.pattern().getKey().map(key -> key.getValue().getPath()).orElse("pattern");
-            layers.add(pattern + ":" + layer.color().asString());
-        }
-        return Banners.generated(base, layers) ? null : Banners.describe(base, layers);
-    }
-
-    private void placeMarker(String name, BlockPos pos, String details) {
-        for (XaeroWaypoints.Spot spot : existingMarkers()) {
-            // One placed before the shulker box's was renamed is the same marker
-            String spotName = FindsArchive.markerName(FindsArchive.Kind.MARKER, spot.name());
-            if (spotName.equals(name) && near(spot, pos, markerSpacing.get())) return;
-        }
-
-        Marker kind = null;
-        for (Marker marker : Marker.values()) {
-            if (marker.title.equals(name)) kind = marker;
-        }
-        boolean added = kind != null ? addMarker(kind.group, name, initials(name), kind.icon, markerColors.get(kind).get(), pos)
-            : addMarker(CUSTOM_GROUP, name, initials(name), "star", customColor.get(), pos);
-        if (!added) return;
-        report("Marked (highlight)%s(default) at (highlight)%d, %d, %d(default).", name, pos.getX(), pos.getY(), pos.getZ());
-        // Into the all-finds file too, and so to the site
-        archiveFind(new FindsArchive.Find(FindsArchive.Kind.MARKER, pos.getX(), pos.getY(), pos.getZ(), LocalDateTime.now(), name, 0, "", details));
-    }
-
-    /** Servers whose earlier markers were taken from Xaero's waypoints this session. */
-    private static final Set<String> MARKERS_IMPORTED = new HashSet<>();
-
-    /**
-     * The markers dropped before they went into the all-finds file - End Portals, Shulker Boxes,
-     * custom blocks... - taken from Xaero's waypoints of every dimension of this server, once a
-     * session; what's in already is skipped. With site-sync they go to the site like any find.
-     */
-    private void importMarkerWaypoints() {
-        if (!allFinds.get() || mc.world == null || !toXaero()) return;
-        String server = archiveSpot().server();
-        if (!MARKERS_IMPORTED.add(server)) return;
-        Set<String> titles = new HashSet<>();
-        for (Marker marker : Marker.values()) titles.add(marker.title);
-        titles.add(FindsArchive.OLD_PLACED_SHULKER);
-        for (Block block : customMarkerBlocks.get()) titles.add(block.getName().getString());
-
-        Map<String, List<FindsArchive.Find>> byDimension = new HashMap<>();
-        for (XaeroWaypoints.Saved w : XaeroWaypoints.allOnServer()) {
-            if (SITE_GROUP.equals(w.set())) continue; // made on the site: there already
-            if (!titles.contains(w.name()) && !CUSTOM_GROUP.equals(w.set())) continue;
-            LocalDateTime found = w.createdAt() > 0
-                ? LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(w.createdAt()), java.time.ZoneId.systemDefault())
-                : LocalDateTime.now();
-            byDimension.computeIfAbsent(w.dimension(), d -> new ArrayList<>())
-                .add(new FindsArchive.Find(FindsArchive.Kind.MARKER, w.x(), w.y(), w.z(), found, w.name(), 0, "", ""));
-        }
-        byDimension.forEach((dimension, finds) -> {
-            ArchiveSpot spot = archiveSpot(dimension);
-            withArchive(spot, archive -> {
-                int added = 0;
-                for (FindsArchive.Find find : finds) {
-                    if (archive.add(find)) added++;
-                }
-                if (added == 0) return;
-                FILE_LOG.info("Markers: %d earlier ones of %s taken from Xaero's waypoints".formatted(added, spot.dimension()));
-                int count = added;
-                mc.execute(() -> report("Took (highlight)%d(default) earlier markers of %s from Xaero's waypoints into the all-finds file%s.",
-                    count, FindsArchive.prettyName(spot.dimension()), spot.site() != null ? " and the site" : ""));
-            });
-        });
-    }
-
-    /**
-     * Items lying close together: one marker for the lot, named after what's in it -
-     * "Loot: Elytra, Shulker Box ×2 (Totem of Undying ×24, Elytra ×1 +3), Empty Shulker Box".
-     */
-    private static final class LootPile {
-        final BlockPos first;
-        final Map<LootKind, Integer> counts = new HashMap<>();
-        /** What the shulker boxes and bundles in it hold, together. */
-        final Map<Item, Integer> inside = new HashMap<>();
-        /** Where the best item lies: the marker goes on it. */
-        BlockPos best;
-        int bestRank = Integer.MAX_VALUE;
-        int quietScans;
-
-        LootPile(BlockPos first) {
-            this.first = first;
-        }
-    }
-
-    /** A kind of item in a pile: an empty shulker box is told from one with something in. */
-    private record LootKind(Item item, boolean empty) {
-        String name() {
-            return (empty ? "Empty " : "") + itemName(item);
-        }
-    }
-
-    /** Items closer than this to a pile's first one are part of it. */
-    private static final int LOOT_RADIUS = 16;
-    /** Item scans a pile has to go without a new item before it's marked: the entities around come in over a few seconds. */
-    private static final int LOOT_SETTLE_SCANS = 5;
-    private static final String LOOT_PREFIX = "Loot: ";
-    /** Kinds named in a pile's marker; the rest are "+N". */
-    private static final int LOOT_NAMED_KINDS = 3;
-    /** Kinds of what's inside named after the shulker boxes holding them; the rest are "+N". */
-    private static final int LOOT_NAMED_INSIDE = 2;
-    private final List<LootPile> lootPiles = new ArrayList<>();
-
-    /**
-     * Puts an item found on the ground into the pile it lies by, or starts one. {@code empty}: a
-     * shulker box with nothing in; {@code inside}: what one holds, by kind.
-     */
-    private void addToLoot(List<LootPile> piles, Item item, int count, BlockPos pos, boolean empty, Map<Item, Integer> inside) {
-        // The nearest one: piles a little over LOOT_RADIUS apart both reach items between them
-        LootPile pile = null;
-        double nearest = (double) LOOT_RADIUS * LOOT_RADIUS;
-        for (LootPile p : piles) {
-            double d = p.first.getSquaredDistance(pos);
-            if (d < nearest) {
-                nearest = d;
-                pile = p;
-            }
-        }
-        if (pile == null) piles.add(pile = new LootPile(pos));
-        LootKind kind = new LootKind(item, empty);
-        pile.counts.merge(kind, count, Integer::sum);
-        LootPile into = pile;
-        inside.forEach((i, n) -> into.inside.merge(i, n, Integer::sum));
-        pile.quietScans = 0;
-        // A box holding elytra puts the marker on it, as elytra lying there would
-        int rank = lootRank(kind);
-        for (Item i : inside.keySet()) rank = Math.min(rank, lootRank(i));
-        if (rank < pile.bestRank) {
-            pile.bestRank = rank;
-            pile.best = pos;
-        }
-    }
-
-    /** Marks the piles nothing has been added to for a while; all of them with {@code all}. */
-    private void markLootPiles(boolean all) {
-        for (Iterator<LootPile> it = lootPiles.iterator(); it.hasNext(); ) {
-            LootPile pile = it.next();
-            if (!all && ++pile.quietScans < LOOT_SETTLE_SCANS) continue;
-            it.remove();
-            placeLootMarker(pile, true);
-        }
-    }
-
-    /** The pile's marker, unless there's one for loot here already; true if it got one. */
-    private boolean placeLootMarker(LootPile pile, boolean announce) {
-        for (XaeroWaypoints.Spot spot : existingMarkers()) {
-            if (spot.name().startsWith(LOOT_PREFIX) && near(spot, pile.best, 2L * LOOT_RADIUS)) return false;
-        }
-        List<Map.Entry<LootKind, Integer>> kinds = new ArrayList<>(pile.counts.entrySet());
-        kinds.sort(Comparator.<Map.Entry<LootKind, Integer>>comparingInt(e -> lootRank(e.getKey()))
-            .thenComparing(Map.Entry.<LootKind, Integer>comparingByValue().reversed()));
-        StringBuilder name = new StringBuilder(LOOT_PREFIX);
-        boolean insideNamed = false;
-        for (int i = 0; i < kinds.size() && i < LOOT_NAMED_KINDS; i++) {
-            LootKind kind = kinds.get(i).getKey();
-            if (i > 0) name.append(", ");
-            name.append(kind.name());
-            if (kinds.get(i).getValue() > 1) name.append(" ×").append(kinds.get(i).getValue());
-            // What the boxes hold, after the first of them: "Shulker Box ×2 (Totem of Undying ×24, Elytra ×1 +3)"
-            if (!insideNamed && !kind.empty() && !pile.inside.isEmpty() && ItemDetails.holdsItems(kind.item())) {
-                insideNamed = true;
-                name.append(" (").append(insideSummary(pile.inside)).append(')');
-            }
-        }
-        if (kinds.size() > LOOT_NAMED_KINDS) name.append(" +").append(kinds.size() - LOOT_NAMED_KINDS);
-
-        BlockPos pos = pile.best;
-        if (!addMarker(ITEMS_GROUP, name.toString(), initials(kinds.getFirst().getKey().name()), "square", itemsColor.get(), pos)) return false;
-        if (announce) report("Marked (highlight)%s(default) on the ground at (highlight)%d, %d, %d(default).", name, pos.getX(), pos.getY(), pos.getZ());
-        return true;
-    }
-
-    /** "Totem of Undying ×24, Elytra ×1 +3": the best kinds inside first, by {@link #lootRank(Item)}, then the most. */
-    private String insideSummary(Map<Item, Integer> inside) {
-        List<Map.Entry<Item, Integer>> kinds = new ArrayList<>(inside.entrySet());
-        kinds.sort(Comparator.<Map.Entry<Item, Integer>>comparingInt(e -> lootRank(e.getKey()))
-            .thenComparing(Map.Entry.<Item, Integer>comparingByValue().reversed()));
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < kinds.size() && i < LOOT_NAMED_INSIDE; i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(itemName(kinds.get(i).getKey())).append(" ×").append(kinds.get(i).getValue());
-        }
-        if (kinds.size() > LOOT_NAMED_INSIDE) sb.append(" +").append(kinds.size() - LOOT_NAMED_INSIDE);
-        return sb.toString();
+        if (gaveUp > 0) stripWork.logWithheld(gaveUp, "in %d s in reach while sending the ones around".formatted(WithheldChunks.GIVE_UP_TICKS / 20));
     }
 
     /** What {@link #lootMarkersFromFile} did: piles marked, piles marked already, items whose kind wasn't known. */
@@ -4496,16 +2823,16 @@ public class AreaExplorer extends Module {
     public boolean lootMarkersFromFile(java.util.function.Consumer<LootImport> done) {
         // Names as the file has them: the client's names of the items
         Map<String, Item> byName = new HashMap<>();
-        for (Item item : Registries.ITEM) byName.putIfAbsent(itemName(item), item);
-        return withArchive(archive -> {
+        for (Item item : Registries.ITEM) byName.putIfAbsent(ExplorerFinds.itemName(item), item);
+        return siteWork.withArchive(archive -> {
             List<FindsArchive.Find> items = archive.finds(FindsArchive.Kind.ITEM);
             mc.execute(() -> {
                 if (mc.world == null) return;
-                List<LootPile> piles = new ArrayList<>();
+                List<ExplorerMarkers.LootPile> piles = new ArrayList<>();
                 int unknown = 0;
                 for (FindsArchive.Find f : items) {
                     // Older finds may still have the colour codes some packs put in names
-                    Item item = byName.get(cleanName(f.name()));
+                    Item item = byName.get(ExplorerFinds.cleanName(f.name()));
                     if (item == null) {
                         unknown++;
                         continue;
@@ -4517,52 +2844,14 @@ public class AreaExplorer extends Module {
                         Item i = byName.get(n);
                         if (i != null) inside.merge(i, c, Integer::sum);
                     });
-                    addToLoot(piles, item, Math.max(1, f.count()), new BlockPos(f.x(), f.y(), f.z()),
+                    markerWork.addToLoot(piles, item, Math.max(1, f.count()), new BlockPos(f.x(), f.y(), f.z()),
                         holds && f.details().equals(ItemDetails.EMPTY), inside);
                 }
                 int marked = 0;
-                for (LootPile pile : piles) if (placeLootMarker(pile, false)) marked++;
+                for (ExplorerMarkers.LootPile pile : piles) if (markerWork.placeLootMarker(pile, false)) marked++;
                 done.accept(new LootImport(marked, piles.size() - marked, unknown));
             });
         });
-    }
-
-    /** As {@link #lootRank(Item)}, but an empty shulker box goes after everything. */
-    private int lootRank(LootKind kind) {
-        return kind.empty() ? 4 + savedItemKinds.get().size() : lootRank(kind.item());
-    }
-
-    /** Elytra first, then shulker boxes, then netherite armour, then the rest in the items list's order. */
-    private int lootRank(Item item) {
-        if (item == Items.ELYTRA) return 0;
-        if (Block.getBlockFromItem(item) instanceof ShulkerBoxBlock) return 1;
-        if (item == Items.NETHERITE_HELMET || item == Items.NETHERITE_CHESTPLATE || item == Items.NETHERITE_LEGGINGS || item == Items.NETHERITE_BOOTS) return 2;
-        int index = savedItemKinds.get().indexOf(item);
-        return 3 + (index < 0 ? savedItemKinds.get().size() : index);
-    }
-
-    private static boolean near(XaeroWaypoints.Spot spot, BlockPos pos, long distance) {
-        long dx = spot.x() - pos.getX(), dz = spot.z() - pos.getZ();
-        return dx * dx + dz * dz <= distance * distance;
-    }
-
-    /** Xaero's Minimap waypoints when it's picked and running, Meteor's otherwise. */
-    private boolean toXaero() {
-        if (markerTarget.get() != MarkerTarget.Xaero) return false;
-        FabricLoader loader = FabricLoader.getInstance();
-        if (!loader.isModLoaded("xaerominimap") && !loader.isModLoaded("xaerobetterpvp")) {
-            if (!warnedNoMinimap) warning("Xaero's Minimap isn't installed - markers go to Meteor waypoints.");
-            warnedNoMinimap = true;
-            return false;
-        }
-        return XaeroWaypoints.isReady();
-    }
-
-    /** The Xaero waypoint set a group's markers go into: its own with group-sets, marker-list otherwise. */
-    private String markerList(String group) {
-        if (groupSets.get()) return group;
-        String name = markerListName.get().trim();
-        return name.isEmpty() ? "Area Explorer" : name;
     }
 
     /**
@@ -4573,1033 +2862,17 @@ public class AreaExplorer extends Module {
      * Returns how many moved or were renamed, -1 if Xaero's Minimap isn't there to move them in.
      */
     public int regroupMarkers() {
-        if (!toXaero()) return -1;
+        if (!markerWork.toXaero()) return -1;
         String from = markerListName.get().trim().isEmpty() ? "Area Explorer" : markerListName.get().trim();
         // Only in the sets Area Explorer's markers go to: a waypoint of the player's own keeps its name
         int renamed = XaeroWaypoints.rename(Set.of(from, Marker.SHULKER.group), FindsArchive.OLD_PLACED_SHULKER,
-            FindsArchive.PLACED_SHULKER, initials(FindsArchive.PLACED_SHULKER));
-        Function<String, String> groups = markerGroups();
+            FindsArchive.PLACED_SHULKER, ExplorerMarkers.initials(FindsArchive.PLACED_SHULKER));
+        Function<String, String> groups = markerWork.markerGroups();
         int moved = XaeroWaypoints.regroup(from, name -> {
             String group = groups.apply(name);
-            return new XaeroWaypoints.Target(group, groupColor(group));
+            return new XaeroWaypoints.Target(group, markerWork.groupColor(group));
         });
         return Math.max(0, renamed) + Math.max(0, moved);
-    }
-
-    /**
-     * The group a marker is in, told by its name: "Base #3", "Loot: ...", a marker's ("End Portal"),
-     * a picked item's; anything else was a custom block.
-     */
-    private Function<String, String> markerGroups() {
-        Map<String, String> byName = new HashMap<>();
-        for (Item item : savedItemKinds.get()) byName.put(itemName(item), ITEMS_GROUP);
-        for (Block block : customMarkerBlocks.get()) byName.put(block.getName().getString(), CUSTOM_GROUP);
-        for (Marker marker : Marker.values()) byName.put(marker.title, marker.group);
-        byName.put(FindsArchive.OLD_PLACED_SHULKER, Marker.SHULKER.group);
-        return name -> {
-            if (name.startsWith(BASE_PREFIX)) return BASES_GROUP;
-            if (name.startsWith(LOOT_PREFIX)) return ITEMS_GROUP;
-            if (name.startsWith(CAT_PREFIX) || name.startsWith(DOG_PREFIX)) return PETS_GROUP;
-            if (name.startsWith(PEARL_PREFIX)) return PEARLS_GROUP;
-            return byName.getOrDefault(name, CUSTOM_GROUP);
-        };
-    }
-
-    /** The colour set here for a group's markers; a group this build doesn't know gets the custom blocks' one. */
-    private int groupColor(String group) {
-        for (Marker marker : Marker.values()) {
-            if (marker.group.equals(group)) return markerColors.get(marker).get().getPacked();
-        }
-        return (switch (group) {
-            case BASES_GROUP -> basesColor;
-            case ITEMS_GROUP -> itemsColor;
-            case PETS_GROUP -> petsColor;
-            case PEARLS_GROUP -> pearlsColor;
-            default -> customColor;
-        }).get().getPacked();
-    }
-
-    /** Every group's own Xaero set. */
-    private static Set<String> groupNames() {
-        Set<String> names = new HashSet<>(Set.of(BASES_GROUP, ITEMS_GROUP, PETS_GROUP, PEARLS_GROUP, CUSTOM_GROUP, SITE_GROUP));
-        for (Marker marker : Marker.values()) names.add(marker.group);
-        return names;
-    }
-
-    // Sharing with the other PC
-
-    /** Hands the share server or client where things stand: the server the game is on, the markers, the map. */
-    private void tickShare() {
-        ShareMode mode = shareMode.get();
-        String secret = shareSecret.get().trim();
-        if (mode != ShareMode.Serve) SHARE_SERVER.stop();
-        if (mode != ShareMode.Take) SHARE_CLIENT.stop();
-        if (mode == ShareMode.Off) return;
-        if (secret.isEmpty() || mode == ShareMode.Take && takeFrom.get().isBlank()) {
-            SHARE_SERVER.stop();
-            SHARE_CLIENT.stop();
-            return;
-        }
-        FabricLoader loader = FabricLoader.getInstance();
-        boolean minimap = loader.isModLoaded("xaerominimap") || loader.isModLoaded("xaerobetterpvp");
-        var entry = mc.getCurrentServerEntry();
-        // Connecting counts as on it: Xaero opens the server's map as soon as the world comes
-        boolean joining = mc.world == null && (mc.currentScreen instanceof ConnectScreen || mc.currentScreen instanceof DownloadingTerrainScreen);
-        String server = entry != null && (mc.world != null && mc.player != null || joining) ? entry.address.toLowerCase(Locale.ROOT) : null;
-        boolean waypoints = server != null && mc.world != null && minimap && XaeroWaypoints.isReady();
-        XaeroMapFolders.MapWorld map = server != null && mc.world != null && loader.isModLoaded("xaeroworldmap") ? XaeroMapFolders.mapWorld() : null;
-        Consumer<String> problem = message -> {
-            FILE_LOG.warn("Sharing: " + message);
-            mc.execute(() -> warning("Sharing: %s", message));
-        };
-        Consumer<String> info = message -> mc.execute(() -> {
-            // The map is merged in the main menu, where there's no chat to read
-            if (mc.world == null) {
-                FILE_LOG.info(message);
-                mc.getToastManager().add(SystemToast.create(mc, SystemToast.Type.PERIODIC_NOTIFICATION,
-                    Text.literal("Area Explorer"), Text.literal(message.replace("(highlight)", "").replace("(default)", ""))));
-            } else {
-                report("%s", message); // the log file too
-            }
-        });
-        if (mode == ShareMode.Serve) {
-            SHARE_SERVER.update(sharePort.get(), secret, server, waypoints ? servedMarkers(server) : List.of(), map, problem, info);
-        } else {
-            SHARE_CLIENT.update(new ShareClient.Config(takeFrom.get().trim(), secret, server, map,
-                waypoints ? XaeroWaypoints.dimensions() : Set.of(),
-                dimension -> markers -> takeSharedMarkers(dimension, markers, true),
-                dimension -> markers -> takeSharedMarkers(dimension, markers, false),
-                this::localWaypoints,
-                dimension -> locals -> removeSharedMarkers(dimension, locals),
-                mc::execute, problem, info, message -> FILE_LOG.info("Sharing: " + message)));
-        }
-    }
-
-    /**
-     * Area Explorer's markers in Xaero, every dimension of this server, each with its group: the set
-     * it's in, or its name tells. A colour is each PC's own: a marker from the site goes with the one it
-     * was given there, not one given it here; the other PC colours the rest as it's set there.
-     */
-    private List<ShareServer.Marker> servedMarkers(String server) {
-        Set<String> groups = groupNames();
-        String list = markerListName.get().trim().isEmpty() ? "Area Explorer" : markerListName.get().trim();
-        Function<String, String> byName = markerGroups();
-        List<ShareServer.Marker> markers = new ArrayList<>();
-        for (XaeroWaypoints.Saved w : XaeroWaypoints.allOnServer()) {
-            boolean grouped = groups.contains(w.set());
-            if (!grouped && !list.equals(w.set())) continue; // one of the player's own
-            markers.add(new ShareServer.Marker(w.dimension(), grouped ? w.set() : byName.apply(w.name()), w.name(),
-                w.initials() == null ? "" : w.initials(), w.x(), w.y(), w.z(),
-                SITE_GROUP.equals(w.set()) ? SITE_COLORS.get(server, w.dimension(), w.x(), w.y(), w.z(), w.rgb()) : -1));
-        }
-        return markers;
-    }
-
-    /**
-     * Puts markers from the other PC into Xaero's waypoints of a dimension here, each in its group's
-     * set, coloured as set here. One there's a marker for already is left out the way exploring leaves
-     * it out; a base gets the next number here, as the other PC numbers its own. Markers from the site's
-     * map keep their own set and colour, and are shown. Says which waypoint here each marker is (the
-     * one there already, for one left out); with {@code add} false, only that - nothing is put in. On
-     * the game thread; null if Xaero has no waypoints to put them in (left the server meanwhile).
-     */
-    private Map<ShareClient.Shared, ShareClient.Local> takeSharedMarkers(String dimension, List<ShareClient.Shared> shared, boolean add) {
-        if (!XaeroWaypoints.isReady()) return null;
-        List<XaeroWaypoints.Spot> spots = new ArrayList<>(XaeroWaypoints.in(dimension));
-        int bases = 0;
-        for (XaeroWaypoints.Spot spot : spots) {
-            if (!spot.name().startsWith(BASE_PREFIX)) continue;
-            try {
-                bases = Math.max(bases, Integer.parseInt(spot.name().substring(BASE_PREFIX.length()).trim()));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        Map<ShareClient.Shared, ShareClient.Local> here = new HashMap<>();
-        Map<String, List<XaeroWaypoints.NewWaypoint>> bySet = new LinkedHashMap<>();
-        List<XaeroWaypoints.NewWaypoint> fromSite = new ArrayList<>();
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        for (ShareClient.Shared marker : shared) {
-            BlockPos pos = new BlockPos(marker.x(), marker.y(), marker.z());
-            String name = marker.name(), initials = marker.initials().isBlank() ? initials(marker.name()) : marker.initials();
-            XaeroWaypoints.Spot there = sameMarker(marker, pos, spots);
-            if (there != null) {
-                here.put(marker, new ShareClient.Local(there.name(), there.x(), pos.getY(), there.z()));
-                continue;
-            }
-            if (!add) continue;
-            if (SITE_GROUP.equals(marker.group())) {
-                // -1: a build that doesn't say; an older one sent Xaero's ARGB, alpha and all
-                fromSite.add(new XaeroWaypoints.NewWaypoint(name, initials, pos.getX(), pos.getY(), pos.getZ(), marker.rgb() == -1 ? 0xFFFFFF : marker.rgb() & 0xFFFFFF));
-                counts.merge(SITE_GROUP, 1, Integer::sum);
-            } else {
-                if (BASES_GROUP.equals(marker.group()) || name.startsWith(BASE_PREFIX)) {
-                    bases++;
-                    name = BASE_PREFIX + bases;
-                    initials = "B" + bases;
-                }
-                bySet.computeIfAbsent(markerList(marker.group()), set -> new ArrayList<>())
-                    .add(new XaeroWaypoints.NewWaypoint(name, initials, pos.getX(), pos.getY(), pos.getZ(), groupColor(marker.group())));
-                counts.merge(marker.group(), 1, Integer::sum);
-            }
-            spots.add(new XaeroWaypoints.Spot(name, pos.getX(), pos.getZ()));
-            here.put(marker, new ShareClient.Local(name, pos.getX(), pos.getY(), pos.getZ()));
-        }
-        if (!add || bySet.isEmpty() && fromSite.isEmpty()) return here;
-        if (!bySet.isEmpty() && !XaeroWaypoints.addAllIn(dimension, bySet, !markersEnabled.get())) return null;
-        if (!fromSite.isEmpty() && !XaeroWaypoints.addAllIn(dimension, Map.of(SITE_GROUP, fromSite), false)) return null;
-        StringBuilder what = new StringBuilder();
-        int total = 0;
-        for (var count : counts.entrySet()) {
-            if (!what.isEmpty()) what.append(", ");
-            what.append(count.getKey()).append(' ').append(count.getValue());
-            total += count.getValue();
-        }
-        report("Took (highlight)%d(default) markers from the other PC into Xaero's waypoints of %s: %s.", total, FindsArchive.prettyName(dimension), what);
-        return here;
-    }
-
-    /** The waypoint here a marker of the other PC's is already: the same site marker, a base near enough, or as exploring tells one. */
-    private XaeroWaypoints.Spot sameMarker(ShareClient.Shared marker, BlockPos pos, List<XaeroWaypoints.Spot> spots) {
-        if (SITE_GROUP.equals(marker.group())) {
-            for (XaeroWaypoints.Spot spot : spots) {
-                if (spot.name().equals(marker.name()) && spot.x() == pos.getX() && spot.z() == pos.getZ()) return spot;
-            }
-            return null;
-        }
-        if (BASES_GROUP.equals(marker.group()) || marker.name().startsWith(BASE_PREFIX)) {
-            long spacing = Math.max(markerSpacing.get(), baseRadius.get());
-            for (XaeroWaypoints.Spot spot : spots) {
-                if (spot.name().startsWith(BASE_PREFIX) && near(spot, pos, spacing)) return spot;
-            }
-            return null;
-        }
-        return markedAt(marker.name(), pos, spots);
-    }
-
-    /**
-     * Every waypoint of the server here, by dimension - each dimension Xaero keeps waypoints for, empty
-     * or not; null with no world. The favorites aren't: one at a marker's block mustn't keep it there.
-     */
-    private Map<String, List<ShareClient.Local>> localWaypoints() {
-        if (!XaeroWaypoints.isReady()) return null;
-        Map<String, List<ShareClient.Local>> byDimension = new HashMap<>();
-        for (String dimension : XaeroWaypoints.dimensions()) byDimension.put(dimension, new ArrayList<>());
-        for (XaeroWaypoints.Saved w : XaeroWaypoints.allOnServer()) {
-            if (isFavorite(w)) continue;
-            byDimension.computeIfAbsent(w.dimension(), d -> new ArrayList<>()).add(new ShareClient.Local(w.name(), w.x(), w.y(), w.z()));
-        }
-        return byDimension;
-    }
-
-    /**
-     * Takes out the waypoints here the other PC's markers went to, now taken out there: at their block,
-     * with their name, or in one of Area Explorer's sets. False if there's no world to take them from.
-     */
-    private boolean removeSharedMarkers(String dimension, List<ShareClient.Local> locals) {
-        if (!XaeroWaypoints.isReady()) return false;
-        Map<String, String> byBlock = new HashMap<>();
-        for (ShareClient.Local local : locals) byBlock.put(local.x() + " " + local.z(), local.name());
-        return XaeroWaypoints.remove(dimension, w -> {
-            String name = byBlock.get(w.x() + " " + w.z());
-            return name != null && (name.equals(w.name()) || managedSet(w.set()));
-        }) >= 0;
-    }
-
-    /** One of the sets Area Explorer's markers go into: a group's, or marker-list. */
-    private boolean managedSet(String set) {
-        String list = markerListName.get().trim().isEmpty() ? "Area Explorer" : markerListName.get().trim();
-        return groupNames().contains(set) || list.equals(set);
-    }
-
-    // Markers taken out: one set for the three sharing them
-
-    /** How long the site is left alone after it couldn't take the markers taken out. */
-    private static final long REMOVALS_RETRY_MS = 30_000;
-    /** Taken out by the site's own say: it isn't told of them again. */
-    private final Set<MarkerDeletions.Spot> removedBySite = new HashSet<>();
-    private final AtomicBoolean removalsInFlight = new AtomicBoolean();
-    private volatile long removalsFailedAt;
-
-    /** This PC's markers are the ones the other PC and the site have: it explores (share-mode Serve), or there's only the site. */
-    private boolean keepsMarkers() {
-        ShareMode mode = shareMode.get();
-        return mode == ShareMode.Serve || mode == ShareMode.Off && siteTarget() != null;
-    }
-
-    private static boolean minimapInstalled() {
-        FabricLoader loader = FabricLoader.getInstance();
-        return loader.isModLoaded("xaerominimap") || loader.isModLoaded("xaerobetterpvp");
-    }
-
-    /** Area Explorer's markers in Xaero, every dimension of this server, by block, with their names. */
-    private Map<MarkerDeletions.Spot, String> trackedMarkers() {
-        Map<MarkerDeletions.Spot, String> tracked = new LinkedHashMap<>();
-        for (XaeroWaypoints.Saved w : XaeroWaypoints.allOnServer()) {
-            if (managedSet(w.set())) tracked.putIfAbsent(new MarkerDeletions.Spot(w.dimension(), w.x(), w.y(), w.z()), w.name());
-        }
-        return tracked;
-    }
-
-    /**
-     * On the PC that keeps the markers: the ones the other PC took out go here too; then the ones gone
-     * from Xaero since the last look are kept as taken out - the other PC takes them out as well, the
-     * site is told (but of the ones it took out itself), and exploring doesn't put them back.
-     */
-    private void tickMarkerDeletions() {
-        if (!keepsMarkers() || mc.world == null || mc.player == null) return;
-        var entry = mc.getCurrentServerEntry();
-        if (entry == null || !minimapInstalled() || !XaeroWaypoints.isReady()) return;
-        String server = entry.address.toLowerCase(Locale.ROOT);
-        Set<MarkerDeletions.Spot> asked = DELETIONS.requests(server);
-        Set<String> dimensions = XaeroWaypoints.dimensions();
-        Map<String, Set<MarkerDeletions.Spot>> askedIn = new HashMap<>();
-        for (MarkerDeletions.Spot spot : asked) askedIn.computeIfAbsent(spot.dimension(), d -> new HashSet<>()).add(spot);
-        askedIn.forEach((dimension, spots) -> XaeroWaypoints.remove(dimension,
-            w -> managedSet(w.set()) && spots.contains(new MarkerDeletions.Spot(dimension, w.x(), w.y(), w.z()))));
-        Map<MarkerDeletions.Spot, String> now = trackedMarkers();
-        List<MarkerDeletions.Removed> gone = DELETIONS.look(server, now, dimensions, removedBySite, System.currentTimeMillis());
-        // Asked for and not here: gone already, or never was
-        List<MarkerDeletions.Spot> nothing = new ArrayList<>();
-        for (MarkerDeletions.Spot spot : asked) {
-            if (dimensions.contains(spot.dimension()) && !now.containsKey(spot)) nothing.add(spot);
-        }
-        if (!nothing.isEmpty()) DELETIONS.dropRequests(server, nothing);
-        int lost = DELETIONS.lost();
-        if (lost > 0) {
-            FILE_LOG.warn("Markers: %d gone from Xaero at once - taken as lost, not taken out".formatted(lost));
-            warning("(highlight)%d(default) markers are gone from Xaero's waypoints at once - taken as Xaero losing them, not as taken out: they stay on the other PC and the site.", lost);
-        }
-        long told = gone.stream().filter(MarkerDeletions.Removed::toSite).count();
-        if (!gone.isEmpty()) {
-            FILE_LOG.info("Markers: %d taken out of Xaero's waypoints (%d by the other PC's say) - kept as taken out".formatted(gone.size(), asked.size() - nothing.size()));
-        }
-        if (told > 0) {
-            String others = shareMode.get() == ShareMode.Serve ? siteTarget() != null ? "the other PC and the site" : "the other PC" : "the site";
-            info("(highlight)%d(default) markers taken out - %s take%s them out too.", told, others, others.equals("the site") ? "s" : "");
-        }
-        reportRemovedToSite(server);
-    }
-
-    /** The markers taken out the site hasn't heard of: sent on the files thread, a dimension at a time. */
-    private void reportRemovedToSite(String server) {
-        String site = siteTarget();
-        if (site == null || System.currentTimeMillis() - removalsFailedAt < REMOVALS_RETRY_MS) return;
-        List<MarkerDeletions.Removed> waiting = DELETIONS.unreported(server);
-        if (waiting.isEmpty() || !removalsInFlight.compareAndSet(false, true)) return;
-        String token = siteToken.get().trim();
-        FILES.execute(() -> {
-            try {
-                Map<String, List<MarkerDeletions.Removed>> byDimension = new LinkedHashMap<>();
-                for (MarkerDeletions.Removed removed : waiting) byDimension.computeIfAbsent(removed.spot().dimension(), d -> new ArrayList<>()).add(removed);
-                for (var entry : byDimension.entrySet()) {
-                    List<MarkerDeletions.Removed> all = entry.getValue();
-                    for (int from = 0; from < all.size(); from += SiteSync.REMOVED_BATCH) {
-                        List<MarkerDeletions.Removed> batch = all.subList(from, Math.min(all.size(), from + SiteSync.REMOVED_BATCH));
-                        JsonArray list = new JsonArray();
-                        for (MarkerDeletions.Removed removed : batch) {
-                            JsonObject json = new JsonObject();
-                            String name = removed.name();
-                            json.addProperty("kind", name.startsWith(BASE_PREFIX) ? "BASE" : name.startsWith(LOOT_PREFIX) ? "ITEM" : "MARKER");
-                            json.addProperty("name", name);
-                            json.addProperty("x", removed.spot().x());
-                            json.addProperty("y", removed.spot().y());
-                            json.addProperty("z", removed.spot().z());
-                            list.add(json);
-                        }
-                        boolean taken = SITE.sendRemovedMarkers(site, token, new SiteSync.Scope(server, fileSafe(entry.getKey())), list, problem -> {
-                            FILE_LOG.warn("Site: " + problem);
-                            mc.execute(() -> warning("Site: %s", problem));
-                        });
-                        if (!taken) {
-                            removalsFailedAt = System.currentTimeMillis();
-                            return;
-                        }
-                        DELETIONS.reported(server, batch);
-                    }
-                }
-            } finally {
-                removalsInFlight.set(false);
-            }
-        });
-    }
-
-    /** A marker of this name is here already: as near as exploring would have given it its own. */
-    private boolean markedAlready(String name, BlockPos pos, List<XaeroWaypoints.Spot> spots) {
-        return markedAt(name, pos, spots) != null;
-    }
-
-    /** {@link #markedAlready}: the marker that's there, or null. */
-    private XaeroWaypoints.Spot markedAt(String name, BlockPos pos, List<XaeroWaypoints.Spot> spots) {
-        for (XaeroWaypoints.Spot spot : spots) {
-            boolean same;
-            if (name.startsWith(LOOT_PREFIX)) same = spot.name().startsWith(LOOT_PREFIX) && near(spot, pos, 2L * LOOT_RADIUS);
-            else if (name.startsWith(PEARL_PREFIX)) same = spot.name().startsWith(PEARL_PREFIX) && near(spot, pos, 2L * PEARL_BUNCH_RADIUS);
-            else if (name.startsWith(CAT_PREFIX) || name.startsWith(DOG_PREFIX)) same = spot.name().equals(name) && near(spot, pos, PET_SPACING);
-            else same = spot.name().equals(name) && near(spot, pos, markerSpacing.get());
-            if (same) return spot;
-        }
-        return null;
-    }
-
-    /** Markers already there in the current dimension, whichever list they go to. */
-    private List<XaeroWaypoints.Spot> existingMarkers() {
-        if (toXaero()) return XaeroWaypoints.current();
-        List<XaeroWaypoints.Spot> spots = new ArrayList<>();
-        Dimension dimension = PlayerUtils.getDimension();
-        for (Waypoint w : Waypoints.get()) {
-            if (w.dimension.get() == dimension) spots.add(new XaeroWaypoints.Spot(w.name.get(), w.pos.get().getX(), w.pos.get().getZ()));
-        }
-        return spots;
-    }
-
-    /** False, and nothing added, for a marker taken out before - here, on the other PC or on the site. */
-    private boolean addMarker(String group, String name, String initials, String icon, SettingColor color, BlockPos pos) {
-        if (removedBefore(name, pos)) return false;
-        if (toXaero() && XaeroWaypoints.add(markerList(group), name, initials, pos.getX(), pos.getY(), pos.getZ(), color.getPacked(), !markersEnabled.get())) return true;
-
-        Waypoint waypoint = new Waypoint.Builder()
-            .name(name)
-            .icon(icon)
-            .pos(pos)
-            .dimension(PlayerUtils.getDimension())
-            .build();
-        waypoint.color.set(new SettingColor(color));
-        // Set before adding: adding saves the list
-        waypoint.visible.set(markersEnabled.get());
-        Waypoints.get().add(waypoint);
-        return true;
-    }
-
-    /** A marker taken out here, on the other PC or on the site before, as near as exploring would give it again: not put back. */
-    private boolean removedBefore(String name, BlockPos pos) {
-        var entry = mc.getCurrentServerEntry();
-        if (entry == null || mc.world == null) return false;
-        List<MarkerDeletions.Removed> removed = DELETIONS.removedIn(entry.address.toLowerCase(Locale.ROOT), mc.world.getRegistryKey().getValue().getPath());
-        if (removed.isEmpty()) return false;
-        List<XaeroWaypoints.Spot> spots = new ArrayList<>();
-        for (MarkerDeletions.Removed r : removed) spots.add(new XaeroWaypoints.Spot(r.name(), r.spot().x(), r.spot().z()));
-        if (name.startsWith(BASE_PREFIX)) {
-            long spacing = Math.max(markerSpacing.get(), baseRadius.get());
-            return spots.stream().anyMatch(spot -> spot.name().startsWith(BASE_PREFIX) && near(spot, pos, spacing));
-        }
-        return markedAlready(name, pos, spots);
-    }
-
-    /** What Xaero shows inside the waypoint: the first letters of the first two words, "EP" for End Portal. */
-    private static String initials(String name) {
-        StringBuilder sb = new StringBuilder();
-        for (String word : name.trim().split("\\s+")) {
-            if (!word.isEmpty() && sb.length() < 2) sb.appendCodePoint(word.codePointAt(0));
-        }
-        return sb.toString().toUpperCase(Locale.ROOT);
-    }
-
-    // Signs
-
-    private void scanLoadedChunksForSigns() {
-        if (!saveSigns.get()) return;
-        ChunkPos p = mc.player.getChunkPos();
-        int r = measureRadius() + 1;
-        for (int cx = p.x - r; cx <= p.x + r; cx++) {
-            for (int cz = p.z - r; cz <= p.z + r; cz++) {
-                WorldChunk chunk = mc.world.getChunkManager().getWorldChunk(cx, cz);
-                if (chunk != null) scanChunkForSigns(chunk);
-            }
-        }
-    }
-
-    /** Writes every sign in the chunk with any text on it that isn't written yet. */
-    private void scanChunkForSigns(WorldChunk chunk) {
-        StringBuilder out = signLog;
-        int before = out.length();
-        for (BlockEntity be : chunk.getBlockEntities().values()) {
-            if (!(be instanceof SignBlockEntity sign)) continue;
-            BlockPos pos = sign.getPos();
-            if (savedSigns.contains(pos.asLong())) continue;
-            String front = signText(sign.getFrontText()), back = signText(sign.getBackText());
-            if (front.isEmpty() && back.isEmpty()) continue;
-            if (isIglooSign(front, back)) continue;
-            savedSigns.add(pos.asLong());
-
-            String kind = sign.getCachedState().getBlock().getName().getString();
-            out.append(entryLine(savedSigns.size(), pos, kind));
-            if (back.isEmpty()) out.append(FindsArchive.signBox(front, null));
-            else if (front.isEmpty()) out.append(FindsArchive.signBox(back, "back"));
-            else out.append(FindsArchive.signBox(front, "front")).append(FindsArchive.signBox(back, "back"));
-            out.append('\n');
-            archiveFind(new FindsArchive.Find(FindsArchive.Kind.SIGN, pos.getX(), pos.getY(), pos.getZ(), LocalDateTime.now(), kind, 0, back, front));
-
-            if (signsInChat.get()) info("Sign at (highlight)%d, %d, %d(default): %s", pos.getX(), pos.getY(), pos.getZ(),
-                String.join(" | ", (front.isEmpty() ? back : front).lines().toList()));
-        }
-        if (out.length() > before) foundFileDirty = true;
-    }
-
-    /** "#12   X 1234      Y 64    Z -5678       Oak Sign · 18:31:05" */
-    private static String entryLine(int number, BlockPos pos, String what) {
-        return entryLine(number, pos, what, LocalTime.now());
-    }
-
-    private static String entryLine(int number, BlockPos pos, String what, LocalTime time) {
-        return "#%-5d X %-9d Y %-5d Z %-9d %s · %s\n".formatted(number, pos.getX(), pos.getY(), pos.getZ(),
-            what, time.format(SIGN_TIME));
-    }
-
-    /**
-     * Items go in the order they're picked in the items list - in the items' section and in the file
-     * name. One taken off the list since it was found goes last.
-     */
-    private int itemRank(Item item) {
-        int rank = savedItemKinds.get().indexOf(item);
-        return rank < 0 ? Integer.MAX_VALUE : rank;
-    }
-
-    /** The items' section, numbered in the order it's sorted in. */
-    private String itemLog() {
-        List<FoundItem> sorted = new ArrayList<>(foundItems);
-        sorted.sort(Comparator.comparingInt(found -> itemRank(found.item())));
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < sorted.size(); i++) {
-            FoundItem found = sorted.get(i);
-            sb.append(entryLine(i + 1, found.pos(), found.what(), found.time()));
-            if (!found.details().isEmpty()) sb.append(SIGN_INDENT).append(found.details()).append('\n');
-        }
-        return sb.toString();
-    }
-
-    /** "2 bases, 3 signs, 1 item" - bases only once found, items only with item saving on. */
-    private String foundSummary() {
-        String signs = savedSigns.size() + (savedSigns.size() == 1 ? " sign" : " signs");
-        if (basesFound > 0) signs = basesFound + (basesFound == 1 ? " base, " : " bases, ") + signs;
-        if (!saveItems.get() && savedItems.isEmpty()) return signs;
-        return signs + ", " + savedItems.size() + (savedItems.size() == 1 ? " item" : " items");
-    }
-
-    // Items on the ground
-
-    /**
-     * Writes and marks the picked items lying around the player that aren't written or marked yet,
-     * and shulker boxes and bundles holding any. Entities don't come with the chunk, so they're polled.
-     */
-    private void scanItems() {
-        boolean save = saveItems.get(), mark = markingItems();
-        if ((!save && !mark) || ++itemCheckTicks < ITEM_CHECK_INTERVAL_TICKS) return;
-        itemCheckTicks = 0;
-        Set<Item> kinds = new HashSet<>(savedItemKinds.get());
-        if (kinds.isEmpty()) return;
-
-        int before = foundItems.size();
-        for (Entity entity : mc.world.getEntities()) {
-            if (!(entity instanceof ItemEntity itemEntity)) continue;
-            ItemStack stack = itemEntity.getStack();
-            if (stack.isEmpty()) continue;
-            if (!kinds.contains(stack.getItem()) && ItemDetails.contents(stack).stream().noneMatch(s -> kinds.contains(s.getItem()))) continue;
-            if (isPlayerDrop(entity)) continue;
-
-            BlockPos pos = entity.getBlockPos();
-            String details = ItemDetails.of(stack);
-            if (mark && markedItems.add(entity.getUuid())) {
-                Map<Item, Integer> inside = new HashMap<>();
-                for (ItemStack s : ItemDetails.contents(stack)) inside.merge(s.getItem(), s.getCount(), Integer::sum);
-                addToLoot(lootPiles, stack.getItem(), stack.getCount(), pos, details.equals(ItemDetails.EMPTY), inside);
-            }
-            if (!save || !savedItems.add(entity.getUuid())) continue;
-
-            // Diamond ×12 "Renamed one"
-            String what = itemName(stack.getItem()) + " ×" + stack.getCount();
-            if (stack.contains(DataComponentTypes.CUSTOM_NAME)) what += " \"" + Formatting.strip(stack.getName().getString()) + "\"";
-            foundItems.add(new FoundItem(stack.getItem(), pos, what, LocalTime.now(), details));
-            itemCounts.merge(stack.getItem(), stack.getCount(), Integer::sum);
-            String label = stack.contains(DataComponentTypes.CUSTOM_NAME) ? Formatting.strip(stack.getName().getString()) : "";
-            archiveFind(new FindsArchive.Find(FindsArchive.Kind.ITEM, pos.getX(), pos.getY(), pos.getZ(), LocalDateTime.now(),
-                itemName(stack.getItem()), stack.getCount(), label, details, entity.getUuid().toString()));
-
-            if (itemsInChat.get()) info("Item at (highlight)%d, %d, %d(default): %s%s", pos.getX(), pos.getY(), pos.getZ(), what,
-                details.isEmpty() ? "" : " (" + details + ")");
-        }
-        if (foundItems.size() > before) foundFileDirty = true;
-        if (mark) markLootPiles(false);
-    }
-
-    // Named pets
-
-    private static final String CAT_PREFIX = "Cat: ", DOG_PREFIX = "Dog: ";
-    /** A pet within this many blocks of a marker with its name is the one marked: it walked a little since. */
-    private static final int PET_SPACING = 48;
-
-    private boolean markingPets() {
-        return autoMarkers.get() && markPets.get();
-    }
-
-    /**
-     * Marks the cats and dogs someone has named around the player, one marker per pet, named after it
-     * and its owner. Entities don't come with the chunk, so they're polled, like the items. A pet whose
-     * owner's name is still being looked up is marked on a later scan, once it's known.
-     */
-    private void scanPets() {
-        if ((!markingPets() && !markingPearls()) || ++petCheckTicks < ITEM_CHECK_INTERVAL_TICKS) return;
-        petCheckTicks = 0;
-        if (markingPearls()) scanPearls();
-        if (!markingPets()) return;
-        for (Entity entity : mc.world.getEntities()) {
-            String kind = entity instanceof CatEntity ? "Cat" : entity instanceof WolfEntity ? "Dog" : null;
-            if (kind == null || !entity.hasCustomName() || markedPets.contains(entity.getUuid())) continue;
-            TameableEntity pet = (TameableEntity) entity;
-            UUID ownerId = pet.getOwnerUuid();
-            String owner = ownerId == null ? "" : ownerName(ownerId);
-            if (owner == null) continue;
-            markedPets.add(entity.getUuid());
-            String petName = cleanName(Formatting.strip(entity.getCustomName().getString())).trim();
-            if (!petName.isEmpty()) placePetMarker(kind, petName, owner, pet);
-        }
-    }
-
-    /** Owners' names by UUID; "" when Mojang doesn't know it (a cracked server's player). Kept for the session. */
-    private static final Map<UUID, String> OWNER_NAMES = new ConcurrentHashMap<>();
-    private static final Set<UUID> OWNER_LOOKUPS = ConcurrentHashMap.newKeySet();
-
-    private static class ProfileResponse {
-        public String name;
-    }
-
-    /**
-     * The owner's nickname as Meteor's Entity Owner finds it: the player nearby or in the tab list,
-     * else asked of Mojang by UUID, off the game thread. Null while that's under way, "" if unknown.
-     */
-    private String ownerName(UUID uuid) {
-        PlayerEntity player = mc.world.getPlayerByUuid(uuid);
-        if (player != null) return player.getName().getString();
-        PlayerListEntry entry = mc.getNetworkHandler() == null ? null : mc.getNetworkHandler().getPlayerListEntry(uuid);
-        if (entry != null) return entry.getProfile().getName();
-        String known = OWNER_NAMES.get(uuid);
-        if (known != null) return known;
-        if (OWNER_LOOKUPS.add(uuid)) {
-            MeteorExecutor.execute(() -> {
-                String name = "";
-                try {
-                    ProfileResponse res = Http.get("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid.toString().replace("-", ""))
-                        .sendJson(ProfileResponse.class);
-                    if (res != null && res.name != null) name = res.name;
-                } catch (RuntimeException ignored) {
-                }
-                OWNER_NAMES.put(uuid, name);
-                OWNER_LOOKUPS.remove(uuid);
-            });
-        }
-        return null;
-    }
-
-    private void placePetMarker(String kind, String petName, String owner, TameableEntity pet) {
-        String name = kind + ": " + petName + (owner.isEmpty() ? "" : " (" + owner + ")");
-        BlockPos pos = pet.getBlockPos();
-        for (XaeroWaypoints.Spot spot : existingMarkers()) {
-            if (spot.name().equals(name) && near(spot, pos, PET_SPACING)) return;
-        }
-        if (!addMarker(PETS_GROUP, name, kind.substring(0, 1), "circle", petsColor.get(), pos)) return;
-        String details = !pet.isTamed() ? "not tamed"
-            : (owner.isEmpty() ? "tamed, owner unknown" : "tamed by " + owner) + (pet.isInSittingPose() ? ", sitting" : "");
-        report("Marked (highlight)%s(default) (%s) at (highlight)%d, %d, %d(default).", name, details, pos.getX(), pos.getY(), pos.getZ());
-        // Into the all-finds file too, and so to the site: "Named Cat", with the pet's name for its label
-        archiveFind(new FindsArchive.Find(FindsArchive.Kind.MARKER, pos.getX(), pos.getY(), pos.getZ(), LocalDateTime.now(),
-            "Named " + kind, 0, petName, details));
-    }
-
-    // Thrown pearls
-
-    private static final String PEARL_PREFIX = "Pearl";
-    /** Pearls this close together are one bunch, one marker: a stasis chamber's row. */
-    private static final int PEARL_BUNCH_RADIUS = 16;
-    /** A pearl moved less than this since the last scan is lying still. */
-    private static final double PEARL_STILL_DISTANCE = 1;
-
-    private boolean markingPearls() {
-        return autoMarkers.get() && markPearls.get();
-    }
-
-    private record StillPearl(BlockPos pos, String thrower, boolean inWater) {}
-
-    /**
-     * Marks the thrown ender pearls around the player that lie still - a stasis chamber's - a marker per
-     * bunch. One seen at about the same spot a scan ago is still; one flying past isn't marked. Who threw
-     * it the game only knows when they were near as it was thrown, as for Meteor's own nametags.
-     */
-    private void scanPearls() {
-        Map<UUID, Vec3d> seen = new HashMap<>();
-        List<StillPearl> still = new ArrayList<>();
-        for (Entity entity : mc.world.getEntities()) {
-            if (!(entity instanceof EnderPearlEntity pearl) || markedPearls.contains(entity.getUuid())) continue;
-            Vec3d at = entity.getPos(), before = pearlsSeen.get(entity.getUuid());
-            if (before == null || before.squaredDistanceTo(at) > PEARL_STILL_DISTANCE * PEARL_STILL_DISTANCE) {
-                seen.put(entity.getUuid(), at);
-                continue;
-            }
-            markedPearls.add(entity.getUuid());
-            String thrower = pearl.getOwner() instanceof PlayerEntity player ? player.getName().getString() : "";
-            still.add(new StillPearl(entity.getBlockPos(), thrower, entity.isTouchingWater()));
-        }
-        // Pearls gone from view are forgotten: one back later is looked at afresh
-        pearlsSeen.clear();
-        pearlsSeen.putAll(seen);
-
-        List<List<StillPearl>> bunches = new ArrayList<>();
-        for (StillPearl pearl : still) {
-            List<StillPearl> bunch = null;
-            for (List<StillPearl> b : bunches) {
-                if (b.getFirst().pos().isWithinDistance(pearl.pos(), PEARL_BUNCH_RADIUS)) bunch = b;
-            }
-            if (bunch == null) bunches.add(bunch = new ArrayList<>());
-            bunch.add(pearl);
-        }
-        bunches.forEach(this::placePearlMarker);
-    }
-
-    private void placePearlMarker(List<StillPearl> bunch) {
-        BlockPos pos = bunch.getFirst().pos();
-        for (XaeroWaypoints.Spot spot : existingMarkers()) {
-            if (spot.name().startsWith(PEARL_PREFIX) && near(spot, pos, 2L * PEARL_BUNCH_RADIUS)) return;
-        }
-        Set<String> throwers = new LinkedHashSet<>();
-        boolean inWater = false;
-        for (StillPearl pearl : bunch) {
-            if (!pearl.thrower().isEmpty()) throwers.add(pearl.thrower());
-            inWater |= pearl.inWater();
-        }
-        String who = String.join(", ", throwers);
-        // Pearls ×3 (Steve)
-        String name = (bunch.size() == 1 ? PEARL_PREFIX : PEARL_PREFIX + "s ×" + bunch.size()) + (who.isEmpty() ? "" : " (" + who + ")");
-        if (!addMarker(PEARLS_GROUP, name, "EP", "circle", pearlsColor.get(), pos)) return;
-        String details = (bunch.size() == 1 ? "1 pearl" : bunch.size() + " pearls")
-            + (inWater ? ", in water - a stasis chamber" : "")
-            + (who.isEmpty() ? ", thrower unknown" : ", thrown by " + who);
-        report("Marked (highlight)%s(default) at (highlight)%d, %d, %d(default): %s.", name, pos.getX(), pos.getY(), pos.getZ(), details);
-        // Into the all-finds file too, and so to the site
-        archiveFind(new FindsArchive.Find(FindsArchive.Kind.MARKER, pos.getX(), pos.getY(), pos.getZ(), LocalDateTime.now(),
-            "Thrown Pearl", 0, "", details));
-    }
-
-    /** An item's name as the game shows it, clean: see {@link #cleanName}. */
-    private static String itemName(Item item) {
-        return cleanName(item.getName().getString());
-    }
-
-    /**
-     * A name without the § colour codes a resource pack or the server's translations may put in it
-     * ("Golden Apple §f(§f§f)"), and without the empty brackets those leave: the site matches names
-     * to item pictures and values, and the files stay readable.
-     */
-    static String cleanName(String name) {
-        return FindNames.clean(name);
-    }
-
-    /** The sign every igloo's basement comes with: "<----" over "---->", the other side blank. The world wrote it, not a player. */
-    private static boolean isIglooSign(String front, String back) {
-        String igloo = "<----\n---->";
-        return front.isEmpty() ? back.equals(igloo) : back.isEmpty() && front.equals(igloo);
-    }
-
-    /** The sign's non-blank lines, one per line, or empty. */
-    private static String signText(SignText text) {
-        List<String> lines = new ArrayList<>(4);
-        for (Text line : text.getMessages(false)) {
-            String s = Formatting.strip(line.getString()); // legacy § colour codes some servers put in
-            s = s == null ? "" : s.strip();
-            if (!s.isEmpty()) lines.add(s);
-        }
-        return String.join("\n", lines);
-    }
-
-    /** The file's heading: what server and dimension it's from and when the run started. */
-    private String signFileHeader(String server) {
-        List<String> found = new ArrayList<>();
-        if (markingBases() && basesToFile.get()) found.add("BASES");
-        if (saveSigns.get()) found.add("SIGNS");
-        if (saveItems.get()) found.add("ITEMS");
-        String what = found.isEmpty() ? "FINDS" : found.size() == 1 ? found.getFirst()
-            : String.join(", ", found.subList(0, found.size() - 1)) + " AND " + found.getLast();
-        List<String> rows = List.of(
-            what + " FOUND BY AREA EXPLORER",
-            "",
-            "Server:      " + server,
-            "Dimension:   " + FindsArchive.prettyName(mc.world.getRegistryKey().getValue().getPath()),
-            "Started:     " + LocalDateTime.now().format(SIGN_DATE_TIME)
-        );
-        int width = 50;
-        for (String row : rows) width = Math.max(width, row.length());
-
-        StringBuilder sb = new StringBuilder("╔").append("═".repeat(width + 4)).append("╗\n");
-        for (String row : rows) sb.append("║  ").append(row).append(" ".repeat(width - row.length())).append("  ║\n");
-        return sb.append("╚").append("═".repeat(width + 4)).append("╝\n\n").toString();
-    }
-
-    /**
-     * "2 bases, 2 elytra, 1 shulker box, 12 diamond - " for the start of the file name: bases, then
-     * the items in the items list's order; empty with nothing of that found.
-     */
-    private String itemCountPrefix() {
-        if (itemCounts.isEmpty() && basesFound == 0) return "";
-        List<Map.Entry<Item, Integer>> counts = new ArrayList<>(itemCounts.entrySet());
-        counts.sort(Comparator.<Map.Entry<Item, Integer>>comparingInt(e -> itemRank(e.getKey()))
-            .thenComparing(Map.Entry.<Item, Integer>comparingByValue().reversed()));
-        StringBuilder sb = new StringBuilder();
-        if (basesFound > 0) sb.append(basesFound).append(basesFound == 1 ? " base" : " bases").append(counts.isEmpty() ? "" : ", ");
-        for (int i = 0; i < counts.size(); i++) {
-            // Keeps the name short enough for Windows
-            if (i == MAX_NAMED_ITEM_KINDS) {
-                sb.append(", +").append(counts.size() - i).append(" more");
-                break;
-            }
-            if (i > 0) sb.append(", ");
-            // Item ids are safe in a file name already: "shulker_box" -> "shulker box"
-            sb.append(counts.get(i).getValue()).append(' ').append(Registries.ITEM.getId(counts.get(i).getKey()).getPath().replace('_', ' '));
-        }
-        return sb.append(" - ").toString();
-    }
-
-    /** Writes the whole file again: heading, the bases, the signs, the items on the ground under them, and the footer if given. */
-    private void writeFoundFile(String footer) {
-        if (signWriteFailed) return;
-        Path renameFrom = null;
-        if (signFile == null) {
-            var server = mc.getCurrentServerEntry();
-            String where = server != null ? server.address : "singleplayer";
-            String dimension = mc.world.getRegistryKey().getValue().getPath();
-            Path dir = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("signs").resolve(fileSafe(where));
-            fileBaseName = LocalDateTime.now().format(SIGN_FILE_TIME) + "_" + fileSafe(dimension) + ".txt";
-            signFile = dir.resolve(itemCountPrefix() + fileBaseName);
-            fileHeader = signFileHeader(server != null ? server.address : "Singleplayer");
-            report("Saving finds to (highlight)%s(default).", signFile);
-        } else {
-            // The name tells what items it holds, so it changes as they're found
-            Path renamed = signFile.resolveSibling(itemCountPrefix() + fileBaseName);
-            if (!renamed.equals(signFile)) {
-                renameFrom = signFile;
-                signFile = renamed;
-            }
-        }
-        StringBuilder text = new StringBuilder(fileHeader);
-        if (basesFound > 0) text.append(FindsArchive.sectionTitle("BASES", basesFound)).append(baseLog);
-        if (saveSigns.get() || !savedSigns.isEmpty()) text.append(FindsArchive.sectionTitle("SIGNS", savedSigns.size())).append(signLog);
-        // Each sign ends with a blank line already, so the items' title sits apart from them
-        if (saveItems.get() || !savedItems.isEmpty()) text.append(FindsArchive.sectionTitle("ITEMS ON THE GROUND", savedItems.size())).append(itemLog()).append('\n');
-        if (footer != null) text.append(footer);
-        // Megabytes with a lot of signs: written off the game thread, in order with the rest of the files
-        Path file = signFile, from = renameFrom;
-        String content = text.toString();
-        FILES.execute(() -> {
-            try {
-                Files.createDirectories(file.getParent());
-                if (from != null && Files.exists(from)) Files.move(from, file, StandardCopyOption.REPLACE_EXISTING);
-                Files.writeString(file, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            } catch (IOException e) {
-                FILE_LOG.error("Writing signs failed", e);
-                mc.execute(() -> {
-                    if (signWriteFailed) return;
-                    signWriteFailed = true;
-                    error("Couldn't write the sign file: %s", e.getMessage());
-                });
-            }
-        });
-    }
-
-    /** Writes the run's file if it has new finds, and the all-finds file every so often. */
-    private void tickFindFiles() {
-        if (foundFileDirty && ++foundFileTicks >= FOUND_FILE_INTERVAL_TICKS) flushFoundFile();
-        if (siteFindTicks > 0 && --siteFindTicks == 0) flushSiteFinds();
-        if (++archiveTicks >= ARCHIVE_INTERVAL_TICKS) {
-            archiveTicks = 0;
-            // In case Xaero's waypoints weren't there yet when the run started
-            importMarkerWaypoints();
-            flushArchive();
-            syncSite();
-        }
-    }
-
-    private void flushFoundFile() {
-        foundFileTicks = 0;
-        if (!foundFileDirty) return;
-        foundFileDirty = false;
-        writeFoundFile(null);
-    }
-
-    /** The all-finds files of the server and dimension we're in: their folder, the server and the dimension. */
-    /** {@code site}: the site to send finds to, or null with site-sync off. */
-    private record ArchiveSpot(Path dir, String server, String dimension, String site) {
-        Path key() {
-            return dir.resolve(dimension);
-        }
-
-        SiteSync.Scope scope() {
-            return new SiteSync.Scope(server.toLowerCase(Locale.ROOT), dimension);
-        }
-    }
-
-    private ArchiveSpot archiveSpot() {
-        return archiveSpot(mc.world.getRegistryKey().getValue().getPath());
-    }
-
-    /** The all-finds files of the server we're on, for a dimension by its name ("the_nether"). */
-    private ArchiveSpot archiveSpot(String dimension) {
-        var server = mc.getCurrentServerEntry();
-        String where = server != null ? server.address : "singleplayer";
-        Path dir = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("signs").resolve(fileSafe(where));
-        return new ArchiveSpot(dir, server != null ? server.address : "Singleplayer", fileSafe(dimension), siteTarget());
-    }
-
-    /** Runs the action on the files thread with the archive, loaded first - with the earlier runs' files taken in - if it isn't yet. */
-    private boolean withArchive(java.util.function.Consumer<FindsArchive> action) {
-        if (!allFinds.get() || mc.world == null) return false;
-        return withArchive(archiveSpot(), action);
-    }
-
-    /** {@link #withArchive(java.util.function.Consumer)} for the archive of any dimension of this server. */
-    private boolean withArchive(ArchiveSpot spot, java.util.function.Consumer<FindsArchive> action) {
-        if (!allFinds.get()) return false;
-        FILES.execute(() -> {
-            try {
-                FindsArchive archive = ARCHIVES.get(spot.key());
-                if (archive == null) {
-                    Files.createDirectories(spot.dir());
-                    archive = FindsArchive.load(spot.dir(), spot.server(), spot.dimension());
-                    int before = archive.size();
-                    int imported = archive.importRunFiles(spot.dir(), spot.dimension());
-                    ARCHIVES.put(spot.key(), archive);
-                    FILE_LOG.info("All finds: %d in %s, %d new from the runs' files".formatted(before, archive.textFile(), imported));
-                    if (imported > 0) {
-                        Path file = archive.textFile();
-                        mc.execute(() -> report("Took (highlight)%d(default) finds of earlier runs into (highlight)%s(default), no repeats.", imported, file));
-                    }
-                }
-                // The site gets the finds from before it was set up too, once
-                if (spot.site() != null && SITE_BACKFILLED.add(spot.key() + " " + spot.site())) {
-                    int queued = SITE.track(spot.scope(), archive, spot.site());
-                    if (queued > 0) FILE_LOG.info("Site: %d earlier finds of %s queued for %s".formatted(queued, spot.key(), spot.site()));
-                }
-                action.accept(archive);
-            } catch (IOException | RuntimeException e) {
-                FILE_LOG.error("All finds file failed", e);
-            }
-        });
-        return true;
-    }
-
-    private void archiveFind(FindsArchive.Find find) {
-        boolean toSite = siteTarget() != null;
-        // What's new goes to the site from the file, with the next flush
-        withArchive(archive -> archive.add(find));
-        // A few seconds' wait gathers the finds of the same chunks into one request
-        if (toSite && siteFindTicks == 0) siteFindTicks = SITE_FIND_DELAY_TICKS;
-    }
-
-    /** Sends the finds waiting for the site (on the files thread, after the ones just archived). */
-    private void flushSiteFinds() {
-        String site = siteTarget();
-        if (site == null) return;
-        String token = siteToken.get().trim();
-        FILES.execute(() -> SITE.flush(site, token, problem -> {
-            FILE_LOG.warn("Site: " + problem);
-            mc.execute(() -> warning("Site: %s", problem));
-        }));
-    }
-
-    /** Xaero's map drawn so far still goes to the site (with map-sync on), then the upload stops. */
-    private void finishMap() {
-        if (siteTarget() == null || !mapSync.get() || !xaero) MAP.stop();
-        else MAP.finish();
-    }
-
-    /**
-     * Keeps trying what the site didn't take - finds, run log lines - every half minute after the
-     * module is off or the server is left, until it has it all. Off with site-sync off.
-     */
-    private void retrySite() {
-        String site = siteTarget();
-        if (site == null) {
-            lastSite = null;
-            stopSiteRetry();
-            return;
-        }
-        lastSite = site;
-        lastSiteToken = siteToken.get().trim();
-        Consumer<String> problem = message -> {
-            FILE_LOG.warn("Site: " + message);
-            mc.execute(() -> warning("Site: %s", message));
-        };
-        synchronized (AreaExplorer.class) {
-            if (siteRetry != null && !siteRetry.isDone()) return;
-            siteRetry = SITE_RETRY.scheduleWithFixedDelay(() -> {
-                if (!SITE_RETRY_QUEUED.compareAndSet(false, true)) return;
-                FILES.execute(() -> {
-                    SITE_RETRY_QUEUED.set(false);
-                    String to = lastSite, token = lastSiteToken;
-                    if (to == null) return;
-                    writeArchives();
-                    SITE.flush(to, token, problem);
-                    if (!SITE.pending(to)) {
-                        FILE_LOG.info("Site: everything waiting was sent to " + to);
-                        stopSiteRetry();
-                    }
-                });
-            }, SITE_RETRY_SECONDS, SITE_RETRY_SECONDS, TimeUnit.SECONDS);
-        }
-    }
-
-    private static synchronized void stopSiteRetry() {
-        if (siteRetry != null) siteRetry.cancel(false);
-        siteRetry = null;
-    }
-
-    /** Writes the all-finds files with finds not on disk yet (on the files thread): the site's mark only goes as far as the file. */
-    private static void writeArchives() {
-        for (FindsArchive archive : ARCHIVES.values()) {
-            if (!archive.isDirty()) continue;
-            try {
-                archive.write();
-            } catch (IOException e) {
-                FILE_LOG.error("Writing the all finds file failed", e);
-            }
-        }
-    }
-
-    /** Closing the game: one last go at what the site didn't take, for a few seconds at most. Finds not sent go next time. */
-    private static void sendSiteOnExit() {
-        String site = lastSite, token = lastSiteToken;
-        if (site == null) return;
-        Future<?> last = FILES.submit(() -> {
-            writeArchives();
-            if (SITE.pending(site)) SITE.flush(site, token, problem -> FILE_LOG.warn("Site on exit: " + problem));
-        });
-        try {
-            last.get(10, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException | CancellationException e) {
-            FILE_LOG.warn("Gave up sending the rest to the site on exit");
-        }
-    }
-
-    /**
-     * Off, on a server: the finds of its all-finds files the site didn't get (an earlier game, a run
-     * stopped with the site out of reach) and Xaero's map drawn so far go to it, once a session.
-     */
-    private void catchUpSite(String site) {
-        if (!allFinds.get() && !mapSync.get()) return;
-        ArchiveSpot here = archiveSpot();
-        if (!SITE_CAUGHT_UP.add(here.dir() + " " + site)) return;
-        if (allFinds.get() && Files.isDirectory(here.dir())) {
-            try (var files = Files.list(here.dir())) {
-                files.map(file -> file.getFileName().toString())
-                    .filter(name -> name.startsWith("all-finds_") && name.endsWith(".csv"))
-                    .map(name -> name.substring("all-finds_".length(), name.length() - ".csv".length()))
-                    .forEach(dimension -> withArchive(archiveSpot(dimension), archive -> {}));
-            } catch (IOException e) {
-                FILE_LOG.warn("Site: couldn't list the all-finds files of " + here.dir() + ": " + e);
-            }
-        }
-        String token = siteToken.get().trim();
-        syncMap(site, token, here.scope());
-        finishMap();
-        retrySite();
     }
 
     /** The site address set here, for other modules that talk to the site. */
@@ -5612,756 +2885,13 @@ public class AreaExplorer extends Module {
         return siteToken.get();
     }
 
-    /** The site's address with site-sync on and set up, else null. */
-    private String siteTarget() {
-        if (!siteSync.get()) return null;
-        String url = siteUrl.get().trim();
-        return url.isEmpty() || siteToken.get().isBlank() ? null : url;
-    }
-
-    /**
-     * Sends the run's status, and the finds waiting, to the site (on the files thread). Problems
-     * reaching it are said in chat once each, not every time.
-     */
-    private void syncSite() {
-        String site = siteTarget();
-        if (site == null) return;
-        String token = siteToken.get().trim();
-        lastSite = site;
-        lastSiteToken = token;
-        syncLiveSite();
-        SiteSync.Scope scope = mc.world != null ? archiveSpot().scope() : null;
-        FILES.execute(() -> {
-            SITE.flush(site, token, problem -> {
-                FILE_LOG.warn("Site: " + problem);
-                mc.execute(() -> warning("Site: %s", problem));
-            });
-        });
-        syncMap(site, token, scope);
-    }
-
-    private void syncLiveSite() {
-        String site = siteTarget();
-        if (site == null || mc.world == null || mc.player == null) return;
-        SiteSync.Scope scope = archiveSpot().scope();
-        if (mc.getCurrentServerEntry() != null) rememberSiteScope(scope);
-        sendLiveStatus(site, scope, siteStatus());
-    }
-
-    /** The status, with what became of the site's commands; the commands in the answer are handled on the game thread. */
-    private void sendLiveStatus(String site, SiteSync.Scope scope, JsonObject status) {
-        JsonArray updates = COMMANDS.pending(site);
-        SITE.sendLiveStatus(site, siteToken.get().trim(), scope, status, updates, problem -> {
-            FILE_LOG.warn("Site: " + problem);
-            mc.execute(() -> warning("Site: %s", problem));
-        }, commands -> mc.execute(() -> {
-            for (JsonElement command : commands) {
-                if (command.isJsonObject()) siteCommand(site, command.getAsJsonObject());
-            }
-        }), acks -> COMMANDS.acknowledged(site, updates, acks));
-    }
-
-    /** "site server version" of the site's favorites last made Xaero's Favorites set here: the site sends them again only when they change. */
-    private volatile String favoritesHad = "";
-
-    /**
-     * With site-favorites, on a server, Xaero's Minimap in: asks the site whether its favorites for the
-     * server changed (every few seconds, with the share checks) - straight from the site, whatever the
-     * PC does otherwise.
-     */
-    private void tickFavorites() {
-        tellVisited();
-        if (!siteFavorites.get() || mc.world == null || mc.player == null || mc.getCurrentServerEntry() == null || !minimapInstalled()) return;
-        String site = siteUrl.get().trim(), token = siteToken.get().trim();
-        if (site.isEmpty() || token.isEmpty() || !XaeroWaypoints.isReady()) return;
-        String server = archiveSpot().scope().server();
-        String had = site + " " + server + " ";
-        String version = favoritesHad.startsWith(had) ? favoritesHad.substring(had.length()) : "";
-        SITE.fetchFavorites(site, token, server, version, problem -> {
-            FILE_LOG.warn("Site favorites: " + problem);
-            mc.execute(() -> warning("Site favorites: %s", problem));
-        }, answer -> mc.execute(() -> takeSiteFavorites(site, server, answer)));
-    }
-
-    /**
-     * The site's favorites for this server: Xaero's Favorites set here made the same. Kept as had once
-     * every dimension of them has its waypoints; till then the site sends them again, and the ones of a
-     * dimension never been in go in once it is.
-     */
-    private void takeSiteFavorites(String site, String server, JsonObject answer) {
-        if (mc.world == null || mc.getCurrentServerEntry() == null || !archiveSpot().scope().server().equalsIgnoreCase(server)) return;
-        String version;
-        List<Favorite> favorites = new ArrayList<>();
-        try {
-            version = answer.get("version").getAsString();
-            for (JsonElement element : answer.getAsJsonArray("markers")) {
-                JsonObject m = element.getAsJsonObject();
-                String id = m.has("id") ? m.get("id").getAsString() : "";
-                if (VISITED.contains(site, id)) continue; // been at already, the site only hasn't heard yet
-                favorites.add(new Favorite(id, m.get("dimension").getAsString(), m.get("name").getAsString(),
-                    m.get("x").getAsInt(), m.get("y").getAsInt(), m.get("z").getAsInt()));
-            }
-        } catch (RuntimeException e) {
-            return; // not a list to read: the site sends it again
-        }
-        starred = favorites;
-        starredOn = site + " " + server;
-        Set<String> ids = new HashSet<>();
-        for (Favorite favorite : favorites) ids.add(favorite.id());
-        awayFrom.retainAll(ids);
-        if (Boolean.TRUE.equals(mirrorFavorites(favorites, true))) favoritesHad = site + " " + server + " " + version;
-    }
-
-    /** A find starred on the site: its id there (empty from an older site), its dimension, its name there and its block. */
-    private record Favorite(String id, String dimension, String name, int x, int y, int z) {}
-
-    /** The site's favorites on the server last asked about, every dimension, and which site and server that is. */
-    private List<Favorite> starred = List.of();
-    private String starredOn = "";
-    /** Ids of favorites the player has been away from since they were starred: coming near one of these is a visit. */
-    private final Set<String> awayFrom = new HashSet<>();
-    /** Coming this near a favorite, in blocks at any height, is having been at it. */
-    private static final int VISIT_RADIUS = 48;
-    private static final int NEAR_CHECK_TICKS = 5;
-    private int nearTicks;
-
-    /** The player flying about, a few times a second: favorites come near lose their stars, and the nearest left are the ones shown. */
-    private void tickNearFavorites() {
-        if (++nearTicks < NEAR_CHECK_TICKS) return;
-        nearTicks = 0;
-        if (!siteFavorites.get() || mc.world == null || mc.player == null || mc.getCurrentServerEntry() == null || reconnecting) return;
-        double x = mc.player.getX(), z = mc.player.getZ();
-        // A run over an area passes over everything in it: no visit
-        if (unstarVisited.get() && !starred.isEmpty() && (phase == Phase.IDLE || paused)) {
-            SiteSync.Scope here = archiveSpot().scope();
-            if (starredOn.equals(siteUrl.get().trim() + " " + here.server())) {
-                for (Favorite favorite : List.copyOf(starred)) {
-                    if (favorite.id().isEmpty() || !favorite.dimension().equals(here.dimension())) continue;
-                    // One starred while standing at it isn't visited till the player has been away
-                    if (Math.hypot(favorite.x() + 0.5 - x, favorite.z() + 0.5 - z) > VISIT_RADIUS) awayFrom.add(favorite.id());
-                    else if (awayFrom.remove(favorite.id())) visited(favorite);
-                }
-            }
-        }
-        if (minimapInstalled() && XaeroWaypoints.isReady()) {
-            XaeroWaypoints.show(FAVORITES_GROUP, AreaExplorer::isFavorite,
-                (xs, zs, shown) -> NearestPoints.pick(xs, zs, shown, nearestFavorites.get(), x, z));
-        }
-    }
-
-    /** The player has been at a favorite: its waypoint goes here at once, its star on the site as soon as that hears. */
-    private void visited(Favorite favorite) {
-        if (!VISITED.add(siteUrl.get().trim(), favorite.id())) return;
-        starred = starred.stream().filter(other -> !other.id().equals(favorite.id())).toList();
-        if (minimapInstalled()) mirrorFavorites(starred, false);
-        long left = starred.stream().filter(other -> other.dimension().equals(favorite.dimension())).count();
-        info("Visited (highlight)%s(default): out of the favorites, (highlight)%d(default) left here.", favorite.name(), left);
-        tellVisited();
-    }
-
-    /** Tells the site which favorites were visited, till it has taken it: in the main menu too. */
-    private void tellVisited() {
-        String site = siteUrl.get().trim(), token = siteToken.get().trim();
-        if (site.isEmpty() || token.isEmpty()) return;
-        SITE.sendVisitedFavorites(site, token, VISITED, problem -> {
-            FILE_LOG.warn("Site favorites: " + problem);
-            mc.execute(() -> warning("Site favorites: %s", problem));
-        });
-    }
-
-    /** One of the Favorites set's own waypoints. */
-    private static boolean isFavorite(XaeroWaypoints.Saved w) {
-        return FAVORITES_GROUP.equals(w.set()) && w.name().startsWith(FAVORITE_PREFIX);
-    }
-
-    private static String favoriteKey(String dimension, String name, int x, int y, int z) {
-        return dimension + " " + x + " " + y + " " + z + " " + name;
-    }
-
-    /**
-     * Makes Xaero's Favorites set, every dimension of this server, the favorites: the ones not there
-     * put in, shown; its own waypoints not among them (unstarred, taken off the site) taken out. Whether
-     * every one is in - false if a dimension of them has no waypoints here yet; null with no world.
-     */
-    private Boolean mirrorFavorites(List<Favorite> favorites, boolean tell) {
-        if (!XaeroWaypoints.isReady()) return null;
-        Set<String> dimensions = XaeroWaypoints.dimensions();
-        if (dimensions.isEmpty()) return null;
-        Set<String> wanted = new HashSet<>();
-        for (Favorite f : favorites) wanted.add(favoriteKey(f.dimension(), FAVORITE_PREFIX + f.name(), f.x(), f.y(), f.z()));
-        Set<String> there = new HashSet<>();
-        Set<String> stale = new HashSet<>();
-        for (XaeroWaypoints.Saved w : XaeroWaypoints.allOnServer()) {
-            if (!isFavorite(w)) continue;
-            String key = favoriteKey(w.dimension(), w.name(), w.x(), w.y(), w.z());
-            if (wanted.contains(key)) there.add(key);
-            else stale.add(w.dimension());
-        }
-        int removed = 0;
-        for (String dimension : stale) {
-            removed += Math.max(0, XaeroWaypoints.remove(dimension,
-                w -> isFavorite(w) && !wanted.contains(favoriteKey(dimension, w.name(), w.x(), w.y(), w.z()))));
-        }
-        boolean complete = true;
-        Map<String, List<XaeroWaypoints.NewWaypoint>> missing = new LinkedHashMap<>();
-        for (Favorite f : favorites) {
-            String name = FAVORITE_PREFIX + f.name();
-            String key = favoriteKey(f.dimension(), name, f.x(), f.y(), f.z());
-            if (there.contains(key)) continue;
-            if (!dimensions.contains(f.dimension())) {
-                complete = false; // never in that dimension here: Xaero has nowhere to put it yet
-                continue;
-            }
-            there.add(key);
-            missing.computeIfAbsent(f.dimension(), d -> new ArrayList<>())
-                .add(new XaeroWaypoints.NewWaypoint(name, initials(f.name()), f.x(), f.y(), f.z(), FAVORITE_COLOR));
-        }
-        int added = 0;
-        for (var entry : missing.entrySet()) {
-            if (XaeroWaypoints.addAllIn(entry.getKey(), Map.of(FAVORITES_GROUP, entry.getValue()), false)) added += entry.getValue().size();
-            else complete = false;
-        }
-        if (tell && (added > 0 || removed > 0)) {
-            info("Favorites from the site: (highlight)%d(default) put in Xaero's set %s, (highlight)%d(default) taken out.", added, FAVORITES_GROUP, removed);
-        }
-        return complete;
-    }
-
-    /**
-     * An area sent from the site's map: explored or rescanned as if picked on Xaero's World Map -
-     * if it's this server and the dimension the player is in. Each command runs once: one sent again
-     * (the site didn't hear back) only has the site told again how it went. Taken or turned down, and
-     * why, goes back to the site with the next status upload.
-     */
-    private void siteCommand(String site, JsonObject command) {
-        if (command.has("kind") && "WAYPOINT".equals(command.get("kind").getAsString())) {
-            siteWaypoint(site, command);
-            return;
-        }
-        if (command.has("kind") && "UNMARK".equals(command.get("kind").getAsString())) {
-            siteUnmark(site, command);
-            return;
-        }
-        if (mc.world == null || mc.player == null) {
-            // In the main menu: joins the command's server first; anywhere else (connecting) the site sends it again
-            if (!isActive() && joinCommand == null && inMainMenu()) joinFromMenu(site, command);
-            return;
-        }
-        String id = command.has("id") ? command.get("id").getAsString() : "";
-        if (!id.isEmpty() && COMMANDS.known(site, id)) {
-            COMMANDS.resend(site, id);
-            syncLiveSite();
-            return;
-        }
-        if (!siteCommands.get()) {
-            warning("%s asked from the site to %s an area, but site-commands is off.", commandBy(command), commandWhat(command));
-            rejectSiteCommand(site, id, "site-commands is off in the mod");
-            return;
-        }
-        runSiteCommand(site, id, command);
-    }
-
-    /**
-     * A marker an administrator put on the site's map: into Xaero's waypoints of its dimension, in a set
-     * of its own ("Site Markers"), shown - and so, with share-mode Serve, to the PC that takes them. Only
-     * on the marker's server: until the game is there (in the main menu, on another server, never in
-     * that dimension yet) it isn't confirmed, so the site sends it again and it goes in then. One that's
-     * there already counts as put in.
-     */
-    private void siteWaypoint(String site, JsonObject command) {
-        String id = command.has("id") ? command.get("id").getAsString() : "";
-        if (!id.isEmpty() && COMMANDS.known(site, id)) {
-            COMMANDS.resend(site, id);
-            return;
-        }
-        if (mc.world == null || mc.player == null || mc.getCurrentServerEntry() == null) return;
-        String server = command.get("server").getAsString(), dimension = command.get("dimension").getAsString();
-        if (!archiveSpot().scope().server().equalsIgnoreCase(server)) return;
-        String name = command.get("name").getAsString();
-        int x = command.get("x").getAsInt(), y = command.get("y").getAsInt(), z = command.get("z").getAsInt();
-        int rgb = command.has("color") && !command.get("color").isJsonNull() ? command.get("color").getAsInt() : 0xFFFFFF;
-        FabricLoader loader = FabricLoader.getInstance();
-        if (!loader.isModLoaded("xaerominimap") && !loader.isModLoaded("xaerobetterpvp")) {
-            warning("%s put the marker %s on the site's map, but Xaero's Minimap isn't installed to put it in.", commandBy(command), name);
-            rejectSiteCommand(site, id, "Xaero's Minimap isn't installed");
-            return;
-        }
-        if (!XaeroWaypoints.isReady()) return;
-        boolean there = XaeroWaypoints.in(dimension).stream().anyMatch(spot -> spot.name().equals(name) && spot.x() == x && spot.z() == z);
-        if (!there && !XaeroWaypoints.addAllIn(dimension,
-            Map.of(SITE_GROUP, List.of(new XaeroWaypoints.NewWaypoint(name, initials(name), x, y, z, rgb))), false)) {
-            return; // never in that dimension here: Xaero has nowhere to put it yet
-        }
-        SITE_COLORS.put(mc.getCurrentServerEntry().address.toLowerCase(Locale.ROOT), dimension, x, y, z, rgb);
-        if (!there) {
-            info("(highlight)%s(default) put a marker on the site's map: (highlight)%s(default) at %d %d %d in %s.", commandBy(command), name, x, y, z,
-                FindsArchive.prettyName(dimension));
-        }
-        if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.COMPLETED,
-            there ? "Already in Xaero's waypoints" : "Put in Xaero's waypoints (set " + SITE_GROUP + ")");
-        syncLiveSite();
-    }
-
-    /**
-     * A find an administrator took off the site: its waypoint goes from Xaero here - and so from the
-     * other PC. A base's at its block, a marker's at its block, loot's near enough to be its pile's.
-     * As a marker from the site, only once the game is on the find's server.
-     */
-    private void siteUnmark(String site, JsonObject command) {
-        String id = command.has("id") ? command.get("id").getAsString() : "";
-        if (!id.isEmpty() && COMMANDS.known(site, id)) {
-            COMMANDS.resend(site, id);
-            return;
-        }
-        if (mc.world == null || mc.player == null || mc.getCurrentServerEntry() == null) return;
-        String server = command.get("server").getAsString(), dimension = command.get("dimension").getAsString();
-        if (!archiveSpot().scope().server().equalsIgnoreCase(server)) return;
-        if (!minimapInstalled()) {
-            if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.COMPLETED, "Xaero's Minimap isn't installed: no waypoint to take out");
-            syncLiveSite();
-            return;
-        }
-        if (!XaeroWaypoints.isReady()) return;
-        String kind = command.has("findKind") ? command.get("findKind").getAsString() : "MARKER";
-        String name = command.get("name").getAsString();
-        int x = command.get("x").getAsInt(), y = command.get("y").getAsInt(), z = command.get("z").getAsInt();
-        long reach = 2L * LOOT_RADIUS;
-        List<MarkerDeletions.Spot> taken = new ArrayList<>();
-        int removed = XaeroWaypoints.remove(dimension, w -> {
-            if (!managedSet(w.set())) return false;
-            long dx = w.x() - x, dz = w.z() - z;
-            boolean same = switch (kind) {
-                case "BASE" -> w.name().startsWith(BASE_PREFIX) && w.x() == x && w.z() == z;
-                case "ITEM" -> w.name().startsWith(LOOT_PREFIX) && dx * dx + dz * dz <= reach * reach;
-                default -> w.x() == x && w.y() == y && w.z() == z;
-            };
-            if (same) taken.add(new MarkerDeletions.Spot(dimension, w.x(), w.y(), w.z()));
-            return same;
-        });
-        if (removed < 0) return;
-        removedBySite.addAll(taken);
-        if (removed > 0) {
-            info("(highlight)%s(default) took (highlight)%s(default) off the site: its marker is taken out here%s.", commandBy(command), name,
-                shareMode.get() == ShareMode.Serve ? " and on the other PC" : "");
-        }
-        if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.COMPLETED,
-            removed > 0 ? "Took out " + removed + (removed == 1 ? " waypoint" : " waypoints") : "No waypoint of it here");
-        syncLiveSite();
-    }
-
-    private static String commandBy(JsonObject command) {
-        return command.has("by") ? command.get("by").getAsString() : "the site";
-    }
-
-    private static String commandWhat(JsonObject command) {
-        return command.has("kind") && "RESCAN".equals(command.get("kind").getAsString()) ? "rescan" : "explore";
-    }
-
-    /** Explores or rescans the command's area, if this is its server and dimension; turned down and why if not. */
-    private void runSiteCommand(String site, String id, JsonObject command) {
-        String kind = command.has("kind") ? command.get("kind").getAsString() : "";
-        String by = commandBy(command);
-        String what = commandWhat(command);
-        SiteSync.Scope here = archiveSpot().scope();
-        String server = command.get("server").getAsString(), dimension = command.get("dimension").getAsString();
-        if (!here.server().equalsIgnoreCase(server) || !here.dimension().equals(dimension)) {
-            warning("%s asked from the site to %s an area in %s on %s - you're in %s on %s.", by, what,
-                FindsArchive.prettyName(dimension), server, FindsArchive.prettyName(here.dimension()), here.server());
-            rejectSiteCommand(site, id, "The player is in %s on %s, not in %s on %s".formatted(
-                FindsArchive.prettyName(here.dimension()), here.server(), FindsArchive.prettyName(dimension), server));
-            return;
-        }
-        int x1 = command.get("minCX").getAsInt(), z1 = command.get("minCZ").getAsInt(), x2 = command.get("maxCX").getAsInt(), z2 = command.get("maxCZ").getAsInt();
-        info("(highlight)%s(default) sent you from the site to %s (highlight)%dx%d(default) chunks at X %d..%d, Z %d..%d.", by, what,
-            x2 - x1 + 1, z2 - z1 + 1, x1 * 16, x2 * 16 + 15, z1 * 16, z2 * 16 + 15);
-        if (!id.isEmpty()) {
-            COMMANDS.set(site, id, SiteCommands.State.ACCEPTED, "");
-            startingSiteCommand = id;
-        }
-        try {
-            if ("RESCAN".equals(kind)) rescan(x1, z1, x2, z2, mc.world.getRegistryKey());
-            else explore(x1, z1, x2, z2, mc.world.getRegistryKey());
-        } finally {
-            startingSiteCommand = null;
-        }
-        // start() marks it running; still only taken, the run didn't start (the game chat says why)
-        if (!id.isEmpty() && COMMANDS.state(site, id) == SiteCommands.State.ACCEPTED) {
-            COMMANDS.set(site, id, SiteCommands.State.REJECTED, "The run could not start - see the game chat");
-            COMMANDS.setCurrent(null, null);
-        }
-        syncLiveSite();
-    }
-
-    /** A site command taken in the main menu: its server being joined, and the command run once there. */
-    private static final class JoinCommand {
-        final String site, id, server, dimension;
-        final JsonObject command;
-        final long since = System.currentTimeMillis();
-        /** The connection got under way: back on a menu screen now means it failed or was cancelled. */
-        boolean connecting;
-        boolean waitReported;
-        int readyTicks;
-
-        JoinCommand(String site, String id, JsonObject command, String server, String dimension) {
-            this.site = site;
-            this.id = id;
-            this.command = command;
-            this.server = server;
-            this.dimension = dimension;
-        }
-    }
-
-    private JoinCommand joinCommand;
-    /** In the right place after joining: this long for the world (and Xaero's map) to load before the run starts. */
-    private static final int JOIN_SETTLE_TICKS = 3 * 20;
-    /** Sent to join and still on a menu screen this long: the connection never started. */
-    private static final long JOIN_START_MS = 15_000;
-    /** The server and dimension last played in, for the site's card while in the main menu, after a restart too. */
-    private static final Path SITE_SCOPE_FILE = FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("site-scope.txt");
-
-    /** No world and no connection going: the title screen, the server list, a disconnect screen, options... */
-    private boolean inMainMenu() {
-        Screen screen = mc.currentScreen;
-        return mc.world == null && !(screen instanceof ConnectScreen) && !(screen instanceof DownloadingTerrainScreen) && !(screen instanceof ReconnectScreen);
-    }
-
-    /**
-     * In the main menu, with site-commands on: a status every few seconds, so the site can send this
-     * game to any server - it joins, then explores or rescans there.
-     */
-    private void checkInFromMenu() {
-        offCheckInTicks = 0;
-        String site = siteTarget();
-        if (site == null || (!siteCommands.get() && !COMMANDS.hasPending(site)) || !inMainMenu()) return;
-        SiteSync.Scope scope = menuScope();
-        if (scope == null) return; // never on a server, none saved: nothing to show the card under
-        JsonObject status = new JsonObject();
-        status.addProperty("player", mc.getSession().getUsername());
-        status.addProperty("phase", siteCommands.get() ? "MENU" : "IDLE");
-        status.addProperty("mode", mode.get().name());
-        status.addProperty("paused", false);
-        sendLiveStatus(site, scope, status);
-    }
-
-    /** The server and dimension the site's card shows while in the menu: the last played in, else the first saved server. */
-    private SiteSync.Scope menuScope() {
-        if (lastSiteScope != null) return lastSiteScope;
-        try {
-            List<String> lines = Files.exists(SITE_SCOPE_FILE) ? Files.readAllLines(SITE_SCOPE_FILE, StandardCharsets.UTF_8) : List.of();
-            if (lines.size() >= 2 && !lines.get(0).isBlank() && !lines.get(1).isBlank()) {
-                return lastSiteScope = new SiteSync.Scope(lines.get(0).trim(), lines.get(1).trim());
-            }
-        } catch (IOException e) {
-            FILE_LOG.warn("Site: couldn't read " + SITE_SCOPE_FILE + ": " + e);
-        }
-        ServerList servers = new ServerList(mc);
-        servers.loadFile();
-        return servers.size() == 0 ? null : (lastSiteScope = new SiteSync.Scope(servers.get(0).address.toLowerCase(Locale.ROOT), "overworld"));
-    }
-
-    private void rememberSiteScope(SiteSync.Scope scope) {
-        if (scope.equals(lastSiteScope)) return;
-        lastSiteScope = scope;
-        try {
-            Files.createDirectories(SITE_SCOPE_FILE.getParent());
-            Files.writeString(SITE_SCOPE_FILE, scope.server() + "\n" + scope.dimension() + "\n", StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            FILE_LOG.warn("Site: couldn't write " + SITE_SCOPE_FILE + ": " + e);
-        }
-    }
-
-    /** A command that came to the main menu: taken (the site hears so), and its server joined. */
-    private void joinFromMenu(String site, JsonObject command) {
-        String id = command.has("id") ? command.get("id").getAsString() : "";
-        if (!id.isEmpty() && COMMANDS.known(site, id)) {
-            COMMANDS.resend(site, id);
-            checkInFromMenu();
-            return;
-        }
-        String by = commandBy(command), what = commandWhat(command);
-        if (!siteCommands.get()) {
-            warning("%s asked from the site to %s an area, but site-commands is off.", by, what);
-            if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.REJECTED, "site-commands is off in the mod");
-            checkInFromMenu();
-            return;
-        }
-        String server = command.get("server").getAsString(), dimension = command.get("dimension").getAsString();
-        if (server.equalsIgnoreCase("singleplayer")) {
-            warning("%s asked from the site to %s an area in singleplayer - open the world first.", by, what);
-            if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.REJECTED, "The game is in the main menu and can't open a singleplayer world");
-            checkInFromMenu();
-            return;
-        }
-        ServerInfo info = savedServer(server);
-        info("(highlight)%s(default) sent you from the site to %s an area in %s on (highlight)%s(default) - joining.", by, what,
-            FindsArchive.prettyName(dimension), info.address);
-        if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.ACCEPTED, "Joining %s from the main menu".formatted(info.address));
-        // The site hears it's taken before the connection takes the menu away
-        checkInFromMenu();
-        joinCommand = new JoinCommand(site, id, command, info.address, dimension);
-        log("Site command %s: joining %s to %s in %s", id, info.address, what, dimension);
-        mc.send(() -> ConnectScreen.connect(new MultiplayerScreen(new TitleScreen()), mc, ServerAddress.parse(info.address), info, false, null));
-    }
-
-    /** The server by address from the server list (its resource pack choice and all), else a new entry for it. */
-    private ServerInfo savedServer(String address) {
-        ServerList servers = new ServerList(mc);
-        servers.loadFile();
-        for (int i = 0; i < servers.size(); i++) {
-            if (servers.get(i).address.equalsIgnoreCase(address)) return servers.get(i);
-        }
-        return new ServerInfo(address, address, ServerInfo.ServerType.OTHER);
-    }
-
-    /** Joining for a site command: once on its server and in its dimension, the run starts; failing, the site hears why. */
-    private void tickJoinCommand() {
-        JoinCommand join = joinCommand;
-        if (mc.world == null) {
-            Screen screen = mc.currentScreen;
-            if (screen instanceof ConnectScreen || screen instanceof DownloadingTerrainScreen) {
-                join.connecting = true;
-                return;
-            }
-            if (screen instanceof DisconnectedScreen && join.connecting) {
-                String reason = disconnectReason(screen).replace('\n', ' ').strip();
-                failJoin(join, "Couldn't join %s: %s".formatted(join.server, reason.isEmpty() ? "no reason given" : reason));
-            } else if (join.connecting) {
-                failJoin(join, "Joining %s was cancelled in game".formatted(join.server));
-            } else if (System.currentTimeMillis() - join.since > JOIN_START_MS) {
-                failJoin(join, "Couldn't start joining %s".formatted(join.server));
-            }
-            return;
-        }
-        join.connecting = true;
-        if (mc.player == null) return;
-        ServerInfo server = mc.getCurrentServerEntry();
-        if (server == null || !server.address.equalsIgnoreCase(join.server)) {
-            failJoin(join, "Joined %s instead of %s".formatted(server == null ? "a singleplayer world" : server.address, join.server));
-            return;
-        }
-        if (mc.currentScreen instanceof DownloadingTerrainScreen) return;
-        String dimension = fileSafe(mc.world.getRegistryKey().getValue().getPath());
-        if (!dimension.equals(join.dimension)) {
-            // A queue or a lobby, or the player is elsewhere: waits for as long as we're on the server
-            join.readyTicks = 0;
-            if (!join.waitReported) {
-                join.waitReported = true;
-                String text = "On %s in %s - starting once in %s (a queue?)".formatted(join.server, FindsArchive.prettyName(dimension), FindsArchive.prettyName(join.dimension));
-                info(text + ".");
-                if (!join.id.isEmpty()) COMMANDS.set(join.site, join.id, SiteCommands.State.ACCEPTED, text);
-                syncLiveSite();
-            }
-            return;
-        }
-        if (++join.readyTicks < JOIN_SETTLE_TICKS) return;
-        joinCommand = null;
-        runSiteCommand(join.site, join.id, join.command);
-    }
-
-    private void failJoin(JoinCommand join, String reason) {
-        joinCommand = null;
-        warning("%s - the site's command is turned down.", reason);
-        log("Site command %s: %s", join.id, reason);
-        if (!join.id.isEmpty()) COMMANDS.set(join.site, join.id, SiteCommands.State.REJECTED, reason);
-        if (mc.world != null && mc.player != null) syncLiveSite();
-        else checkInFromMenu();
-    }
-
-    private void rejectSiteCommand(String site, String id, String reason) {
-        if (!id.isEmpty()) COMMANDS.set(site, id, SiteCommands.State.REJECTED, reason);
-        syncLiveSite();
-    }
-
-    /** The site command whose run this is, told how it went: {@code ended} lets it go, a stop keeps it to carry on. */
-    private void reportSiteCommand(SiteCommands.State state, String reason, boolean ended) {
-        String site = siteTarget();
-        String id = site == null ? null : COMMANDS.current(site);
-        if (id == null) return;
-        COMMANDS.set(site, id, state, reason.replace("(highlight)", "").replace("(default)", "").strip());
-        if (ended) COMMANDS.setCurrent(null, null);
-        syncLiveSite();
-    }
-
-    /** The site scope of the server and dimension we're in, remembered for when we're off the server. */
-    private SiteSync.Scope siteScope() {
-        if (mc.world != null && (mc.getCurrentServerEntry() != null || mc.isInSingleplayer())) lastSiteScope = archiveSpot().scope();
-        return lastSiteScope;
-    }
-
-    /**
-     * A line in the site's run log (with site-sync on): level info / success / warn / error, a kind
-     * (start, disconnect, rejoin...) and what happened, with where the player is - or was dropped.
-     * Sent right away, on the files thread; kept for later if the site can't be reached.
-     */
-    private void siteEvent(String level, String type, String message) {
-        String site = siteTarget();
-        SiteSync.Scope scope = site == null ? null : siteScope();
-        if (scope == null) return;
-        Integer x = null, y = null, z = null;
-        if (mc.player != null && mc.world != null) {
-            x = (int) Math.floor(mc.player.getX());
-            y = (int) Math.floor(mc.player.getY());
-            z = (int) Math.floor(mc.player.getZ());
-        } else if (reconnecting) {
-            x = (int) Math.floor(leftX);
-            z = (int) Math.floor(leftZ);
-        }
-        String text = message.replace("(highlight)", "").replace("(default)", "").strip();
-        JsonObject event = SiteSync.event(System.currentTimeMillis(), level, type, text, mc.getSession().getUsername(), x, y, z);
-        String token = siteToken.get().trim();
-        FILES.execute(() -> {
-            SITE.addEvent(scope, event);
-            boolean sent = SITE.flushEvents(site, token, problem -> {
-                FILE_LOG.warn("Site: " + problem);
-                mc.execute(() -> warning("Site: %s", problem));
-            });
-            // Off: no half-minute sync takes it later
-            if (!sent) mc.execute(() -> {
-                if (!isActive()) retrySite();
-            });
-        });
-    }
-
     /** Whether Xaero's map is going to the site: Xaero is then made to save what it draws sooner. */
     public static boolean sendingMap() {
         return MAP.isSending();
     }
 
-    /** Keeps Xaero's map of this server going to the site: every dimension it has a map of. */
-    private void syncMap(String site, String token, SiteSync.Scope scope) {
-        if (!mapSync.get() || !xaero) {
-            MAP.stop();
-            return;
-        }
-        if (scope == null) {
-            // Off the server: what's drawn of it still goes
-            MAP.finish();
-            return;
-        }
-        List<MapSync.Target> targets = new ArrayList<>();
-        for (XaeroMapFolders.CacheFolder folder : XaeroMapFolders.cacheFolders()) {
-            targets.add(new MapSync.Target(scope.server(), folder.dimension(), folder.folder()));
-        }
-        if (targets.isEmpty()) return; // Xaero hasn't worked the world out yet: next time
-        MAP.update(site, token, targets,
-            problem -> {
-                FILE_LOG.warn("Site map: " + problem);
-                mc.execute(() -> warning("Site: %s", problem));
-            },
-            message -> {
-                FILE_LOG.info(message);
-                mc.execute(() -> report(message));
-            });
-    }
-
-    /** How the run is going, for the site's live card. */
-    private JsonObject siteStatus() {
-        JsonObject status = new JsonObject();
-        status.addProperty("player", mc.getSession().getUsername());
-        status.addProperty("phase", phase.name());
-        status.addProperty("mode", rescan && phase != Phase.SPIRAL ? "Rescan" : mode.get().name());
-        status.addProperty("paused", paused);
-        status.addProperty("x", (int) Math.floor(mc.player.getX()));
-        status.addProperty("y", (int) Math.floor(mc.player.getY()));
-        status.addProperty("z", (int) Math.floor(mc.player.getZ()));
-        status.addProperty("yaw", mc.player.getYaw());
-        if (area != null && phase != Phase.SPIRAL && phase != Phase.IDLE) {
-            status.addProperty("percent", explored.size() * 100.0 / area.total());
-            JsonObject box = new JsonObject();
-            box.addProperty("minX", area.minCX() * 16);
-            box.addProperty("minZ", area.minCZ() * 16);
-            box.addProperty("maxX", area.maxCX() * 16 + 15);
-            box.addProperty("maxZ", area.maxCZ() * 16 + 15);
-            if (sectors != null) box.add("sectors", siteSectors());
-            status.add("area", box);
-            if (coverage != null && showFlown.get()) addCoverage(status);
-        }
-        int eta = phase == Phase.IDLE ? -1 : etaSeconds();
-        if (eta >= 0) status.addProperty("etaSeconds", eta);
-        JsonObject found = new JsonObject();
-        found.addProperty("bases", basesFound);
-        found.addProperty("signs", savedSigns.size());
-        found.addProperty("items", savedItems.size());
-        status.add("runFinds", found);
-        return status;
-    }
-
-    /**
-     * The sector grid for the site's run card: one letter per cell, row by row from the north-west:
-     * a current, n next, c finished, d deferred, s skipped, o still to do. Large grids send the counts only.
-     */
-    private JsonObject siteSectors() {
-        JsonObject grid = new JsonObject();
-        grid.addProperty("size", sectors.size());
-        grid.addProperty("cols", sectors.columns());
-        grid.addProperty("rows", sectors.rows());
-        grid.addProperty("originX", sectors.originX() * 16);
-        grid.addProperty("originZ", sectors.originZ() * 16);
-        grid.addProperty("done", sectors.visited());
-        grid.addProperty("count", sectors.total());
-        grid.addProperty("deferred", sectors.deferredCount());
-        grid.addProperty("skipped", sectors.skippedCount());
-        grid.addProperty("reach", reach);
-        if (sectors.total() > 4096) return grid;
-        StringBuilder cells = new StringBuilder(sectors.total());
-        for (int row = 0; row < sectors.rows(); row++) {
-            for (int column = 0; column < sectors.columns(); column++) {
-                int index = sectors.indexAt(column, row);
-                cells.append(index == sectors.currentIndex() ? 'a' : index == sectors.plannedNextIndex() ? 'n' : switch (sectors.state(index)) {
-                    case COMPLETED -> 'c';
-                    case DEFERRED -> 'd';
-                    case SKIPPED -> 's';
-                    case OPEN -> 'o';
-                });
-            }
-        }
-        grid.addProperty("cells", cells.toString());
-        return grid;
-    }
-
-    /**
-     * The flown cells for the site's map: when they've changed (at most every 5 s) and every half
-     * minute anyway, as a live status can be dropped for a newer one before it goes. Its version alone otherwise.
-     */
-    private void addCoverage(JsonObject status) {
-        long now = System.nanoTime();
-        boolean changed = coverage.version() != coverageSentVersion && now - coverageSentNanos >= COVERAGE_SITE_MIN_NANOS;
-        if (!changed && now - coverageSentNanos < COVERAGE_SITE_RESEND_NANOS) {
-            status.addProperty("coverageVersion", coverageSentVersion);
-            return;
-        }
-        coverageSentVersion = coverage.version();
-        coverageSentNanos = now;
-        JsonObject grid = new JsonObject();
-        grid.addProperty("version", coverage.version());
-        grid.addProperty("cell", coverage.cell());
-        grid.addProperty("minCX", coverage.area().minCX());
-        grid.addProperty("minCZ", coverage.area().minCZ());
-        grid.addProperty("cols", coverage.cols());
-        grid.addProperty("rows", coverage.rows());
-        grid.addProperty("bits", coverage.encode());
-        status.add("coverage", grid);
-    }
-
-    /** Writes every all-finds file with anything new (on the files thread): ones of other dimensions too, and with no world. */
-    private void flushArchive() {
-        List<String> order = new ArrayList<>();
-        for (Item item : savedItemKinds.get()) order.add(itemName(item));
-        FILES.execute(() -> {
-            for (FindsArchive archive : ARCHIVES.values()) {
-                archive.setItemOrder(order);
-                if (!archive.isDirty()) continue;
-                try {
-                    archive.write();
-                } catch (IOException e) {
-                    FILE_LOG.error("Writing the all finds file failed", e);
-                }
-            }
-        });
-    }
-
     /** Server addresses have ':' in them, which Windows doesn't allow in a file name. */
-    private static String fileSafe(String name) {
+    static String fileSafe(String name) {
         return name.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
@@ -6369,16 +2899,16 @@ public class AreaExplorer extends Module {
     private void onChunkData(ChunkDataEvent event) {
         // Possibly a queue or lobby: the chunks around the spot are scanned on getting back there
         if (reconnecting) return;
-        freshChunks.arrived(event.chunk().getPos().toLong());
+        stripWork.freshChunks.arrived(event.chunk().getPos().toLong());
         if (phase != Phase.IDLE) diagnosticChunks++;
         long started = System.nanoTime();
         if (phase != Phase.IDLE && autoMarkers.get()) {
-            Map<Block, String> wanted = markerBlocks();
-            if (!wanted.isEmpty() || markingBases()) scanChunkForMarkers(event.chunk(), wanted);
+            Map<Block, String> wanted = markerWork.markerBlocks();
+            if (!wanted.isEmpty() || markerWork.markingBases()) markerWork.scanChunkForMarkers(event.chunk(), wanted);
         }
-        if (phase != Phase.IDLE && saveSigns.get()) scanChunkForSigns(event.chunk());
+        if (phase != Phase.IDLE && saveSigns.get()) findWork.scanChunkForSigns(event.chunk());
         long took = System.nanoTime() - started;
-        if (took >= SLOW_CHUNK_SCAN_NANOS) {
+        if (took >= ExplorerReports.SLOW_CHUNK_SCAN_NANOS) {
             log("Slow chunk scan: %d ms for chunk %d, %d (markers, bases, signs)", took / 1_000_000, event.chunk().getPos().x, event.chunk().getPos().z);
         }
 
@@ -6393,282 +2923,22 @@ public class AreaExplorer extends Module {
         if (phase == Phase.IDLE) return;
         // Dropped in the middle of a flight problem: the same choice as when leaving over it
         if (pendingSafetyLeave != null && pendingLeaveFinal
-            || (northExit != null || pendingSafetyLeave != null) && (mc.player == null || noRetryReason() != null)) {
-            if (!reconnecting) rememberRunConnection();
+            || (northExit != null || pendingSafetyLeave != null) && (mc.player == null || returnWork.noRetryReason() != null)) {
+            if (!reconnecting) returnWork.rememberRunConnection();
             turnOff();
             return;
         }
         pendingSafetyLeave = null;
         if (reconnecting) {
-            stopNorthExit();
+            returnWork.stopNorthExit();
             rejoinTicks = elsewhereTicks = 0; // dropped again before getting back (a queue?): keep waiting
             rejoinFlightStarted = false;
-            stopExplorerTakeoff();
+            returnWork.stopExplorerTakeoff();
             return;
         }
-        rememberRunConnection();
-        siteScope(); // remembered for the log while we're off
-        beginReconnect();
-    }
-
-    private void rememberRunConnection() {
-        if (mc.world == null || mc.player == null) return;
-        lastRunServer = mc.getCurrentServerEntry();
-        leftDimension = mc.world.getRegistryKey();
-        leftX = mc.player.getX();
-        leftZ = mc.player.getZ();
-    }
-
-    private void stopNorthExit() {
-        if (northExit == null) return;
-        northExit = null;
-        mc.options.forwardKey.setPressed(false);
-    }
-
-    private void beginReconnect() {
-        boolean again = reconnecting; // left again before carrying on
-        pendingSafetyLeave = null;
-        retryPauseSeconds = 0;
-        stopNorthExit();
-        lastSafetyY = Double.NaN;
-        rejoinFlightStarted = false;
-        stopExplorerTakeoff();
-        reconnectServer = lastRunServer; // also used to save the run when we stop while offline
-        if (!autoReconnect.get() || reconnectServer == null) {
-            String why = autoReconnect.get() ? "Left the world - no multiplayer server to reconnect to" : "Left the server - auto-reconnect is off";
-            siteEvent("warn", "disconnect", why + ", stopped" + (area != null && phase != Phase.SPIRAL ? " at %d%%".formatted(percent()) : ""));
-            if (phase != Phase.SPIRAL) reportSiteCommand(SiteCommands.State.STOPPED, why, false);
-            stopLogged = true;
-            // The area stays selected, so turning it back on after rejoining carries on
-            turnOff();
-            return;
-        }
-        leftAtMillis = System.currentTimeMillis();
-
-        // A kick and leaving by hand only tell apart by the next screen: tickReconnect sorts it out
-        reconnecting = true;
-        reconnectTicks = 0;
-        reconnectTries = 0;
-        rejoinTicks = elsewhereTicks = 0;
-        warnedElsewhere = false;
-        if (holdForward.get()) mc.options.forwardKey.setPressed(false);
-        if (phase == Phase.SWEEP) endStrip(false); // what's flown of it so far counts
-        // Xaero's map closes with the connection: a read still going starts over on return
-        rescanOnReturn = phase == Phase.SWEEP && (scan != null || again && rescanOnReturn);
-        if (scan != null) scan.cancel();
-        scan = null;
-        // Should the game be closed now, it carries on next time
-        saveSession();
-        log("Disconnected from %s at %.0f, %.0f, waiting to reconnect", reconnectServer.address, leftX, leftZ);
-    }
-
-    /** A session refresh started while reconnecting is done: refreshed, the next attempt goes at once. */
-    private void sessionRefreshed(SessionRefresh.Result result) {
-        if (!reconnecting || !(mc.currentScreen instanceof ReconnectScreen)) return;
-        reconnectAuthMessage = result.message();
-        log("%s", result.message());
-        siteEvent(result.refreshed() ? "info" : "warn", "reconnect", result.refreshed()
-            ? "Session expired (Invalid session): %s - reconnecting".formatted(result.message())
-            : "Session expired (Invalid session): %s. Trying again in %s".formatted(result.message(), formatDuration((int) (SessionRefresh.RETRY_MS / 1000))));
-        if (result.refreshed()) {
-            reconnectReason = "";
-            reconnectTicks = reconnectWaitTicks();
-        }
-    }
-
-    /** Off the server: reconnects after a kick, then waits to be back where we stopped before carrying on. */
-    private void tickReconnect() {
-        if (mc.world == null || mc.player == null) {
-            rejoinTicks = elsewhereTicks = 0;
-            Screen screen = mc.currentScreen;
-            // Left by hand, or backed out of the disconnect screen / a connect attempt
-            if (screen instanceof TitleScreen || screen instanceof MultiplayerScreen) {
-                log("Left the server - stopped exploring");
-                siteEvent("info", "stop", "Left the server by hand while reconnecting - stopped exploring");
-                reportSiteCommand(SiteCommands.State.STOPPED, "Left the server by hand while reconnecting", false);
-                stopLogged = true;
-                turnOff();
-                return;
-            }
-            // The game's disconnect screen (a kick, or an attempt that failed) makes way for ours, with
-            // the countdown on it. Meteor's Auto Reconnect lives on the game's screen, so it stays out of it.
-            if (screen instanceof DisconnectedScreen) {
-                reconnectReason = disconnectReason(screen).replace('\n', ' ').strip();
-                reconnectAuthMessage = "";
-                boolean invalidSession = SessionRefresh.isInvalidSession(reconnectReason);
-                log("Disconnect screen: \"%s\"", reconnectReason);
-                String reason = reconnectReason.isEmpty() ? "no reason given" : reconnectReason;
-                if (reconnectTries == 0) siteEvent("error", "disconnect", "Disconnected from %s: %s - %s".formatted(reconnectServer.address, reason, runProgressText()));
-                else if (reconnectTries == 1 || System.currentTimeMillis() - reconnectReportedAt >= RECONNECT_REPORT_INTERVAL_MS) {
-                    reconnectReportedAt = System.currentTimeMillis();
-                    siteEvent("warn", "reconnect", reconnectTries == 1
-                        ? "Reconnect attempt 1 failed: %s - still trying, next update in %s".formatted(reason, formatDuration((int) (RECONNECT_REPORT_INTERVAL_MS / 1000)))
-                        : "Still reconnecting: %d attempts failed, %s offline. Last reason: %s".formatted(reconnectTries,
-                            formatDuration((int) ((System.currentTimeMillis() - leftAtMillis) / 1000)), reason));
-                }
-                reconnectTicks = 0;
-                if (!invalidSession && reconnectAttempts.get() > 0 && reconnectTries >= reconnectAttempts.get()) {
-                    String why = "Couldn't reconnect in %d attempts - stopped exploring. Last reason: %s".formatted(reconnectTries, reconnectReason);
-                    log(why);
-                    siteEvent("error", "reconnect", why);
-                    stopLogged = true;
-                    turnOff();
-                    mc.setScreen(new NoticeScreen(() -> mc.setScreen(new MultiplayerScreen(new TitleScreen())),
-                        Text.literal("Area Explorer"), Text.literal(why)));
-                    return;
-                }
-                mc.setScreen(reconnectScreen(invalidSession));
-                return;
-            }
-            // Anything else is a connection under way
-            if (!(screen instanceof ReconnectScreen)) {
-                reconnectTicks = 0;
-                return;
-            }
-            // Connecting while the session is being refreshed would only use the old one again
-            if (SessionRefresh.running()) return;
-            if (SessionRefresh.isInvalidSession(reconnectReason)) {
-                SessionRefresh.start(this::sessionRefreshed);
-                return;
-            }
-            if (++reconnectTicks < reconnectWaitTicks()) return;
-            reconnectTicks = 0;
-            ServerInfo server = reconnectServer;
-            mc.send(() -> {
-                if (!reconnecting || reconnectServer != server || mc.currentScreen != screen) return;
-                reconnectTries++;
-                log("Reconnecting to %s, attempt %d", server.address, reconnectTries);
-                ConnectScreen.connect(new MultiplayerScreen(new TitleScreen()), mc, ServerAddress.parse(server.address), server, false, null);
-            });
-            return;
-        }
-
-        ServerInfo server = mc.getCurrentServerEntry();
-        if (server == null || !server.address.equalsIgnoreCase(reconnectServer.address)) {
-            stopLogged = true; // the warning goes to the log
-            warning("Joined another server - stopped exploring.");
-            turnOff();
-            return;
-        }
-        if (mc.currentScreen instanceof DownloadingTerrainScreen) return;
-        boolean sameDimension = mc.world.getRegistryKey().equals(leftDimension);
-        double away = Math.hypot(mc.player.getX() - leftX, mc.player.getZ() - leftZ);
-        if (!sameDimension || away > MAX_REJOIN_DISTANCE) {
-            rejoinTicks = 0;
-            if (!warnedElsewhere) {
-                String text = sameDimension
-                    ? "Back on the server, but %.0f blocks from where exploring stopped - carrying on from here in %d s, or press the bind to now.".formatted(away, REJOIN_ELSEWHERE_TICKS / 20)
-                    : "Back on the server in another dimension (a queue?) - carrying on once you're back in %s.".formatted(FindsArchive.prettyName(leftDimension.getValue().getPath()));
-                info("%s", text);
-                siteEvent("info", "rejoin", text);
-            }
-            warnedElsewhere = true;
-            // Same dimension, far off: put back where the server last had us, or respawned. Waiting
-            // for a spot we won't get back to by ourselves would wait for ever; the route is planned again from here.
-            if (sameDimension && ++elsewhereTicks >= REJOIN_ELSEWHERE_TICKS) {
-                log("Still %.0f blocks from where exploring stopped after %d s - carrying on from here", away, REJOIN_ELSEWHERE_TICKS / 20);
-                resumeAfterReconnect();
-            }
-            return;
-        }
-        elsewhereTicks = 0;
-        if (++rejoinTicks >= REJOIN_SETTLE_TICKS) resumeAfterReconnect();
-    }
-
-    /** The bind pressed while waiting to be back where we were dropped: carries on from here right away. */
-    private void carryOnHere() {
-        if (mc.world == null || mc.player == null) return;
-        if (!mc.world.getRegistryKey().equals(leftDimension)) {
-            warning("The run is in %s - go back there first.", FindsArchive.prettyName(leftDimension.getValue().getPath()));
-            return;
-        }
-        log("Carrying on from %.0f, %.0f by hand, %.0f blocks from where exploring stopped", mc.player.getX(), mc.player.getZ(),
-            Math.hypot(mc.player.getX() - leftX, mc.player.getZ() - leftZ));
-        paused = false;
-        resumeAfterReconnect();
-    }
-
-    /** The reconnect screen's lines: when, why, and where the run stands. */
-    private List<Text> reconnectStatus() {
-        List<Text> lines = new ArrayList<>();
-        if (!reconnecting || reconnectServer == null) {
-            lines.add(Text.literal("Stopped exploring.").formatted(Formatting.GRAY));
-            return lines;
-        }
-        int secondsLeft = Math.max(0, (reconnectWaitTicks() - reconnectTicks + 19) / 20);
-        if (SessionRefresh.isInvalidSession(reconnectReason)) {
-            lines.add(Text.literal(SessionRefresh.running() ? "Microsoft sign-in in progress" : "Waiting for a fresh Microsoft session"));
-            if (!reconnectAuthMessage.isEmpty() && !SessionRefresh.running()) {
-                lines.add(Text.literal(reconnectAuthMessage).formatted(Formatting.YELLOW));
-            }
-        } else {
-            lines.add(Text.literal("Reconnecting to ").append(Text.literal(reconnectServer.address).formatted(Formatting.YELLOW))
-                .append(" in ").append(Text.literal(secondsLeft + " s").formatted(Formatting.YELLOW)));
-        }
-        int limit = reconnectAttempts.get();
-        lines.add(Text.literal("Attempt %d of %s".formatted(reconnectTries + 1, limit > 0 ? String.valueOf(limit) : "no limit")).formatted(Formatting.GRAY));
-        lines.add(Text.empty());
-        lines.add(Text.literal("Disconnected: ").formatted(Formatting.GRAY)
-            .append(Text.literal(reconnectReason.isEmpty() ? "no reason given" : reconnectReason).formatted(Formatting.RED)));
-        lines.add(Text.empty());
-        lines.add(Text.literal(runProgressText()));
-        lines.add(Text.literal("Carries on from %.0f, %.0f once you're back there - the run and the finds file are kept.".formatted(leftX, leftZ))
-            .formatted(Formatting.GRAY));
-        if (signFile != null) lines.add(Text.literal("Finds so far: " + foundSummary()).formatted(Formatting.GRAY));
-        return lines;
-    }
-
-    /** "47% explored, about 9h 12m left" from where we were dropped, without the player. */
-    private String runProgressText() {
-        double speed = estimateSpeed();
-        if (phase == Phase.SPIRAL) {
-            int eta = spiralEtaSeconds(speed);
-            return "Spiral %s out%s".formatted(formatBlocks(spiralExtent() * 16), eta < 0 ? "" : ", about %s left".formatted(formatDuration(eta)));
-        }
-        if (area == null) return "";
-        String progress = "%d%% of the %dx%d chunk area explored".formatted(percent(), area.width(), area.depth());
-        int eta = etaSeconds(speed, leftX, leftZ);
-        if (eta < 0) return progress;
-        return progress + ", about %s left%s".formatted(formatDuration(eta),
-            phase == Phase.SWEEP ? " plus cleanup" : "");
-    }
-
-    private void resumeAfterReconnect() {
-        reconnecting = false;
-        reconnectServer = null;
-        if (!paused && !rejoinFlightStarted) startExplorerFlight(true);
-        rejoinFlightStarted = false;
-        lastX = mc.player.getX();
-        lastZ = mc.player.getZ();
-        lastFlownChunk = Long.MIN_VALUE;
-        mapCheckTicks = 0;
-        switch (phase) {
-            case SCAN -> {
-                scan = newScan();
-                phaseTicks = 0;
-            }
-            case SWEEP -> {
-                if (rescanOnReturn) scan = newScan();
-                // Paused: it gets planned on resuming
-                if (!paused) planSweep();
-            }
-            case SETTLE -> {
-                phaseTicks = 0; // the map gets its time again, then is read afresh
-                follower.restartLeg(mc.player.getX(), mc.player.getZ());
-            }
-            default -> follower.restartLeg(mc.player.getX(), mc.player.getZ());
-        }
-        rescanOnReturn = false;
-        String back = "Back on the server after (highlight)%d(default) reconnect attempt%s - ".formatted(reconnectTries, reconnectTries == 1 ? "" : "s");
-        String offline = leftAtMillis > 0 ? formatDuration((int) ((System.currentTimeMillis() - leftAtMillis) / 1000)) : "?";
-        siteEvent("success", "rejoin", "Back on the server after %d reconnect attempt%s, %s offline - %s".formatted(reconnectTries,
-            reconnectTries == 1 ? "" : "s", offline, paused ? "still paused" : "carrying on"));
-        // As an argument: the text has % in it
-        info("%s", paused ? back + "still paused, press the bind to carry on." : back + timeLeftText());
-        // Chunks that came in before we were back in place were skipped
-        scanLoadedChunksForMarkers();
-        scanLoadedChunksForSigns();
-        flightCheckTicks = FLIGHT_CHECK_TICKS;
+        returnWork.rememberRunConnection();
+        siteWork.siteScope(); // remembered for the log while we're off
+        returnWork.beginReconnect();
     }
 
     @EventHandler
@@ -6677,30 +2947,30 @@ public class AreaExplorer extends Module {
         Phase before = phase;
         boolean wasReconnecting = reconnecting, wasPaused = paused;
         boolean watching = phase != Phase.IDLE && !reconnecting && mc.world != null;
-        if (watching) checkStall(start);
-        tickWork = null;
-        freshChunks.tick();
+        if (watching) reportWork.checkStall(start);
+        reportWork.tickWork = null;
+        stripWork.freshChunks.tick();
         tickModule();
         if (before != phase || wasReconnecting != reconnecting || wasPaused != paused) {
-            diagnostic("state-change", "from=" + before + ", reconnecting=" + wasReconnecting + ", paused=" + wasPaused);
+            reportWork.diagnostic("state-change", "from=" + before + ", reconnecting=" + wasReconnecting + ", paused=" + wasPaused);
         }
         if (phase != Phase.IDLE && start - lastLiveSiteNanos >= 1_000_000_000L) {
             lastLiveSiteNanos = start;
-            syncLiveSite();
+            siteWork.syncLiveSite();
         }
 
         long took = System.nanoTime() - start;
-        if (watching && took >= SLOW_TICK_NANOS) {
-            log("Slow tick: %d ms in %s%s", took / 1_000_000, phase, tickWork != null ? " - " + tickWork : "");
+        if (watching && took >= ExplorerReports.SLOW_TICK_NANOS) {
+            log("Slow tick: %d ms in %s%s", took / 1_000_000, phase, reportWork.tickWork != null ? " - " + reportWork.tickWork : "");
         }
         // Loading screens after a rejoin aren't stalls
-        lastTickEnd = watching && phase != Phase.IDLE && !reconnecting ? System.nanoTime() : 0;
+        reportWork.lastTickEnd = watching && phase != Phase.IDLE && !reconnecting ? System.nanoTime() : 0;
     }
 
     private void tickModule() {
         if (phase != Phase.IDLE && mc.player != null && mc.world != null) {
             observeDeath();
-            if (checkFlightSafety()) return;
+            if (returnWork.checkFlightSafety()) return;
         }
         // A sector run is one continuous job: short sweeps must not restart the 30 s
         // throughput window every time they settle or clean up. Local reads confirm
@@ -6713,39 +2983,39 @@ public class AreaExplorer extends Module {
             && (sectorWork || scan == null && (phase == Phase.SWEEP || phase == Phase.CLEANUP)), phase.ordinal(), sectors != null);
         boolean flying = !paused && !reconnecting && mc.player != null && mc.world != null && (scan == null || sectorWork);
         if (sectors != null && flying && sectorTimed >= 0) sectorTicks++;
-        shownEta.observe(System.nanoTime(), flying ? etaSeconds(estimateSpeed()) : -1, flying, etaStage);
+        shownEta.observe(System.nanoTime(), flying ? estimateWork.etaSeconds(estimateWork.estimateSpeed()) : -1, flying, etaStage);
         if (phase == Phase.IDLE) return;
         if (reconnecting) {
-            tickReconnect();
+            returnWork.tickReconnect();
             return;
         }
         if (mc.player == null || mc.world == null) {
             // A connection can fail during server reconfiguration, after the world is gone.
             // Meteor only posts GameLeftEvent if the world is still present.
             if (mc.currentScreen instanceof DisconnectedScreen && lastRunServer != null) {
-                beginReconnect();
-                if (reconnecting) tickReconnect();
+                returnWork.beginReconnect();
+                if (reconnecting) returnWork.tickReconnect();
             }
             return;
         }
-        rememberRunConnection();
+        returnWork.rememberRunConnection();
         if (!paused && mc.player.isGliding()) safetyRetry.flown();
 
         if (syncAreaMode()) return;
-        tickStats();
-        tickEstimate();
+        reportWork.tickStats();
+        estimateWork.tickEstimate();
         checkFlying();
-        scanItems();
-        scanPets();
-        scanBaseEntities();
-        confirmBaseCandidates();
-        tickFindFiles();
+        findWork.scanItems();
+        findWork.scanPets();
+        markerWork.scanBaseEntities();
+        markerWork.confirmBaseCandidates();
+        findWork.tickFindFiles();
         tickChatSummary();
         // In case the game goes down without turning the module off first; paused too, as the ground
         // flown by hand still counts
         if (++sessionSaveTicks >= SESSION_SAVE_INTERVAL_TICKS) {
             sessionSaveTicks = 0;
-            saveSession();
+            sessionWork.saveSession();
         }
         if (phase == Phase.SPIRAL) {
             if (paused) return;
@@ -6759,10 +3029,10 @@ public class AreaExplorer extends Module {
         StaleRegions.saveAllIfDue();
         if (diagnosticLogging.get()) {
             diagnosticTicks++;
-            if (diagnosticTicks % 20 == 0) diagnostic("flight-position", "periodic");
-            if (diagnosticTicks % 100 == 0) diagnosticSnapshot("flight-sample", false);
+            if (diagnosticTicks % 20 == 0) reportWork.diagnostic("flight-position", "periodic");
+            if (diagnosticTicks % 100 == 0) reportWork.diagnosticSnapshot("flight-sample", false);
             if (diagnosticTicks >= 600) {
-                diagnosticSnapshot("area-sample", true);
+                reportWork.diagnosticSnapshot("area-sample", true);
                 diagnosticTicks = 0;
             }
         }
@@ -6780,8 +3050,8 @@ public class AreaExplorer extends Module {
 
         switch (phase) {
             case SWEEP -> tickSweep();
-            case SETTLE -> tickSettle();
-            case CLEANUP -> tickCleanup();
+            case SETTLE -> cleanupWork.tickSettle();
+            case CLEANUP -> cleanupWork.tickCleanup();
             default -> {}
         }
         if (phase != Phase.IDLE && !paused) steer();
@@ -6792,108 +3062,6 @@ public class AreaExplorer extends Module {
         if (flightCheckTicks <= 0 || paused || phase == Phase.SCAN) return;
         if (--flightCheckTicks > 0) return;
         if (!mc.player.isGliding() && speed < MIN_KNOWN_SPEED) warning("You're not flying - take off and start your elytra fly module.");
-    }
-
-    // Debug log: what the module costs and how well it does, for tuning it
-
-    /** A tick of ours taking this long shows in the game as a hitch. */
-    private static final long SLOW_TICK_NANOS = 20_000_000L;
-    /** Time between two ticks (50 ms normally, frames drawn in between) that is a freeze of the game. */
-    private static final long STALL_NANOS = 300_000_000L;
-    private static final int STATS_INTERVAL_TICKS = 60 * 20;
-    /** One chunk's scan for markers, bases and signs taking this long: dozens of chunks come in a second at speed. */
-    private static final long SLOW_CHUNK_SCAN_NANOS = 5_000_000L;
-    private long lastTickEnd;
-    /** What took time in the current tick, for the slow tick line. */
-    private String tickWork;
-    private long gcMillisAtLastTick = -1;
-    // Counters of the last stats interval
-    private int statTicks, statStripTicks, statPlans;
-    private long statExplored, statPlanNanos, statPlanMaxNanos;
-    private double statDistance, statLastX, statLastZ;
-
-    /**
-     * A long gap since our last tick ended: the game froze outside our tick (rendering, another
-     * mod, garbage collection - the share of that is logged too). A freeze inside our tick is
-     * logged as a slow tick instead.
-     */
-    private void checkStall(long now) {
-        long gc = gcMillis();
-        if (lastTickEnd != 0 && now - lastTickEnd >= STALL_NANOS) {
-            log("Game froze for %d ms between ticks, %s spent in garbage collection, screen %s, phase %s",
-                (now - lastTickEnd) / 1_000_000, gcMillisAtLastTick < 0 ? "?" : (gc - gcMillisAtLastTick) + " ms",
-                mc.currentScreen == null ? "none" : mc.currentScreen.getClass().getSimpleName(), phase);
-        }
-        gcMillisAtLastTick = gc;
-    }
-
-    private static long gcMillis() {
-        long total = 0;
-        for (GarbageCollectorMXBean gc : ManagementFactory.getGarbageCollectorMXBeans()) total += Math.max(0, gc.getCollectionTime());
-        return total;
-    }
-
-    /** Notes a plan's time for the slow tick line and the stats. */
-    private void notePlan(String what, long nanos) {
-        statPlans++;
-        statPlanNanos += nanos;
-        statPlanMaxNanos = Math.max(statPlanMaxNanos, nanos);
-        tickWork = "%s %d ms".formatted(what, nanos / 1_000_000);
-    }
-
-    /** Once a minute: how fast it's going, how much of the flight does any good, what planning costs. */
-    private void tickStats() {
-        if (paused || phase == Phase.SCAN) return;
-        double x = mc.player.getX(), z = mc.player.getZ();
-        if (statTicks > 0) {
-            double moved = Math.hypot(x - statLastX, z - statLastZ);
-            if (moved < 50) statDistance += moved;
-        } else {
-            statExplored = explored.size();
-        }
-        statLastX = x;
-        statLastZ = z;
-        if (onStrip) statStripTicks++;
-        if (++statTicks < STATS_INTERVAL_TICKS) return;
-
-        String progress = phase == Phase.SPIRAL ? "spiral %s out".formatted(formatBlocks(spiralExtent() * 16))
-            : "%d%% explored, +%d chunks".formatted(percent(), explored.size() - statExplored);
-        log("Stats for the last minute: %s, %.0f blocks/s, %d%% of the time on strips, %d plans (average %d ms, longest %d ms), swath %d, spacing %d, phase %s%s",
-            progress, statDistance * 20 / statTicks, statStripTicks * 100 / statTicks, statPlans,
-            statPlans == 0 ? 0 : statPlanNanos / statPlans / 1_000_000, statPlanMaxNanos / 1_000_000, reach, spacing(), phase,
-            scan != null ? ", %d map regions still to read".formatted(scan.pendingRegions()) : "");
-        statTicks = statStripTicks = statPlans = 0;
-        statPlanNanos = statPlanMaxNanos = 0;
-        statDistance = 0;
-    }
-
-    /** The reason a disconnect screen shows ("Kicked for flying", "Timed out"...), found by type as its fields aren't ours to name. */
-    private static String disconnectReason(Screen screen) {
-        try {
-            List<Object> values = new ArrayList<>();
-            for (Class<?> c = screen.getClass(); c != null && c != Screen.class; c = c.getSuperclass()) {
-                for (Field field : c.getDeclaredFields()) {
-                    if (Modifier.isStatic(field.getModifiers())) continue;
-                    field.setAccessible(true);
-                    Object value = field.get(screen);
-                    if (value != null) values.add(value);
-                }
-            }
-            // The disconnection info is a record holding the reason; the button label is a bare text
-            for (Object value : values) {
-                if (!value.getClass().isRecord()) continue;
-                for (RecordComponent component : value.getClass().getRecordComponents()) {
-                    var accessor = component.getAccessor();
-                    accessor.setAccessible(true);
-                    if (accessor.invoke(value) instanceof Text text) return text.getString();
-                }
-            }
-            for (Object value : values) {
-                if (value instanceof Text text) return text.getString();
-            }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-        }
-        return screen.getTitle().getString();
     }
 
     private void steer() {
@@ -6917,7 +3085,7 @@ public class AreaExplorer extends Module {
             sector.minCZ() * 16.0 + margin, (sector.maxCZ() + 1) * 16.0 - margin);
         if (x == event.movement.x && z == event.movement.z) return;
         if (diagnosticLogging.get() && activeTicks % 20 == 0)
-            diagnostic("sector-boundary-clamp", "limited horizontal movement at the current sector boundary");
+            reportWork.diagnostic("sector-boundary-clamp", "limited horizontal movement at the current sector boundary");
         ((IVec3d) event.movement).meteor$set(x, event.movement.y, z);
         var velocity = mc.player.getVelocity();
         mc.player.setVelocity(x, velocity.y, z);
@@ -6935,7 +3103,7 @@ public class AreaExplorer extends Module {
             boolean guidedFlight = (northExit != null || !paused && !Double.isNaN(takeoffPeakY))
                 && movement.lengthSquared() >= 0.04;
             if (!(fastFlight || hardFall || guidedFlight) || !obstacleAhead(movement)) return;
-            queueSafetyRetry("error", "Terrain is in the flight path");
+            returnWork.queueSafetyRetry("error", "Terrain is in the flight path");
         }
         if (event.movement.lengthSquared() > 0) ((IVec3d) event.movement).meteor$set(0, 0, 0);
     }
@@ -6953,7 +3121,7 @@ public class AreaExplorer extends Module {
     }
 
     /** Largest square ring of loaded chunks around the player, i.e. the effective server view distance. */
-    private int measureRadius() {
+    int measureRadius() {
         ChunkPos p = mc.player.getChunkPos();
         var cm = mc.world.getChunkManager();
         int r = 0;
@@ -6966,40 +3134,40 @@ public class AreaExplorer extends Module {
         return Math.max(1, r);
     }
 
-    private int spacing() {
+    int spacing() {
         if (sectors != null) return SectorPlanner.spacing(reach);
         return CoveragePlanner.spacing(reach, overlap.get());
     }
 
     /** Distance at which a point counts as reached: faster flight turns wider, so it turns earlier. */
-    private double arriveBlocks() {
+    double arriveBlocks() {
         if (sectors != null) return SectorPlanner.ARRIVAL_BLOCKS;
         return Math.max(arriveDistance.get(), speed * TURN_LEAD_SECONDS);
     }
 
     /** Keep contour turns inside the measured swath even at high speed. */
-    private double contourArriveBlocks() {
+    double contourArriveBlocks() {
         return WaypointFollower.contourArrivalDistance(arriveBlocks(), speed, rotationSpeed.get(), reach);
     }
 
     /** Cleanup must pass close enough to load its target even when turn lead grows at speed. */
-    private double cleanupArriveBlocks() {
+    double cleanupArriveBlocks() {
         return Math.min(arriveBlocks(), Math.max(4, reach * 8.0));
     }
 
-    private double playerChunkX() {
+    double playerChunkX() {
         return (mc.player.getX() - 8) / 16;
     }
 
-    private double playerChunkZ() {
+    double playerChunkZ() {
         return (mc.player.getZ() - 8) / 16;
     }
 
-    private static double blockCentre(int chunk) {
+    static double blockCentre(int chunk) {
         return (chunk << 4) + 8;
     }
 
-    private static int chunk(double block) {
+    static int chunk(double block) {
         return MathHelper.floor(block) >> 4;
     }
 
@@ -7021,7 +3189,7 @@ public class AreaExplorer extends Module {
             spiralMaxRadius.get() > 0 ? ", up to (highlight)%s(default)".formatted(formatBlocks(spiralMaxRadius.get())) : "");
         int eta = spiralEtaSeconds();
         if (eta >= 0) report("Estimated time: (highlight)~%s(default).", formatDuration(eta));
-        siteEvent("info", "start", "Started a spiral from %d, %d%s".formatted(spiralCX << 4, spiralCZ << 4,
+        siteWork.siteEvent("info", "start", "Started a spiral from %d, %d%s".formatted(spiralCX << 4, spiralCZ << 4,
             spiralMaxRadius.get() > 0 ? ", up to " + formatBlocks(spiralMaxRadius.get()) : ""));
 
         nextSpiralLeg();
@@ -7033,11 +3201,11 @@ public class AreaExplorer extends Module {
         int maxChunks = spiralMaxRadius.get() > 0 ? Math.max(1, spiralMaxRadius.get() >> 4) : Integer.MAX_VALUE;
         if (spiralExtent() + step > maxChunks) {
             report("Spiral reached (highlight)%s(default) in (highlight)%s(default).", formatBlocks(spiralMaxRadius.get()), formatDuration(activeTicks / 20));
-            siteEvent("success", "finish", "Spiral reached %s in %s. Found: %s.".formatted(formatBlocks(spiralMaxRadius.get()), formatDuration(activeTicks / 20), foundSummary()));
+            siteWork.siteEvent("success", "finish", "Spiral reached %s in %s. Found: %s.".formatted(formatBlocks(spiralMaxRadius.get()), formatDuration(activeTicks / 20), findWork.foundSummary()));
             stopLogged = true;
             turnOff();
-            forgetSession();
-            leaveServer();
+            sessionWork.forgetSession();
+            returnWork.leaveServer();
             return;
         }
 
@@ -7059,16 +3227,16 @@ public class AreaExplorer extends Module {
     }
 
     /** How far the spiral has got from its centre so far, in chunks. */
-    private int spiralExtent() {
+    int spiralExtent() {
         return Math.max(Math.max(spiralMaxX, -spiralMinX), Math.max(spiralMaxZ, -spiralMinZ));
     }
 
     /** Seconds until the spiral reaches its max radius, or -1 without one (or without a speed yet). */
-    private int spiralEtaSeconds() {
-        return spiralEtaSeconds(expectedSpeed());
+    int spiralEtaSeconds() {
+        return spiralEtaSeconds(estimateWork.expectedSpeed());
     }
 
-    private int spiralEtaSeconds(double speed) {
+    int spiralEtaSeconds(double speed) {
         if (spiralMaxRadius.get() <= 0) return -1;
         if (speed < MIN_KNOWN_SPEED) return -1;
 
@@ -7077,456 +3245,14 @@ public class AreaExplorer extends Module {
         return (int) Math.ceil(left / (spacing() * speed / 16));
     }
 
-    // Estimate
-
-    private void tickEstimate() {
-        double x = mc.player.getX(), z = mc.player.getZ();
-        double moved = Math.hypot(x - lastX, z - lastZ);
-        lastX = x;
-        lastZ = z;
-        // Ignore teleports / rubberbands
-        if (moved >= 50) return;
-        speed += (moved * 20 - speed) * SPEED_SMOOTHING;
-
-        if (phase == Phase.SCAN || paused) return;
-        activeTicks++;
-        flightDistance += moved;
-
-        if (phase == Phase.SPIRAL || activeTicks % 20 != 0) return;
-        int percent = percent();
-        if (percent >= nextProgressReport && nextProgressReport < 100) {
-            int eta = etaSeconds();
-            String text = "(highlight)%d%%(default) %s%s.".formatted(percent, rescan ? "rescanned" : "explored",
-                eta < 0 ? "" : ", about (highlight)%s(default) left in this pass".formatted(formatDuration(eta)));
-            report("%s", text);
-            siteEvent("info", "progress", text);
-            while (nextProgressReport <= percent) nextProgressReport += 25;
-        }
-    }
-
-    /** The set flight speed; without one, the current speed, or the last flight's average while we aren't moving yet. */
-    private double expectedSpeed() {
-        if (flightSpeed.get() > 0) return flightSpeed.get();
-        return speed >= MIN_KNOWN_SPEED ? speed : lastFlightSpeed;
-    }
-
-    /**
-     * Speed for an estimate made before cruising (on starting, on resuming): the run's own average
-     * once it has flown a while - right after a pause or a rejoin the current speed says nothing.
-     */
-    private double estimateSpeed() {
-        if (flightSpeed.get() > 0) return flightSpeed.get();
-        if (activeTicks >= RUN_SPEED_MIN_TICKS) {
-            double average = flightDistance * 20 / activeTicks;
-            if (average >= MIN_KNOWN_SPEED) return average;
-        }
-        return expectedSpeed();
-    }
-
-    /** Remaining active work as shown: steadied so it counts down instead of jumping; -1 if unknown. */
-    private int etaSeconds() {
-        int steady = shownEta.secondsLeft();
-        return steady >= 0 || mc.player == null ? steady : etaSeconds(estimateSpeed());
-    }
-
-    private int etaSeconds(double speed) {
-        return etaSeconds(speed, mc.player == null ? leftX : mc.player.getX(),
-            mc.player == null ? leftZ : mc.player.getZ());
-    }
-
-    private int etaSeconds(double speed, double x, double z) {
-        if (phase == Phase.SPIRAL) return spiralEtaSeconds(speed);
-        if (sectors != null && area != null && (phase == Phase.SWEEP || phase == Phase.SETTLE || phase == Phase.CLEANUP)) {
-            // Fitted on whole sectors once a few are done; the rolling coverage rate until then
-            double fitted = sectorEta.secondsLeft(sectorWork());
-            if (fitted >= 0) return (int) Math.min(Integer.MAX_VALUE, Math.round(fitted));
-            return coverageEta.secondsLeft(Math.max(0, area.total() - explored.size()));
-        }
-        if (area == null || scan != null || (phase != Phase.SWEEP && phase != Phase.CLEANUP)) return -1;
-        long missing = Math.max(0, area.total() - explored.size());
-        if (missing == 0) return 0;
-        if (coverageEta.chunksPerSecond() == 0) return -1;
-        int measured = coverageEta.secondsLeft(missing);
-        // Loops are replanned as they go, so their route says little: go by coverage. A planned
-        // sweep knows its route, and coverage per minute swings with every turn and covered leg.
-        if (phase == Phase.SWEEP && contour() && measured >= 0) return measured;
-        if (speed < MIN_KNOWN_SPEED) return measured;
-        int route = (int) Math.min(Integer.MAX_VALUE, Math.ceil(sweepBlocksLeft(x, z) / speed));
-        if (phase == Phase.SWEEP) return route;
-        // Cleanup includes the actual spot route; its slower observed coverage can extend it.
-        return measured >= 0 ? Math.max(route, measured) : route;
-    }
-
-    /** "about 1h 20m left, 64% explored" for the chat on resuming, or what's keeping the estimate back. */
-    private String timeLeftText() {
-        double speed = estimateSpeed();
-        if (phase == Phase.SPIRAL) {
-            if (spiralMaxRadius.get() <= 0) return "no spiral-max-radius set, so it goes on until you stop it.";
-            int eta = spiralEtaSeconds(speed);
-            if (eta < 0) return "time left shows once you're flying.";
-            return "about (highlight)%s(default) left to (highlight)%s(default) out.".formatted(formatDuration(eta), formatBlocks(spiralMaxRadius.get()));
-        }
-        if (sectors != null && phase != Phase.SCAN) {
-            int eta = etaSeconds(speed);
-            return eta < 0 ? "(highlight)%d%%(default) explored - estimating the whole selection after 30 seconds of sector work.".formatted(percent())
-                : "about (highlight)%s(default) left for the whole selection, (highlight)%d%%(default) explored.".formatted(formatDuration(eta), percent());
-        }
-        if (phase == Phase.SCAN || scan != null) return "reading the World Map - time left shows once the map read finishes.";
-        if (phase == Phase.SETTLE) return "(highlight)%d%%(default) explored, checking the map for gaps - the cleanup time shows next.".formatted(percent());
-        int eta = etaSeconds(speed);
-        if (eta < 0) return "(highlight)%d%%(default) explored - waiting for enough flight and coverage progress to estimate time left.".formatted(percent());
-        String rest = phase == Phase.SWEEP ? " plus cleanup"
-            : cleanupPass < cleanupPasses.get() ? " for this cleanup pass" : "";
-        return "about (highlight)%s(default) left%s, (highlight)%d%%(default) explored.".formatted(formatDuration(eta), rest, percent());
-    }
-
-    private void reportEstimate() {
-        if (scan != null) {
-            report("Reading the World Map - time estimate will show once the map read finishes.");
-            return;
-        }
-        double blocks = sweepBlocksLeft();
-        double speed = estimateSpeed();
-        int eta = etaSeconds(speed);
-        if (eta < 0) {
-            if (sectors != null) {
-                report("Sectors: estimating time for the whole selection after 30 seconds of sector work, including checks and cleanup.");
-                return;
-            }
-            report("Sweep route: (highlight)%s(default) - time estimate will show up once you're flying.", formatBlocks((int) blocks));
-            return;
-        }
-        if (sectors != null) report("Sectors: about (highlight)%s(default) left for the whole selection, including checks and cleanup.", formatDuration(eta));
-        else report("Sweep route: (highlight)%s(default), about (highlight)%s(default) at (highlight)%d(default) blocks/s, plus cleanup.",
-            formatBlocks((int) blocks), formatDuration(eta), Math.round(speed));
-
-        ElytraKeeper keeper = Modules.get().get(ElytraKeeper.class);
-        int elytraSeconds = keeper.flightSecondsLeft();
-        if (elytraSeconds >= 0 && elytraSeconds < eta && !Modules.get().get(ElytraControl.class).savesDurability()) {
-            // Measured: how they've really worn in flight; otherwise the formula, which elytra fly modes can be far off
-            if (keeper.wearLearned()) {
-                warning("Your elytras last about (highlight)%s(default) by how they've worn in flight (%s) - not enough for the whole area.",
-                    formatDuration(elytraSeconds), keeper.wearText());
-            } else {
-                warning("Your elytras last about (highlight)%s(default) by the formula (1 durability a second) - not enough for the whole area. The real figure is learned after 10 minutes of flight.",
-                    formatDuration(elytraSeconds));
-            }
-        }
-    }
-
-    private static String formatBlocks(int blocks) {
+    static String formatBlocks(int blocks) {
         return blocks >= 10_000 ? "%.1fk".formatted(blocks / 1000.0) : blocks + "m";
     }
 
-    private static String formatDuration(int seconds) {
+    static String formatDuration(int seconds) {
         if (seconds >= 3600) return "%dh %02dm".formatted(seconds / 3600, seconds % 3600 / 60);
         if (seconds >= 60) return "%dm %02ds".formatted(seconds / 60, seconds % 60);
         return "%ds".formatted(seconds);
-    }
-
-    // Saved run
-
-    /** The server (or singleplayer world) a run is saved for, or null. */
-    private String sessionKey() {
-        ServerInfo server = mc.getCurrentServerEntry();
-        if (server == null) server = reconnectServer; // dropped and not back yet
-        if (server != null) return server.address;
-        if (mc.getServer() != null) return "singleplayer-" + mc.getServer().getSaveProperties().getLevelName();
-        return null;
-    }
-
-    private Path sessionFile() {
-        String key = sessionKey();
-        if (key == null) return null;
-        return FabricLoader.getInstance().getGameDir().resolve("onfocus").resolve("area-explorer").resolve(fileSafe(key) + ".nbt");
-    }
-
-    private boolean hasSession() {
-        Path file = sessionFile();
-        if (file == null) return false;
-        awaitSessionFiles();
-        return Files.exists(file);
-    }
-
-    private void forgetSession() {
-        Path file = sessionFile();
-        if (file == null) return;
-        // After any save still being written, or that would bring it back
-        onSessionFiles(() -> {
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException e) {
-                FILE_LOG.error("Deleting the saved run failed", e);
-            }
-        });
-    }
-
-    private static synchronized void onSessionFiles(Runnable task) {
-        sessionFileWork = CompletableFuture.runAsync(task, SESSION_FILES);
-    }
-
-    /** Waits for the saved run's writes queued so far, before it's read. Only blocks right after a save. */
-    private static void awaitSessionFiles() {
-        CompletableFuture<Void> last;
-        synchronized (AreaExplorer.class) {
-            last = sessionFileWork;
-        }
-        try {
-            last.get(30, TimeUnit.SECONDS);
-        } catch (ExecutionException e) {
-            FILE_LOG.error("Saving the run failed", e.getCause());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (TimeoutException | CancellationException e) {
-            FILE_LOG.warn("Gave up waiting for the run to be saved");
-        }
-    }
-
-    /** Saves the run as it is now: the area or spiral, how far it got, and everything for the finds file. */
-    private void saveSession() {
-        if (phase == Phase.IDLE) return;
-        boolean spiral = phase == Phase.SPIRAL;
-        if (!spiral && area == null) return; // done
-        // The finds file gets what's waiting for it too, so it matches what's saved
-        if (mc.world != null) flushFoundFile();
-        flushArchive();
-        RegistryKey<World> dimension = reconnecting || mc.world == null ? leftDimension : mc.world.getRegistryKey();
-        Path file = sessionFile();
-        if (dimension == null || file == null) return;
-
-        NbtCompound tag = new NbtCompound();
-        tag.putString("dimension", dimension.getValue().toString());
-        tag.putString("mode", spiral ? "spiral" : sectors != null ? "sectors" : "area");
-        if (spiral) {
-            NbtCompound s = new NbtCompound();
-            s.putInt("centre-x", spiralCX);
-            s.putInt("centre-z", spiralCZ);
-            s.putInt("min-x", spiralMinX);
-            s.putInt("max-x", spiralMaxX);
-            s.putInt("min-z", spiralMinZ);
-            s.putInt("max-z", spiralMaxZ);
-            s.putInt("dir", spiralDir);
-            s.putInt("leg-x", legCX);
-            s.putInt("leg-z", legCZ);
-            tag.put("spiral", s);
-        } else {
-            NbtCompound a = new NbtCompound();
-            a.putInt("min-x", area.minCX());
-            a.putInt("min-z", area.minCZ());
-            a.putInt("max-x", area.maxCX());
-            a.putInt("max-z", area.maxCZ());
-            tag.put("area", a);
-            tag.putBoolean("rescan", rescan);
-            if (sectors != null) {
-                tag.putInt("sector-size", sectors.size());
-                tag.putInt("sector-first", sectors.first());
-                tag.putInt("sector-visited", sectors.visited());
-                tag.putInt("sector-current", sectors.currentIndex());
-                tag.putLongArray("sector-completed", sectors.completed());
-                tag.putBoolean("sector-world-grid", sectors.worldGrid());
-                tag.putLongArray("sector-deferred", sectors.deferred());
-                tag.putLongArray("sector-skipped", sectors.skipped());
-                tag.putBoolean("sector-retrying", sectors.retrying());
-                tag.putInt("sector-priority", sectors.priority());
-                tag.putInt("sector-reach", sectorSwath.current());
-                tag.putInt("sector-reach-ceiling", sectorSwath.ceiling());
-            }
-            // With the map, reading it again tells what's explored
-            if (!readsMap() || sectors != null) tag.putLongArray("explored", explored.toLongArray());
-            if (coverage != null) tag.putLongArray("coverage", coverage.toLongArray());
-            if (territoryId != null) tag.putString("territory-id", territoryId);
-            saveRunTerritory();
-        }
-        tag.putInt("active-ticks", activeTicks);
-        tag.putDouble("flight-distance", flightDistance);
-        tag.put("finds", findsTag());
-        tag.putLongArray("player-placed", playerPlaced.toLongArray());
-        // What the player threw or lost dying stays theirs: it lies there still after a restart
-        tag.putLongArray("death-spots", deathSpots.stream().mapToLong(BlockPos::asLong).toArray());
-        NbtList drops = new NbtList();
-        for (UUID uuid : playerDrops) drops.add(NbtString.of(uuid.toString()));
-        tag.put("player-drops", drops);
-
-        // The tag holds copies only, so it's written off the game thread while the run goes on
-        onSessionFiles(() -> {
-            try {
-                Files.createDirectories(file.getParent());
-                Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-                NbtIo.writeCompressed(tag, tmp);
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException e) {
-                FILE_LOG.error("Saving the run failed", e);
-            }
-        });
-    }
-
-    /** Carries on with the run saved for this server, if there is one: true if it took over (turning the module off if it can't). */
-    private boolean resumeSession() {
-        if (!hasSession()) return false;
-        Path file = sessionFile();
-        NbtCompound tag;
-        try {
-            tag = NbtIo.readCompressed(file, NbtSizeTracker.ofUnlimitedBytes());
-        } catch (IOException e) {
-            FILE_LOG.error("Reading the saved run failed", e);
-            return false;
-        }
-
-        String dimension = tag.getString("dimension");
-        if (!dimension.equals(mc.world.getRegistryKey().getValue().toString())) {
-            error("The saved run is in (highlight)%s(default) - go there to carry on with it, or press (highlight)Forget saved run(default) in the module's settings.",
-                FindsArchive.prettyName(Identifier.of(dimension).getPath()));
-            turnOff();
-            return true;
-        }
-
-        restoreFinds(tag.getCompound("finds"));
-        playerPlaced.clear();
-        playerPlaced.addAll(LongArrayList.wrap(tag.getLongArray("player-placed"))); // in one go: see start()
-        deathSpots.clear();
-        for (long key : tag.getLongArray("death-spots")) deathSpots.add(BlockPos.fromLong(key));
-        playerDrops.clear();
-        NbtList drops = tag.getList("player-drops", NbtElement.STRING_TYPE);
-        for (int i = 0; i < drops.size(); i++) playerDrops.add(UUID.fromString(drops.getString(i)));
-        // Taken by resetFlightState, so the run's average speed is there for the first estimate
-        restoredActiveTicks = tag.getInt("active-ticks");
-        restoredFlightDistance = tag.getDouble("flight-distance");
-        if (tag.getString("mode").equals("spiral")) {
-            if (mode.get() != Mode.Spiral) mode.set(Mode.Spiral);
-            resetFlightState();
-            phase = Phase.SPIRAL;
-            NbtCompound s = tag.getCompound("spiral");
-            spiralCX = s.getInt("centre-x");
-            spiralCZ = s.getInt("centre-z");
-            spiralMinX = s.getInt("min-x");
-            spiralMaxX = s.getInt("max-x");
-            spiralMinZ = s.getInt("min-z");
-            spiralMaxZ = s.getInt("max-z");
-            spiralDir = s.getInt("dir");
-            legCX = s.getInt("leg-x");
-            legCZ = s.getInt("leg-z");
-            follower.setRoute(List.of(new Point(blockCentre(legCX), blockCentre(legCZ), true)), mc.player.getX(), mc.player.getZ());
-            info("Carrying on with the saved spiral around (highlight)%d, %d(default), (highlight)%s(default) out so far - %s",
-                spiralCX << 4, spiralCZ << 4, formatBlocks(spiralExtent() * 16), timeLeftText());
-            siteEvent("info", "start", "Carrying on with the spiral around %d, %d, %s out so far".formatted(spiralCX << 4, spiralCZ << 4, formatBlocks(spiralExtent() * 16)));
-        } else {
-            Mode savedMode = tag.getString("mode").equals("sectors") ? Mode.Sectors : Mode.Area;
-            if (mode.get() != savedMode) mode.set(savedMode);
-            NbtCompound a = tag.getCompound("area");
-            area = new Area(a.getInt("min-x"), a.getInt("min-z"), a.getInt("max-x"), a.getInt("max-z"));
-            sectors = savedMode == Mode.Sectors ? new SectorTraversal(area, Math.max(8, tag.getInt("sector-size")),
-                tag.getInt("sector-first"), tag.getInt("sector-visited"), playerChunkX(), playerChunkZ()) : null;
-            if (savedMode == Mode.Sectors && tag.contains("sector-current")) {
-                sectors = new SectorTraversal(area, Math.max(8, tag.getInt("sector-size")), tag.getBoolean("sector-world-grid"),
-                    playerChunkX(), playerChunkZ());
-                sectors.restore(tag.getInt("sector-current"), tag.getLongArray("sector-completed"), tag.getLongArray("sector-deferred"),
-                    tag.getLongArray("sector-skipped"), tag.getBoolean("sector-retrying"),
-                    tag.contains("sector-priority") ? tag.getInt("sector-priority") : -1);
-            }
-            restoredSwath = sectors != null && tag.contains("sector-reach")
-                ? new int[]{tag.getInt("sector-reach-ceiling"), tag.getInt("sector-reach")} : null;
-            if (sectors != null && sectors.reanchorIfDistant(playerChunkX(), playerChunkZ())) {
-                Area local = sectors.current();
-                warning("The saved sector is far from your position. Resuming locally at chunk X %d..%d, Z %d..%d; confirmed coverage is kept.",
-                    local.minCX(), local.maxCX(), local.minCZ(), local.maxCZ());
-            }
-            areaDimension = mc.world.getRegistryKey();
-            rescan = tag.getBoolean("rescan");
-            territoryId = tag.contains("territory-id") ? tag.getString("territory-id") : null;
-            if (tag.contains("explored")) restoredExplored = tag.getLongArray("explored");
-            restoredCoverage = tag.contains("coverage") ? tag.getLongArray("coverage") : null;
-            info("Carrying on with the saved (highlight)%dx%d(default) chunk area%s.", area.width(), area.depth(), rescan ? " rescan" : "");
-            carryingOn = true;
-            try {
-                start();
-            } finally {
-                carryingOn = false;
-            }
-            // Without the map the sweep is planned right away, and its estimate shown; with it, once the map's read
-            if (phase == Phase.SCAN) info("Reading the World Map first - time left shows once the route is planned.");
-        }
-        return true;
-    }
-
-    /** Everything the finds file is written from. */
-    private NbtCompound findsTag() {
-        NbtCompound tag = new NbtCompound();
-        if (signFile != null) tag.putString("file", signFile.toString());
-        if (fileBaseName != null) tag.putString("base-name", fileBaseName);
-        if (fileHeader != null) putLongString(tag, "header", fileHeader);
-        putLongString(tag, "signs", signLog.toString());
-        putLongString(tag, "bases", baseLog.toString());
-        tag.putInt("bases-found", basesFound);
-        tag.putLongArray("saved-signs", savedSigns.toLongArray());
-
-        NbtList items = new NbtList();
-        for (UUID uuid : savedItems) items.add(NbtString.of(uuid.toString()));
-        tag.put("saved-items", items);
-
-        NbtCompound counts = new NbtCompound();
-        itemCounts.forEach((item, n) -> counts.putInt(Registries.ITEM.getId(item).toString(), n));
-        tag.put("item-counts", counts);
-
-        NbtList found = new NbtList();
-        for (FoundItem item : foundItems) {
-            NbtCompound f = new NbtCompound();
-            f.putString("item", Registries.ITEM.getId(item.item()).toString());
-            f.putLong("pos", item.pos().asLong());
-            f.putString("what", item.what());
-            f.putString("time", item.time().toString());
-            f.putString("details", item.details());
-            found.add(f);
-        }
-        tag.put("found-items", found);
-        return tag;
-    }
-
-    private void restoreFinds(NbtCompound tag) {
-        signFile = tag.contains("file") ? Path.of(tag.getString("file")) : null;
-        fileBaseName = tag.contains("base-name") ? tag.getString("base-name") : null;
-        fileHeader = tag.contains("header") ? getLongString(tag, "header") : null;
-        signWriteFailed = false;
-        signLog.setLength(0);
-        signLog.append(getLongString(tag, "signs"));
-        baseLog.setLength(0);
-        baseLog.append(getLongString(tag, "bases"));
-        basesFound = tag.getInt("bases-found");
-
-        savedSigns.clear();
-        savedSigns.addAll(LongArrayList.wrap(tag.getLongArray("saved-signs"))); // in one go: see start()
-        savedItems.clear();
-        NbtList items = tag.getList("saved-items", NbtElement.STRING_TYPE);
-        for (int i = 0; i < items.size(); i++) savedItems.add(UUID.fromString(items.getString(i)));
-
-        itemCounts.clear();
-        NbtCompound counts = tag.getCompound("item-counts");
-        for (String id : counts.getKeys()) {
-            Registries.ITEM.getOptionalValue(Identifier.of(id)).ifPresent(item -> itemCounts.put(item, counts.getInt(id)));
-        }
-        foundItems.clear();
-        NbtList found = tag.getList("found-items", NbtElement.COMPOUND_TYPE);
-        for (int i = 0; i < found.size(); i++) {
-            NbtCompound f = found.getCompound(i);
-            Registries.ITEM.getOptionalValue(Identifier.of(f.getString("item"))).ifPresent(item -> foundItems.add(
-                new FoundItem(item, BlockPos.fromLong(f.getLong("pos")), f.getString("what"), LocalTime.parse(f.getString("time")), f.getString("details"))));
-        }
-
-        if (signFile != null) report("Writing on to (highlight)%s(default).", signFile);
-    }
-
-    private static void putLongString(NbtCompound tag, String key, String text) {
-        NbtList parts = new NbtList();
-        for (int i = 0; i < text.length(); i += SESSION_STRING_PART) {
-            parts.add(NbtString.of(text.substring(i, Math.min(text.length(), i + SESSION_STRING_PART))));
-        }
-        tag.put(key, parts);
-    }
-
-    private static String getLongString(NbtCompound tag, String key) {
-        NbtList parts = tag.getList(key, NbtElement.STRING_TYPE);
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.size(); i++) sb.append(parts.getString(i));
-        return sb.toString();
     }
 
     @Override

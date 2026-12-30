@@ -43,7 +43,7 @@ public class HudHider extends Module {
     );
 
     public HudHider() {
-        super(OnFocusAddon.CATEGORY, "hud-hider", "Hides the HUD of all cheats and mods while active. Bind it to a key to switch the HUD on and off.");
+        super(OnFocusAddon.MISC, "hud-hider", "Hides the HUD of all cheats and mods while active. Bind it to a key to switch the HUD on and off.");
         // A chat line on every press would put back on screen what the bind just hid.
         chatFeedback = false;
     }

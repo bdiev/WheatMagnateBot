@@ -4,6 +4,8 @@ import dev.onfocus.addon.InventoryLock;
 import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.work.Hands;
+import dev.onfocus.addon.hud.ModuleStatus;
 import meteordevelopment.meteorclient.events.entity.player.ItemUseCrosshairTargetEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -42,7 +44,7 @@ import java.util.function.BiPredicate;
  * food isn't always-edible), doesn't interrupt a bite halfway, and gives up the moment you scroll
  * to another slot yourself.
  */
-public class AutoEat extends Module {
+public class AutoEat extends Module implements ModuleStatus.Source {
     @SuppressWarnings("unchecked")
     private static final Class<? extends Module>[] AURAS = new Class[]{KillAura.class, CrystalAura.class, AnchorAura.class, BedAura.class};
 
@@ -171,7 +173,7 @@ public class AutoEat extends Module {
     private boolean pausedBaritone;
 
     public AutoEat() {
-        super(OnFocusAddon.CATEGORY, "auto-eat-plus", "Eats food from your list when health or hunger is low, pulling it from the inventory if needed, then switches back to what you were holding.");
+        super(OnFocusAddon.SURVIVAL, "auto-eat-plus", "Eats food from your list when health or hunger is low, pulling it from the inventory if needed, then switches back to what you were holding.");
     }
 
     @Override
@@ -190,7 +192,7 @@ public class AutoEat extends Module {
         if (swapSource == -1) return;
 
         // Nothing runs after this, so the pull can't wait for the container to close.
-        if (canClickInventory()) {
+        if (Hands.canClickInventory()) {
             undoPull();
         } else {
             warning("Couldn't put the food back (a container is open) - it's in hotbar slot %d, your original item is in slot %d.", swapHotbar + 1, swapSource + 1);
@@ -226,6 +228,16 @@ public class AutoEat extends Module {
         if (eating && mc.player != null) setPressed(true);
     }
 
+    /** Pulled food is to go back once the container on screen is closed: nothing can wait for that. */
+    public boolean waitsForContainer() {
+        return !eating && swapSource != -1 && mc.player != null && mc.player.currentScreenHandler != mc.player.playerScreenHandler;
+    }
+
+    @Override
+    public ModuleStatus status() {
+        return eating ? ModuleStatus.of("eating") : null;
+    }
+
     /** Eating, or still holding pulled food that has to go back - other modules shouldn't move items now. */
     public boolean isBusy() {
         return eating || swapSource != -1;
@@ -242,7 +254,7 @@ public class AutoEat extends Module {
 
         // Pull swap left over from a session that ended while a container was open.
         if (swapSource != -1) {
-            if (canClickInventory()) undoPull();
+            if (Hands.canClickInventory()) undoPull();
             return;
         }
 
@@ -298,7 +310,7 @@ public class AutoEat extends Module {
         if (!canEat(mc.player.getStackInHand(hand))) {
             // Stack ran out, or the food can't be eaten right now - put the pull back and look again.
             if (swapSource != -1) {
-                if (!canClickInventory()) return;
+                if (!Hands.canClickInventory()) return;
                 undoPull();
             }
 
@@ -330,7 +342,7 @@ public class AutoEat extends Module {
             if (slot > 8) {
                 // Main inventory: swap it into the pull slot. Inventory clicks need the player's own
                 // screen handler - if a container is somehow open, try again next tick.
-                if (!canClickInventory()) return;
+                if (!Hands.canClickInventory()) return;
                 int hotbar = pullSlot.get() - 1;
                 InvUtils.quickSwap().fromId(hotbar).to(slot);
                 swapHotbar = hotbar;
@@ -364,7 +376,7 @@ public class AutoEat extends Module {
         setPressed(Input.isPressed(mc.options.useKey));
 
         // If a container is open the pull is undone on a later tick, once it's closed.
-        if (swapSource != -1 && canClickInventory()) undoPull();
+        if (swapSource != -1 && Hands.canClickInventory()) undoPull();
         if (reselect && prevSlot != -1 && hand == Hand.MAIN_HAND) InvUtils.swap(prevSlot, false);
 
         eating = false;
@@ -379,11 +391,6 @@ public class AutoEat extends Module {
         InvUtils.quickSwap().fromId(swapHotbar).to(swapSource);
         swapHotbar = -1;
         swapSource = -1;
-    }
-
-    /** Inventory clicks need the player's own screen handler, and nothing of the player's on the cursor in the open inventory. */
-    private boolean canClickInventory() {
-        return mc.player.currentScreenHandler == mc.player.playerScreenHandler && mc.player.playerScreenHandler.getCursorStack().isEmpty();
     }
 
     private boolean screenAllowsEating() {
@@ -410,7 +417,7 @@ public class AutoEat extends Module {
             }
         }
 
-        if (!pullFromInventory.get() || !canClickInventory() || (best != -1 && preferHotbar.get())) return best;
+        if (!pullFromInventory.get() || !Hands.canClickInventory() || (best != -1 && preferHotbar.get())) return best;
 
         for (int i = 9; i < 36; i++) {
             ItemStack stack = mc.player.getInventory().getStack(i);

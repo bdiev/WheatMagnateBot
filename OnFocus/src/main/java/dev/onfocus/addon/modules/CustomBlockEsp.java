@@ -242,7 +242,7 @@ public class CustomBlockEsp extends Module {
     private int pruneTimer;
 
     public CustomBlockEsp() {
-        super(OnFocusAddon.CATEGORY, "custom-block-esp", "Highlights and tracers selected blocks through walls, with a built-in sound alert.");
+        super(OnFocusAddon.MISC, "custom-block-esp", "Highlights and tracers selected blocks through walls, with a built-in sound alert.");
     }
 
     @Override

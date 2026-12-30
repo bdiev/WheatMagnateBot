@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -141,7 +142,7 @@ public class AutoStripper extends Module {
     private int verifyTicksLeft;
 
     public AutoStripper() {
-        super(OnFocusAddon.CATEGORY, "auto-stripper", "Right-click a tree to automatically strip every log in it with an axe from your hotbar.");
+        super(OnFocusAddon.WORK, "auto-stripper", "Right-click a tree to automatically strip every log in it with an axe from your hotbar.");
     }
 
     private void report(String fmt, Object... args) {
@@ -399,6 +400,7 @@ public class AutoStripper extends Module {
             return;
         }
 
+        if (!InventoryLock.claim(this, InventoryLock.WORK)) return; // another module is using the inventory
         if (!InvUtils.swap(axe.slot(), true)) return;
 
         pendingStripPos = pos;

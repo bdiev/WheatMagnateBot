@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.entity.player.InteractBlockEvent;
@@ -159,6 +160,8 @@ public class SetShulker extends Module {
     private int settle;
     /** Armor taken off for packing: inventory index it's in now -> armor index it came from. */
     private final Map<Integer, Integer> stripped = new LinkedHashMap<>();
+    /** The pieces themselves, by where they are worn. */
+    private final Map<Integer, ItemStack> strippedItems = new HashMap<>();
     /** A packing or unpacking that closed the shulker to reach the armor, and goes on once it's open again. */
     private enum Resume { NONE, PACK, UNPACK }
     private Resume resume = Resume.NONE;
@@ -174,7 +177,7 @@ public class SetShulker extends Module {
     private int loggedSyncId = Integer.MIN_VALUE;
 
     public SetShulker() {
-        super(OnFocusAddon.CATEGORY, "set-shulker", "Gear shulker: place (or open) a shulker named \"Set\" and everything you carry is packed into it, armor first; place it again and everything goes back where it was.");
+        super(OnFocusAddon.SURVIVAL, "set-shulker", "Gear shulker: place (or open) a shulker named \"Set\" and everything you carry is packed into it, armor first; place it again and everything goes back where it was.");
     }
 
     /** Always on: a toggle only ever turns it on. */
@@ -428,6 +431,7 @@ public class SetShulker extends Module {
             wholeInventory.get(), hideScreen.get(), closeWhenDone.get(), delay.get());
         log("  %s", inventorySnapshot());
         log("  %s", shulkerSnapshot(handler));
+        findStripped();
         if (resume != Resume.NONE && !name.equals(workingOn)) {
             log("Different shulker than the one being worked on ('%s'): dropping the %s in progress", workingOn, resume);
             // A different shulker than the one being worked on: what was started there is dropped
@@ -570,13 +574,15 @@ public class SetShulker extends Module {
             log("Take off %d: nothing worn there", armor);
             return;
         }
-        int free = freeSlot(Set.of());
+        // On a high ping a slot just filled may look empty again for a moment: never the same one twice
+        int free = freeSlot(stripped.keySet());
         if (free < 0) {
             log("Take off %d (%s): no free inventory slot", armor, describe(inv(armor)));
             return;
         }
         ScreenHandler handler = mc.player.playerScreenHandler;
         String item = describe(inv(armor));
+        strippedItems.put(armor, inv(armor).copy());
         click(handler, armorSlotId(armor), 0, SlotActionType.PICKUP);
         // Curse of Binding: the server won't let it come off
         if (handler.getCursorStack().isEmpty()) {
@@ -586,6 +592,34 @@ public class SetShulker extends Module {
         click(handler, playerSlotId(handler, free), 0, SlotActionType.PICKUP);
         stripped.put(free, armor);
         log("Took off %d (%s) into slot %d; cursor now %s", armor, item, free, describe(handler.getCursorStack()));
+    }
+
+    /**
+     * The armor taken off, looked up where it really is: opening a container brings every slot from the
+     * server, and what was guessed before that may have been wrong on a high ping. A piece that is still
+     * worn after all is no longer counted as taken off.
+     */
+    private void findStripped() {
+        if (stripped.isEmpty()) return;
+        Map<Integer, Integer> real = new LinkedHashMap<>();
+        List<Map.Entry<Integer, Integer>> lost = new ArrayList<>();
+        for (Map.Entry<Integer, Integer> e : stripped.entrySet()) {
+            ItemStack piece = strippedItems.get(e.getValue());
+            if (piece == null || ItemStack.areItemsAndComponentsEqual(inv(e.getKey()), piece)) real.put(e.getKey(), e.getValue());
+            else lost.add(e);
+        }
+        for (Map.Entry<Integer, Integer> e : lost) {
+            ItemStack piece = strippedItems.get(e.getValue());
+            if (ItemStack.areItemsAndComponentsEqual(inv(e.getValue()), piece)) continue;
+            for (int i = 0; i < 36; i++) {
+                if (real.containsKey(i) || !ItemStack.areItemsAndComponentsEqual(inv(i), piece)) continue;
+                real.put(i, e.getValue());
+                break;
+            }
+        }
+        if (!lost.isEmpty()) log("The armor taken off isn't where it was put: %s, really %s", stripped, real);
+        stripped.clear();
+        stripped.putAll(real);
     }
 
     /** Moves an item into the first free shulker slot from {@code start} on, remembering where it came from. */
@@ -892,6 +926,7 @@ public class SetShulker extends Module {
     }
 
     private void click(ScreenHandler handler, int slotId, int button, SlotActionType action) {
+        InventoryLock.claim(this, InventoryLock.GEAR); // the others wait out the tick; its own steps never stop halfway
         mc.interactionManager.clickSlot(handler.syncId, slotId, button, action, mc.player);
     }
 

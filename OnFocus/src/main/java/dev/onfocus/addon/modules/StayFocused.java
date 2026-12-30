@@ -11,6 +11,6 @@ import meteordevelopment.meteorclient.systems.modules.Module;
  */
 public class StayFocused extends Module {
     public StayFocused() {
-        super(OnFocusAddon.CATEGORY, "stay-focused", "Makes Minecraft act as if the window is always focused, even after alt-tabbing away.");
+        super(OnFocusAddon.MISC, "stay-focused", "Makes Minecraft act as if the window is always focused, even after alt-tabbing away.");
     }
 }

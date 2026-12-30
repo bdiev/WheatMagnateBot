@@ -304,7 +304,7 @@ public class AutoTotem extends Module {
     private boolean offBySetShulker;
 
     public AutoTotem() {
-        super(OnFocusAddon.CATEGORY, "auto-totem+", "Keeps a totem in your offhand, always or only when in danger. Follows Set Shulker: off when it packs your gear, back on when it unpacks it.");
+        super(OnFocusAddon.SURVIVAL, "auto-totem+", "Keeps a totem in your offhand, always or only when in danger. Follows Set Shulker: off when it packs your gear, back on when it unpacks it.");
     }
 
     private boolean smart() {
@@ -410,6 +410,9 @@ public class AutoTotem extends Module {
             if (left > 0) warning("Totem popped (%d this session) - (highlight)%d(default) left.", pops, left);
             else error("Totem popped - that was the last one!");
         }
+        if (left == 0 && lowWarning.get() <= 0) { // otherwise the low warning tells it
+            Notices.danger(this, "That was the last totem!");
+        }
         if (popSound.get()) sound(1f);
     }
 
@@ -425,6 +428,7 @@ public class AutoTotem extends Module {
         warnedLow = true;
         if (count == 0) error("No totems left!");
         else warning("Only (highlight)%d(default) totems left.", count);
+        Notices.danger(this, count == 0 ? "No totems left!" : "Only " + count + " totems left.");
         sound(0.5f);
     }
 

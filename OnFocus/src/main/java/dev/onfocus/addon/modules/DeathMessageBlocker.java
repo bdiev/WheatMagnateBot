@@ -87,7 +87,7 @@ public class DeathMessageBlocker extends Module {
     );
 
     public DeathMessageBlocker() {
-        super(OnFocusAddon.CATEGORY, "death-message-blocker", "Hides death messages for chosen players from chat.");
+        super(OnFocusAddon.MISC, "death-message-blocker", "Hides death messages for chosen players from chat.");
     }
 
     @EventHandler

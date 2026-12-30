@@ -1,6 +1,8 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
@@ -70,7 +72,7 @@ import java.util.List;
  * out of a bundle and hadn't put away yet, which it picks up loose from the inventory, loose-maps
  * or not. A server hands an item left on the cursor back into the inventory on leaving.
  */
-public class MapArtSorter extends Module {
+public class MapArtSorter extends Module implements ModuleStatus.Source {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
     private final Setting<Item> uniqueBundle = sgGeneral.add(new ItemSetting.Builder()
@@ -160,7 +162,7 @@ public class MapArtSorter extends Module {
     private long ticks;
 
     public MapArtSorter() {
-        super(OnFocusAddon.CATEGORY, "map-art-sorter", "Sorts maps from bundles: one copy of every map into the unique bundles, every other copy into the duplicate bundles.");
+        super(OnFocusAddon.MAPS, "map-art-sorter", "Sorts maps from bundles: one copy of every map into the unique bundles, every other copy into the duplicate bundles.");
     }
 
     @Override
@@ -248,6 +250,7 @@ public class MapArtSorter extends Module {
 
         if (waitForServer.get() && (ticks - lastClick < roundTripTicks() || ticks - lastSlots < QUIET_TICKS)) return;
 
+        if (!InventoryLock.available(this, InventoryLock.WORK)) return; // another module is using the inventory: next tick
         clicks = 0;
         int budget = waitForServer.get() ? 1 : clicksPerTick.get();
         while (running && clicks < budget) {
@@ -583,6 +586,7 @@ public class MapArtSorter extends Module {
     }
 
     private void click(int slot, int button) {
+        InventoryLock.claim(this, InventoryLock.WORK);
         mc.interactionManager.clickSlot(handler.syncId, slot, button, SlotActionType.PICKUP, mc.player);
         clicks++;
         lastClick = ticks;
@@ -590,6 +594,12 @@ public class MapArtSorter extends Module {
 
     private ItemStack stack(int slot) {
         return handler.getSlot(slot).getStack();
+    }
+
+    @Override
+    public ModuleStatus status() {
+        if (waiting) return new ModuleStatus(seen.size() + " unique · " + duplicateCount + " doubles", -1, "open the chest with the map bundles");
+        return running ? ModuleStatus.of(seen.size() + " unique · " + duplicateCount + " doubles") : null;
     }
 
     @Override

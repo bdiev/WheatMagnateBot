@@ -70,7 +70,7 @@ public class AutoSignDate extends Module {
     );
 
     public AutoSignDate() {
-        super(OnFocusAddon.CATEGORY, "auto-sign-date",
+        super(OnFocusAddon.WORK, "auto-sign-date",
             "Writes placed signs with remembered text and today's date on line 4. Hold Shift while placing to write one by hand.");
     }
 

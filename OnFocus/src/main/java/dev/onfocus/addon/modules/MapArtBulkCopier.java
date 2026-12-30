@@ -1,6 +1,8 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
@@ -73,7 +75,7 @@ import java.util.function.Predicate;
  * or room only makes it wait and try again; a state it can't make sense of stops it until it's
  * turned on again.
  */
-public class MapArtBulkCopier extends Module {
+public class MapArtBulkCopier extends Module implements ModuleStatus.Source {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgStorage = settings.createGroup("Storage");
 
@@ -279,7 +281,7 @@ public class MapArtBulkCopier extends Module {
     private int copiesMade;
 
     public MapArtBulkCopier() {
-        super(OnFocusAddon.CATEGORY, "map-art-bulk-copier", "Copies every map from a chest of map art bundles into bundles of copies, with a work chest and storages for empty maps, empty bundles and the copies.");
+        super(OnFocusAddon.MAPS, "map-art-bulk-copier", "Copies every map from a chest of map art bundles into bundles of copies, with a work chest and storages for empty maps, empty bundles and the copies.");
     }
 
     private List<Setting<BlockPos>> storages() {
@@ -424,6 +426,10 @@ public class MapArtBulkCopier extends Module {
             lastSlots = ticks;
         }
         if (ticks < retryAt) return;
+        if (!InventoryLock.available(this, InventoryLock.WORK)) {
+            ticks--; // another module is using the inventory: the timeouts wait too
+            return;
+        }
         if (waitForServer.get() && (ticks - lastClick < roundTripTicks() || ticks - lastSlots < QUIET_TICKS)) return;
 
         if (recovering) {
@@ -1367,7 +1373,10 @@ public class MapArtBulkCopier extends Module {
 
     /** Drops the work queued, waits a while and plans again, saying why once. */
     private void waitFor(String reason) {
-        if (!reason.equals(waitReason)) warning(reason);
+        if (!reason.equals(waitReason)) {
+            warning(reason);
+            Notices.stuck(this, reason);
+        }
         waitReason = reason;
         retryAt = ticks + RETRY_TICKS;
         steps.clear();
@@ -1381,6 +1390,7 @@ public class MapArtBulkCopier extends Module {
     /** Stops working but stays on: turning it on again carries on from what's there. */
     private void halt(String reason) {
         error(reason);
+        Notices.stuck(this, reason);
         OnFocusAddon.LOG.warn("[MapArtBulkCopier] Stopped: {} Inventory: {}", reason, describeInventory());
         steps.clear();
         running = false;
@@ -1393,6 +1403,7 @@ public class MapArtBulkCopier extends Module {
     private void finish() {
         running = false;
         info("Done in (highlight)%s(default) - %d map(s) copied.", duration(), copiesMade);
+        Notices.done(this, copiesMade + " map(s) copied in " + duration() + ".");
         copied.clear();
         jobs.clear();
         finishing = false;
@@ -1446,6 +1457,7 @@ public class MapArtBulkCopier extends Module {
     }
 
     private void click(int id, int button, SlotActionType action) {
+        InventoryLock.claim(this, InventoryLock.WORK);
         mc.interactionManager.clickSlot(mc.player.currentScreenHandler.syncId, id, button, action, mc.player);
         clicks++;
         tripClicks++;
@@ -1541,6 +1553,13 @@ public class MapArtBulkCopier extends Module {
         BundleContentsComponent contents = bundle.get(DataComponentTypes.BUNDLE_CONTENTS);
         // The builder only works on copies: nothing is changed, it just says how much would fit
         return bundle.getItem() instanceof BundleItem && contents != null && new BundleContentsComponent.Builder(contents).add(maps.copyWithCount(1)) > 0;
+    }
+
+    @Override
+    public ModuleStatus status() {
+        if (learning != -1) return new ModuleStatus("setup", -1, "open the " + storageName(learning));
+        if (!running && !halted) return null;
+        return new ModuleStatus(copied.size() + " copied", -1, halted ? "stopped, see the chat" : ticks < retryAt ? waitReason : null);
     }
 
     @Override

@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -189,7 +190,7 @@ public class RandomPath extends Module {
     private int wrongBlocks;
 
     public RandomPath() {
-        super(OnFocusAddon.CATEGORY, "random-path", "Places a weighted-random block from your mix under your feet wherever there's empty space, weaving a mixed-material path as you walk.");
+        super(OnFocusAddon.WORK, "random-path", "Places a weighted-random block from your mix under your feet wherever there's empty space, weaving a mixed-material path as you walk.");
     }
 
     private void report(String fmt, Object... args) {
@@ -422,7 +423,7 @@ public class RandomPath extends Module {
 
         if (item.getHand() == null) {
             if (!autoSwitch.get()) return Result.UNAVAILABLE;
-            if (switchedThisTick) return Result.WAITING;
+            if (switchedThisTick || !InventoryLock.claim(this, InventoryLock.WORK)) return Result.WAITING;
             InvUtils.swap(item.slot(), false);
             switchedThisTick = true;
             lastSlot = item.slot();

@@ -41,10 +41,15 @@ public final class InventoryLock {
         MeteorClient.EVENT_BUS.subscribe(INSTANCE);
     }
 
+    /** Whether a claim would go through now, without making it: for work that has to be put off as a whole. */
+    public static boolean available(Object who, int priority) {
+        if (holder != null && holder != who && holderPriority >= priority) return false;
+        return ownedTick != tick || tickOwner == who || tickPriority < priority;
+    }
+
     /** @return whether {@code who} may click or switch slots now; if so, the tick is its own */
     public static boolean claim(Object who, int priority) {
-        if (holder != null && holder != who && holderPriority >= priority) return false;
-        if (ownedTick == tick && tickOwner != who && tickPriority >= priority) return false;
+        if (!available(who, priority)) return false;
         tickOwner = who;
         tickPriority = priority;
         ownedTick = tick;
@@ -60,7 +65,7 @@ public final class InventoryLock {
         Modules modules = Modules.get();
         if (modules == null) return;
         AutoEat eat = modules.get(AutoEat.class);
-        if (eat != null && eat.isActive() && eat.isBusy()) hold(eat, FOOD);
+        if (eat != null && eat.isActive() && eat.isBusy() && !eat.waitsForContainer()) hold(eat, FOOD);
         SetShulker shulker = modules.get(SetShulker.class);
         if (shulker != null && shulker.isActive() && shulker.busy()) hold(shulker, GEAR);
     }

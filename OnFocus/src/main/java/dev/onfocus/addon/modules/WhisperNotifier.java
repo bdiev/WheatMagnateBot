@@ -55,7 +55,7 @@ public class WhisperNotifier extends Module {
     );
 
     public WhisperNotifier() {
-        super(OnFocusAddon.CATEGORY, "whisper-notifier", "Plays a sound when someone whispers to you.");
+        super(OnFocusAddon.MISC, "whisper-notifier", "Plays a sound when someone whispers to you.");
     }
 
     @EventHandler

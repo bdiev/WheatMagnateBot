@@ -2,7 +2,11 @@ package dev.onfocus.addon.modules;
 
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.work.Walker;
+import dev.onfocus.addon.work.Hands;
+import dev.onfocus.addon.hud.ModuleStatus;
 import dev.onfocus.addon.sponge.SpongeField;
+import dev.onfocus.addon.ui.Theme;
 import meteordevelopment.meteorclient.events.entity.player.SendMovementPacketsEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -23,8 +27,6 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.FluidDrainable;
 import net.minecraft.block.ShapeContext;
-import net.minecraft.client.gui.screen.ingame.HandledScreen;
-import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.fluid.FluidState;
@@ -60,7 +62,7 @@ import java.util.Set;
  * The client doesn't know what a sponge takes until the server says so. Till then the water it should
  * take counts as gone, so the next sponge is placed for what is left, not for the same water.
  */
-public class AutoSponge extends Module {
+public class AutoSponge extends Module implements ModuleStatus.Source {
     private static final double[] FACE_SAMPLES = {0, -0.3, 0.3};
     /** Looks tried in one search: most spots behind a wall can't be seen from any side. */
     private static final int MAX_TRACES = 600;
@@ -80,8 +82,8 @@ public class AutoSponge extends Module {
     private static final int WALK_LIMIT = 100;
     /** Ticks without movement keys before the module walks by itself. */
     private static final int STILL_TICKS = 20;
-    private static final Color SIDE_COLOR = new Color(255, 230, 80, 30);
-    private static final Color LINE_COLOR = new Color(255, 230, 80, 255);
+    private static final Color SIDE_COLOR = Theme.color(Theme.ACCENT, 30);
+    private static final Color LINE_COLOR = Theme.color(Theme.ACCENT);
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgCollect = settings.createGroup("Collecting");
@@ -127,7 +129,8 @@ public class AutoSponge extends Module {
     private final Set<Integer> unreachable = new HashSet<>();
     private BlockPos mining;
     private int miningTicks;
-    private boolean moreToPlace, walking;
+    private final Walker walker = new Walker();
+    private boolean moreToPlace;
     private long nextCollect, stillSince, walkSince;
     private ItemEntity walkTarget;
     private ClientWorld world;
@@ -138,7 +141,7 @@ public class AutoSponge extends Module {
     private String idleReason;
 
     public AutoSponge() {
-        super(OnFocusAddon.CATEGORY, "auto-sponge", "Dries water out: places sponges within reach where they remove the most water, then collects them.");
+        super(OnFocusAddon.WORK, "auto-sponge", "Dries water out: places sponges within reach where they remove the most water, then collects them.");
     }
 
     @Override
@@ -176,6 +179,13 @@ public class AutoSponge extends Module {
         return Integer.toString(placed);
     }
 
+    @Override
+    public ModuleStatus status() {
+        if (mc.player == null) return null;
+        String pause = Hands.pauseReason();
+        return new ModuleStatus(placed + " placed · " + Hands.count(stack -> stack.isOf(Items.SPONGE)) + " left", -1, pause != null ? pause : idleReason);
+    }
+
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.world == null || mc.player == null) return;
@@ -208,7 +218,7 @@ public class AutoSponge extends Module {
     @EventHandler(priority = EventPriority.HIGH)
     private void onMovement(SendMovementPacketsEvent.Pre event) {
         if (world == null || world != mc.world || mc.player == null) return;
-        if (!canWork()) {
+        if (!Hands.canWork()) {
             mining = null;
             stopWalking();
             return;
@@ -261,24 +271,18 @@ public class AutoSponge extends Module {
         return true;
     }
 
-    private boolean canWork() {
-        return mc.interactionManager != null && mc.getCameraEntity() == mc.player && mc.player.isAlive()
-            && !mc.player.isSpectator() && !mc.player.hasVehicle() && !mc.player.isUsingItem()
-            && mc.player.getAbilities().allowModifyWorld && !(mc.currentScreen instanceof HandledScreen)
-            && !mc.options.attackKey.isPressed() && !mc.options.useKey.isPressed();
-    }
-
     private void idle(String reason) {
         if (reason.equals(idleReason)) return;
         idleReason = reason;
         warning(reason);
+        Notices.stuck(this, reason);
     }
 
     // Placing
 
     /** Runs right after the look was sent. */
     private void place(Target target) {
-        if (!isActive() || world != mc.world || !canWork() || !mc.player.getMainHandStack().isOf(Items.SPONGE)) return;
+        if (!isActive() || world != mc.world || !Hands.canWork() || !mc.player.getMainHandStack().isOf(Items.SPONGE)) return;
         BlockHitResult hit = trace(target.yaw(), target.pitch());
         if (!target.pos().equals(landing(hit))) return;
         if (!InventoryLock.claim(this, InventoryLock.WORK)) return;
@@ -430,9 +434,7 @@ public class AutoSponge extends Module {
     }
 
     private BlockHitResult trace(float yaw, float pitch) {
-        Vec3d eye = mc.player.getEyePos();
-        Vec3d end = eye.add(Vec3d.fromPolar(pitch, yaw).multiply(reach()));
-        return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, mc.player));
+        return Hands.trace(yaw, pitch, reach(), RaycastContext.FluidHandling.NONE);
     }
 
     /** Where a block clicked on there would go, or null if the click would do something else. */
@@ -518,7 +520,7 @@ public class AutoSponge extends Module {
         }
         if (tick <= switchedAt) return;
         Rotations.rotate(look[0], look[1], 0, false, () -> {
-            if (isActive() && world == mc.world && pos.equals(mining) && canWork() && hits(look[0], look[1], pos)) BlockUtils.breakBlock(pos, true);
+            if (isActive() && world == mc.world && pos.equals(mining) && Hands.canWork() && hits(look[0], look[1], pos)) BlockUtils.breakBlock(pos, true);
         });
     }
 
@@ -546,7 +548,7 @@ public class AutoSponge extends Module {
     private void pickUp() {
         boolean keys = mc.options.backKey.isPressed() || mc.options.leftKey.isPressed() || mc.options.rightKey.isPressed() || mc.options.sneakKey.isPressed();
         // While walking these two are held by the module itself
-        if (!walking) keys |= mc.options.forwardKey.isPressed() || mc.options.jumpKey.isPressed();
+        if (!walker.walking()) keys |= mc.options.forwardKey.isPressed() || mc.options.jumpKey.isPressed();
         if (keys) stillSince = tick;
         if (!walk.get() || mc.currentScreen != null || tick - stillSince < STILL_TICKS || broken.isEmpty()) {
             stopWalking();
@@ -562,7 +564,7 @@ public class AutoSponge extends Module {
             walkTarget = drop;
             walkSince = tick;
         }
-        if (tick - walkSince >= WALK_LIMIT || !walkTo(drop)) {
+        if (tick - walkSince >= WALK_LIMIT || !walker.walkTo(drop)) {
             unreachable.add(drop.getId());
             stopWalking();
         }
@@ -586,57 +588,20 @@ public class AutoSponge extends Module {
         return false;
     }
 
-    /** Straight to the drop with the movement keys. @return false in front of lava or a deep fall */
-    private boolean walkTo(ItemEntity drop) {
-        Vec3d feet = mc.player.getPos();
-        if (drop.getPos().subtract(feet).horizontalLength() < 0.3) {
-            releaseKeys(); // the target stays, so its time still runs out
-            return true;
-        }
-        float yaw = (float) Rotations.getYaw(drop.getPos());
-        if (dangerous(BlockPos.ofFloored(feet.add(Vec3d.fromPolar(0, yaw).multiply(0.8))))) return false;
-        mc.player.setYaw(yaw);
-        mc.options.forwardKey.setPressed(true);
-        // Steps up a block, and keeps afloat in water
-        mc.options.jumpKey.setPressed(mc.player.horizontalCollision && mc.player.isOnGround() || mc.player.isTouchingWater());
-        walking = true;
-        return true;
-    }
-
-    private boolean dangerous(BlockPos ahead) {
-        if (world.getFluidState(ahead).isIn(FluidTags.LAVA)) return true;
-        for (int down = 1; down <= 3; down++) {
-            BlockPos pos = ahead.down(down);
-            if (world.getFluidState(pos).isIn(FluidTags.LAVA)) return true;
-            if (!world.getBlockState(pos).getCollisionShape(world, pos).isEmpty() || world.getFluidState(pos).isIn(FluidTags.WATER)) return false;
-        }
-        return true; // a fall of more than 2 blocks
-    }
-
     private void stopWalking() {
         walkTarget = null;
-        releaseKeys();
-    }
-
-    private void releaseKeys() {
-        if (!walking) return;
-        walking = false;
-        // Back to what the keyboard really holds
-        KeyBinding.updatePressedStates();
+        walker.stop();
     }
 
     // Items
 
-    private int find(Item item, int from, int to) {
-        for (int slot = from; slot < to; slot++) {
-            if (mc.player.getInventory().getStack(slot).isOf(item)) return slot;
-        }
-        return -1;
+    private static int find(Item item, int from, int to) {
+        return Hands.find(stack -> stack.isOf(item), from, to);
     }
 
     /** @return whether a sponge is on its way to the hotbar */
     private boolean moveToHotbar(int from) {
-        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler || !mc.player.playerScreenHandler.getCursorStack().isEmpty()) return true;
+        if (!Hands.canClickInventory()) return true;
         int to = -1;
         for (int slot = 0; slot < 9 && to < 0; slot++) if (mc.player.getInventory().getStack(slot).isEmpty()) to = slot;
         if (to < 0) to = find(Items.WET_SPONGE, 0, 9);

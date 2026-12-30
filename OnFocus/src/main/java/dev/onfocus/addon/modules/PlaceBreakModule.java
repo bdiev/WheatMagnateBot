@@ -3,6 +3,9 @@ package dev.onfocus.addon.modules;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.work.Walker;
+import dev.onfocus.addon.work.Hands;
+import dev.onfocus.addon.hud.ModuleStatus;
 import meteordevelopment.meteorclient.events.entity.player.SendMovementPacketsEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -20,10 +23,7 @@ import meteordevelopment.orbit.EventPriority;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.ShapeContext;
 import net.minecraft.block.ShulkerBoxBlock;
-import net.minecraft.client.gui.screen.ingame.HandledScreen;
-import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
-import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.BlockItem;
@@ -71,7 +71,7 @@ import java.util.function.Predicate;
  * Since 1.21 Efficiency is an attribute that the server applies a tick after the tool is in hand, so
  * the tool is taken right after placing, not right before breaking.
  */
-public abstract class PlaceBreakModule extends Module {
+public abstract class PlaceBreakModule extends Module implements ModuleStatus.Source {
     private static final double[] FACE_SAMPLES = {0.5, 0.25, 0.75};
     private static final Direction[] SUPPORT_SIDES = {Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, Direction.DOWN};
     private static final int SEARCH_INTERVAL = 10;
@@ -83,6 +83,7 @@ public abstract class PlaceBreakModule extends Module {
     private static final int MAX_SLOWDOWN = 20;
     private static final int SPEED_UP_AFTER = 20;
     private static final int RECENT_LINES = 40;
+    private static final int SPEED_SAMPLES = 20;
     /** Drops this close to the player are on their way into the inventory. */
     private static final double PENDING_RADIUS = 3;
     /** The last drops are picked up on the spot first: a fresh one merges into the pile and delays the whole pile. */
@@ -164,10 +165,12 @@ public abstract class PlaceBreakModule extends Module {
     private Vec3d collectCenter;
     private ItemEntity collectTarget;
     private long collectTargetSince;
-    private boolean walking;
+    private final Walker walker = new Walker();
     private final Set<Integer> unreachable = new HashSet<>();
 
     protected int made;
+    /** When the last ones were made, for the speed. */
+    private final ArrayDeque<Long> madeAt = new ArrayDeque<>();
     private int productAtStart;
     private int failuresInRow;
     private int goodInRow;
@@ -178,7 +181,7 @@ public abstract class PlaceBreakModule extends Module {
     private Stats stats;
 
     protected PlaceBreakModule(String name, String description, Names names) {
-        super(OnFocusAddon.CATEGORY, name, description);
+        super(OnFocusAddon.WORK, name, description);
         this.names = names;
         this.log = new ModuleLog(names.logName(), names.logTag());
 
@@ -327,6 +330,7 @@ public abstract class PlaceBreakModule extends Module {
     public void onActivate() {
         startedAt = System.nanoTime();
         made = 0;
+        madeAt.clear();
         productAtStart = mc.player == null ? 0 : count(this::isProduct);
         failuresInRow = goodInRow = slowdown = 0;
         recent.clear();
@@ -350,8 +354,27 @@ public abstract class PlaceBreakModule extends Module {
         return slowdown > 0 ? made + " (+" + slowdown + "t)" : Integer.toString(made);
     }
 
+    @Override
+    public ModuleStatus status() {
+        if (mc.player == null) return null;
+        int left = Hands.count(this::isPlaceItem);
+        String pause = finished != null ? "picking up the last " + names.product() : Hands.pauseReason();
+        if (pause == null && idleReason != null) pause = idleReason;
+        double speed = speed();
+        ModuleStatus status = ModuleStatus.of(made, made + left, pause);
+        return speed <= 0 ? status : new ModuleStatus(status.text() + String.format(Locale.ROOT, " · %.1f/s", speed), status.progress(), pause);
+    }
+
+    /** Blocks a second over the last ones, 0 once the work has stood still for a while. */
+    private double speed() {
+        if (madeAt.size() < 2) return 0;
+        double standing = (System.nanoTime() - madeAt.peekLast()) / 1e9;
+        double seconds = (madeAt.peekLast() - madeAt.peekFirst()) / 1e9;
+        return standing > 5 || seconds <= 0 ? 0 : (madeAt.size() - 1) / seconds;
+    }
+
     protected void reset() {
-        stopWalking();
+        walker.stop();
         finished = null;
         collectTarget = null;
         unreachable.clear();
@@ -523,6 +546,8 @@ public abstract class PlaceBreakModule extends Module {
                 return;
             }
             made++;
+            madeAt.addLast(System.nanoTime());
+            if (madeAt.size() > SPEED_SAMPLES) madeAt.removeFirst();
             stats.made++;
             failuresInRow = 0;
             if (slowdown > 0 && ++goodInRow >= SPEED_UP_AFTER) {
@@ -554,7 +579,10 @@ public abstract class PlaceBreakModule extends Module {
         remember("FAILED: " + reason);
         log.warn("Failed (%d in a row): %s | %s | pausing for %dt, extra delay +%dt | last actions: %s".formatted(
             failuresInRow, reason, spot == null ? "no spot" : spot.pos().toShortString(), pause, slowdown, lastActions(6)));
-        if (failuresInRow == 5) warning("The server keeps refusing: %s. Trying on slowly.", reason);
+        if (failuresInRow == 5) {
+            warning("The server keeps refusing: %s. Trying on slowly.", reason);
+            Notices.stuck(this, "The server keeps refusing: " + reason + ".");
+        }
 
         if (refusedSpot && spot != null && failuresInRow % FAILURES_PER_SPOT == 0) {
             log.info("Leaving the spot " + spot.pos().toShortString() + " for a while");
@@ -616,20 +644,8 @@ public abstract class PlaceBreakModule extends Module {
         warning(reason);
     }
 
-    protected boolean canWork() {
-        return mc.interactionManager != null && mc.getCameraEntity() == mc.player && mc.player.isAlive()
-            && !mc.player.isSpectator() && !mc.player.hasVehicle() && !mc.player.isUsingItem()
-            && mc.player.getAbilities().allowModifyWorld && screenAllowsWork()
-            && !mc.options.attackKey.isPressed() && !mc.options.useKey.isPressed();
-    }
-
-    /**
-     * The player's own inventory may stay open, but not with a stack on the cursor: it might be the
-     * tool or the last items to place, which would look like they ran out.
-     */
-    private boolean screenAllowsWork() {
-        if (mc.currentScreen instanceof InventoryScreen) return mc.player.playerScreenHandler.getCursorStack().isEmpty();
-        return !(mc.currentScreen instanceof HandledScreen);
+    protected final boolean canWork() {
+        return Hands.canWork();
     }
 
     /** Runs right after the look was sent. */
@@ -908,7 +924,7 @@ public abstract class PlaceBreakModule extends Module {
 
     protected void moveToHotbar(int from, String what) {
         if (tick < nextAction) return;
-        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler || !mc.player.playerScreenHandler.getCursorStack().isEmpty()) return;
+        if (!Hands.canClickInventory()) return;
         int to = spareHotbarSlot();
         if (to < 0) {
             stop("Free a hotbar slot for the " + what + ".");
@@ -941,20 +957,15 @@ public abstract class PlaceBreakModule extends Module {
     }
 
     protected int find(Predicate<ItemStack> filter, int from, int to) {
-        for (int slot = from; slot < to; slot++) {
-            if (filter.test(stack(slot))) return slot;
-        }
-        return -1;
+        return Hands.find(filter, from, to);
     }
 
     protected ItemStack stack(int slot) {
-        return mc.player.getInventory().getStack(slot);
+        return Hands.stack(slot);
     }
 
     protected int count(Predicate<ItemStack> filter) {
-        int count = 0;
-        for (int slot = 0; slot < 36; slot++) if (filter.test(stack(slot))) count += stack(slot).getCount();
-        return count;
+        return Hands.count(filter);
     }
 
     private void stopWithoutTool() {
@@ -964,6 +975,8 @@ public abstract class PlaceBreakModule extends Module {
     protected void stop(String reason) {
         log.info("Stopping: " + reason);
         info(reason);
+        if (made > 0) Notices.done(this, reason);
+        else Notices.stuck(this, reason);
         toggle();
     }
 
@@ -1015,46 +1028,14 @@ public abstract class PlaceBreakModule extends Module {
         } else if (tick - collectTargetSince >= COLLECT_ITEM_LIMIT) {
             log.warn("Couldn't pick up the " + names.product() + " at " + target.getBlockPos().toShortString());
             unreachable.add(target.getId());
-            stopWalking();
+            walker.stop();
             return;
         }
-        if (!walkTo(target)) {
+        if (!walker.walkTo(target)) {
             log.info("No safe straight way to the " + names.product() + " at " + target.getBlockPos().toShortString());
             unreachable.add(target.getId());
-            stopWalking();
+            walker.stop();
         }
-    }
-
-    /**
-     * Walks straight to the drop with the movement keys. Nothing is ever broken, unlike with a pathfinder:
-     * it gives up in front of a drop of more than 2 blocks or lava, and a wall it can't jump over runs
-     * out the time for the drop.
-     */
-    private boolean walkTo(ItemEntity target) {
-        Vec3d feet = mc.player.getPos();
-        if (target.getPos().subtract(feet).horizontalLength() < 0.3) {
-            stopWalking();
-            return true;
-        }
-        float yaw = (float) Rotations.getYaw(target.getPos());
-        BlockPos ahead = BlockPos.ofFloored(feet.add(Vec3d.fromPolar(0, yaw).multiply(0.8)));
-        if (dangerous(ahead)) return false;
-        mc.player.setYaw(yaw);
-        mc.options.forwardKey.setPressed(true);
-        // Steps up a block, and keeps afloat in water
-        mc.options.jumpKey.setPressed(mc.player.horizontalCollision && mc.player.isOnGround() || mc.player.isTouchingWater());
-        walking = true;
-        return true;
-    }
-
-    private boolean dangerous(BlockPos ahead) {
-        if (world.getFluidState(ahead).isIn(FluidTags.LAVA)) return true;
-        for (int down = 1; down <= 3; down++) {
-            BlockPos pos = ahead.down(down);
-            if (world.getFluidState(pos).isIn(FluidTags.LAVA)) return true;
-            if (!world.getBlockState(pos).getCollisionShape(world, pos).isEmpty() || world.getFluidState(pos).isIn(FluidTags.WATER)) return false;
-        }
-        return true; // a fall of more than 2 blocks
     }
 
     /** Keeps to the same drop until it is picked up or given up. */
@@ -1073,13 +1054,6 @@ public abstract class PlaceBreakModule extends Module {
             collected, made, names.verb(), Math.max(0, made - collected), lying, lying > 0 ? ": " + problem : ""));
         if (lying > 0) warning("%d %s are left on the ground: %s.", lying, names.product(), problem);
         stop(finished);
-    }
-
-    private void stopWalking() {
-        if (!walking) return;
-        walking = false;
-        // Back to what the keyboard really holds
-        KeyBinding.updatePressedStates();
     }
 
     // The spot
@@ -1198,9 +1172,7 @@ public abstract class PlaceBreakModule extends Module {
     }
 
     protected BlockHitResult trace(Aim aim, RaycastContext.FluidHandling fluids) {
-        Vec3d eye = mc.player.getEyePos();
-        Vec3d end = eye.add(Vec3d.fromPolar(aim.pitch(), aim.yaw()).multiply(reach()));
-        return world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, fluids, mc.player));
+        return Hands.trace(aim.yaw(), aim.pitch(), reach(), fluids);
     }
 
     // Logging

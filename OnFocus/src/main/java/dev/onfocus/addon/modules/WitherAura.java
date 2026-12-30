@@ -3,6 +3,7 @@ package dev.onfocus.addon.modules;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.ModuleStatus;
 import dev.onfocus.addon.wither.SupportField;
 import dev.onfocus.addon.wither.WitherBlast;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
@@ -73,7 +74,7 @@ import java.util.UUID;
  * the ground, with nothing to build a pillar on, it tries obsidian in mid-air. Against a wither at our own
  * level it first puts obsidian between it and us, which stops both the crystals' blasts and the skulls.
  */
-public class WitherAura extends Module {
+public class WitherAura extends Module implements ModuleStatus.Source {
     public enum AirPlace { Never, NoGround, Always }
 
     /** What half a heart of our own costs in wither health. */
@@ -392,7 +393,7 @@ public class WitherAura extends Module {
     private int airRefusals;
 
     public WitherAura() {
-        super(OnFocusAddon.CATEGORY, "wither-aura", "Kills withers nearby with end crystals on obsidian it places itself, or with a sword, and shows where they are.");
+        super(OnFocusAddon.SURVIVAL, "wither-aura", "Kills withers nearby with end crystals on obsidian it places itself, or with a sword, and shows where they are.");
     }
 
     @Override
@@ -430,6 +431,11 @@ public class WitherAura extends Module {
         nextPlace = 0;
         nextWarning = 0;
         setTarget(null);
+    }
+
+    @Override
+    public ModuleStatus status() {
+        return target == null ? null : new ModuleStatus(Math.round(target.getHealth()) + " HP", target.getHealth() / target.getMaxHealth(), pauseReason);
     }
 
     @Override

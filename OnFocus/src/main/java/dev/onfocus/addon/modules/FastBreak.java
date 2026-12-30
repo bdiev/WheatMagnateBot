@@ -386,7 +386,7 @@ public class FastBreak extends Module {
     private final Color lineColor = new Color();
 
     public FastBreak() {
-        super(OnFocusAddon.CATEGORY, "fast-break", "Break blocks faster.");
+        super(OnFocusAddon.WORK, "fast-break", "Break blocks faster.");
 
         general.add(new KeybindSetting.Builder()
             .name("abort")
