@@ -71,7 +71,8 @@ dependencies {
     modCompileOnly("maven.modrinth:bEpr0Arc:Z7jnVo9V") { isTransitive = false }
     modCompileOnly("maven.modrinth:GcWjdA9I:ifi4uRpL") { isTransitive = false }
 
-    // Chest Tracker (compile-only: an optional mixin fixes its crash on rejoining a server)
+    // Chest Tracker (compile-only: an optional mixin fixes its crash on rejoining a server, and Book Buyer
+    // asks it which barrels are not full when it is installed)
     modCompileOnly("maven.modrinth:ni4SrKmq:b7fm4GOU") { isTransitive = false }
 
     // Xaero's World Map (compile-only: the "Explore" right-click option is injected by an

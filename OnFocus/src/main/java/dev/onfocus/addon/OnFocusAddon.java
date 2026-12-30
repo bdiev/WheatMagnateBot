@@ -28,6 +28,7 @@ import dev.onfocus.addon.modules.MapPainter;
 import dev.onfocus.addon.modules.MapPreview;
 import dev.onfocus.addon.modules.MudMixer;
 import dev.onfocus.addon.modules.NametagZones;
+import dev.onfocus.addon.modules.BookBuyer;
 import dev.onfocus.addon.modules.BotHandoff;
 import dev.onfocus.addon.modules.PearlLoad;
 import dev.onfocus.addon.modules.RandomPath;
@@ -65,6 +66,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new TrailExplorer());
         Modules.get().add(new WhisperNotifier());
         Modules.get().add(new PearlLoad());
+        Modules.get().add(new BookBuyer());
         Modules.get().add(new AutoMend());
         Modules.get().add(new AutoEat());
         Modules.get().add(new JoinLeaveMessages());
