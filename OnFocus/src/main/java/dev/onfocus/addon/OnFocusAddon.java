@@ -11,6 +11,7 @@ import dev.onfocus.addon.modules.AreaExplorer;
 import dev.onfocus.addon.modules.AutoEat;
 import dev.onfocus.addon.modules.AutoMend;
 import dev.onfocus.addon.modules.AutoSignDate;
+import dev.onfocus.addon.modules.AutoSponge;
 import dev.onfocus.addon.modules.AutoStripper;
 import dev.onfocus.addon.modules.AutoTotem;
 import dev.onfocus.addon.modules.CustomBlockEsp;
@@ -82,6 +83,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new MapPainter());
         Modules.get().add(new SchematicPrinter());
         Modules.get().add(new SpongeDryer());
+        Modules.get().add(new AutoSponge());
         Modules.get().add(new ConcreteMixer());
         Modules.get().add(new MudMixer());
         Modules.get().add(new FastBreak());
