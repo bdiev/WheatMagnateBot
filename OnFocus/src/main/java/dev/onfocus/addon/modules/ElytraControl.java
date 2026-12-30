@@ -752,6 +752,15 @@ public class ElytraControl extends Module {
             }
         }
 
+        // Wither Aura on: hover beside a wither flown at rather than shoot past it
+        if (len > 0) {
+            double limit = Modules.get().get(WitherAura.class).flightLimit(dx / len, dz / len);
+            if (limit < speed) {
+                speed = limit;
+                slowed = true;
+            }
+        }
+
         double targetX = len > 0 ? dx / len * speed : 0, targetZ = len > 0 ? dz / len * speed : 0;
         // Full speed reached in acceleration-time seconds
         double step = acceleration.get() > 0 ? speed() / 20 / (acceleration.get() * 20) : 0;

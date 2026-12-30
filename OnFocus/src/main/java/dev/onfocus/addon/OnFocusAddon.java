@@ -40,6 +40,7 @@ import dev.onfocus.addon.modules.ConcreteMixer;
 import dev.onfocus.addon.modules.StayFocused;
 import dev.onfocus.addon.modules.TrailExplorer;
 import dev.onfocus.addon.modules.WhisperNotifier;
+import dev.onfocus.addon.modules.WitherAura;
 import dev.onfocus.addon.settings.OrderedItemListSetting;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.commands.Commands;
@@ -90,6 +91,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new HudHider());
         Modules.get().add(new NametagZones());
         Modules.get().add(new AutoTotem());
+        Modules.get().add(new WitherAura());
         // Always on: its toggle only turns it on, so a saved "off" can't turn it off either
         SetShulker setShulker = new SetShulker();
         Modules.get().add(setShulker);

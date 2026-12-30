@@ -16,11 +16,13 @@ import dev.onfocus.addon.xaero.XaeroMapFolders;
 import dev.onfocus.addon.xaero.XaeroRegionMerge;
 import dev.onfocus.addon.auth.MicrosoftLoginStoreRegression;
 import dev.onfocus.addon.sponge.SpongeFieldRegression;
+import dev.onfocus.addon.wither.WitherRegression;
 
 /** Dependency-free behavioral regressions, run by Gradle check. */
 public final class ExplorerRegressionTest {
     public static void main(String[] args) throws Exception {
         SpongeFieldRegression.run();
+        WitherRegression.run();
         waypointArrival();
         emergencyNorthExit();
         safetyRetry();
