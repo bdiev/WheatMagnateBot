@@ -5,6 +5,7 @@ import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.baritone.BaritoneFlight;
 import dev.onfocus.addon.baritone.RouteFollower;
+import dev.onfocus.addon.work.ChestSwap;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -196,6 +197,13 @@ public class ElytraControl extends Module implements Readiness {
     private final Setting<Boolean> autoOpen = sgGeneral.add(new BoolSetting.Builder()
         .name("auto-open")
         .description("Opens the elytra by itself when you're falling - jump off something and it takes over.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> chestplateSwap = sgGeneral.add(new BoolSetting.Builder()
+        .name("chestplate-swap")
+        .description("Puts on an elytra from your inventory when turned on, and your best chestplate when turned off - in the air once you've landed.")
         .defaultValue(true)
         .build()
     );
@@ -404,6 +412,8 @@ public class ElytraControl extends Module implements Readiness {
     /** The packet boost set on Meteor's timer now, 1 when we have none there. */
     private double boost = Timer.OFF;
 
+    private final ChestSwap chestSwap = new ChestSwap(() -> warning("No working elytra to put on."));
+
     /** Flies Baritone's elytra route. */
     private final RouteFollower follower = new RouteFollower();
     private int routeWaitTicks;
@@ -515,12 +525,15 @@ public class ElytraControl extends Module implements Readiness {
         int left = chest.getMaxDamage() - chest.getDamage();
         return List.of(
             worn && left <= 60 ? new Check(Level.WARNING, "The elytra is nearly worn out: " + left + " durability left")
+                : !worn && chestplateSwap.get() && ChestSwap.hasElytra() ? new Check(Level.OK, "Elytra in the inventory, goes on by itself")
                 : Check.need(worn, "Elytra on, " + left + " durability left", "No working elytra on"),
             Check.better(durabilitySaver.get(), "Durability saver on: flying wears nothing", "Durability saver off: flying wears the elytra"));
     }
 
     @Override
     public void onActivate() {
+        if (chestplateSwap.get()) chestSwap.wantElytra();
+        else chestSwap.forget();
         serverGliding = mc.player != null && mc.player.isGliding();
         glideTicks = closedFor = noGlideTicks = airTicks = reopenCooldown = 0;
         sinceSent = 1000;
@@ -585,6 +598,9 @@ public class ElytraControl extends Module implements Readiness {
 
     @Override
     public void onDeactivate() {
+        // Also when leaving the server: joining again with the module still on asks for the elytra instead
+        if (chestplateSwap.get()) chestSwap.wantChestplate();
+        else chestSwap.forget();
         stopExplorerClimb();
         setBoost(Timer.OFF);
         // Switched off in the gap of a durability reset: don't leave the elytra closed on the server

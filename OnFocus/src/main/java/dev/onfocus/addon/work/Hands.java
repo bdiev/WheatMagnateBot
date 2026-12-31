@@ -3,6 +3,7 @@ package dev.onfocus.addon.work;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.item.ItemStack;
+import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
@@ -13,6 +14,9 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 /** What every module that places, breaks and moves items asks: may it work now, where is an item, what does a look hit. */
 public final class Hands {
+    /** The chest armor slot in the player's own screen handler. */
+    private static final int CHEST_SLOT_ID = 6;
+
     private Hands() {}
 
     public static boolean canWork() {
@@ -38,6 +42,23 @@ public final class Hands {
     /** Clicks in the inventory need its own handler open, and nothing on the cursor. */
     public static boolean canClickInventory() {
         return mc.player.currentScreenHandler == mc.player.playerScreenHandler && mc.player.playerScreenHandler.getCursorStack().isEmpty();
+    }
+
+    /**
+     * Puts the item of an inventory slot on the chest, what was worn goes to that slot. Swaps through the hotbar, never
+     * through the cursor: a click going wrong with the inventory closed would leave an item on an invisible cursor. Needs
+     * {@link #canClickInventory}.
+     */
+    public static void wearOnChest(int slot) {
+        // Not through the held slot: an item being used there would be interrupted
+        int hotbar = slot < 9 ? slot : (mc.player.getInventory().selectedSlot + 1) % 9;
+        if (slot >= 9) swap(slot, hotbar);
+        swap(CHEST_SLOT_ID, hotbar);
+        if (slot >= 9) swap(slot, hotbar);
+    }
+
+    private static void swap(int slotId, int hotbar) {
+        mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, slotId, hotbar, SlotActionType.SWAP, mc.player);
     }
 
     public static ItemStack stack(int slot) {
