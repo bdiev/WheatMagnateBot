@@ -303,12 +303,12 @@ public class ElytraKeeper extends Module {
         if (!warnedEmpty && secondsLeft <= 0) {
             warnedEmpty = true;
             error("Elytra is worn out and there's no spare - you're falling!");
-            Notices.danger(this, "Elytra is worn out and there's no spare!");
+            Notices.danger(this, Notices.Kind.WornElytra, "Elytra is worn out and there's no spare!");
             alarm();
         } else if (!warnedLow && lowWarning.get() > 0 && secondsLeft <= lowWarning.get()) {
             warnedLow = true;
             warning("Last elytra: about (highlight)%d(default) seconds of flight left. Time to land.", secondsLeft);
-            Notices.danger(this, "Last elytra: about " + secondsLeft + " s of flight left. Time to land.");
+            Notices.danger(this, Notices.Kind.LastElytra, "Last elytra: about " + secondsLeft + " s of flight left. Time to land.");
             alarm();
         }
     }

@@ -70,7 +70,7 @@ final class ExplorerShare {
             // The map is merged in the main menu, where there's no chat to read
             if (mc.world == null) {
                 AreaExplorer.FILE_LOG.info(message);
-                mc.getToastManager().add(SystemToast.create(mc, SystemToast.Type.PERIODIC_NOTIFICATION,
+                if (Notices.wanted(Notices.Kind.MapSharing)) mc.getToastManager().add(SystemToast.create(mc, SystemToast.Type.PERIODIC_NOTIFICATION,
                     Text.literal("Area Explorer"), Text.literal(message.replace("(highlight)", "").replace("(default)", ""))));
             } else {
                 explorer.report("%s", message); // the log file too

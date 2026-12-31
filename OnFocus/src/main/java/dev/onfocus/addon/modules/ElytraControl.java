@@ -9,7 +9,9 @@ import meteordevelopment.meteorclient.mixininterface.IVec3d;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.systems.modules.world.Timer;
 import meteordevelopment.orbit.EventHandler;
+import meteordevelopment.orbit.EventPriority;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
@@ -55,6 +57,8 @@ public class ElytraControl extends Module {
     private static final int REOPEN_COOLDOWN_TICKS = 10;
     /** Blocks under the player in which the ground guard holds the sink and the elytra open. */
     private static final double GROUND_GUARD_BLOCKS = 3;
+    /** Blocks above the ground up to which the player is standing on it. */
+    private static final double STANDING_GAP = 0.02;
     /** Blocks per tick down at which a glide still resets its fall distance (vanilla: above -0.5). */
     private static final double SAFE_SINK = 0.45;
     private static final int LOG_INTERVAL_TICKS = 200;
@@ -64,11 +68,15 @@ public class ElytraControl extends Module {
     private static final int VERTICAL_SCALE_TICKS = 200;
     /** Ticks past the round trip after our last glide packet before the echoed glide flag is trusted. */
     private static final int ECHO_MARGIN_TICKS = 3;
+    /** Blocks per tick from which the packet boost runs: slower than that it gains nothing, and the server's packet budget refills. */
+    private static final double BOOST_MIN_SPEED = 1;
+    /** Ticks without the packet boost after a setback. */
+    private static final int BOOST_HOLD_TICKS = 100;
     private static final ModuleLog LOG = new ModuleLog("elytra-control", "ElytraControl");
 
     /** Flight numbers for the log, started over every summary. */
     private static final class Stats {
-        int ticks, slowdownTicks, groundGuardTicks, wallClamps, resets, resetsSkipped, resyncs, setbacks, hits;
+        int ticks, slowdownTicks, groundGuardTicks, wallClamps, resets, resetsSkipped, resyncs, setbacks, hits, boostTicks, boostLost;
         double speedSum, maxSpeed, maxClampLoss, minClearance = Double.MAX_VALUE;
         float damage;
 
@@ -82,10 +90,10 @@ public class ElytraControl extends Module {
         String summary() {
             return String.format(Locale.ROOT, "10s flight | speed avg %.1f max %.1f b/s | slowed %d ticks, min clearance %s | "
                     + "wall clamps %d (max speed cut %.1f b/s) | ground guard %d ticks | durability resets %d, skipped near ground %d, resyncs %d | "
-                    + "setbacks %d | hits %d, %.1f damage",
+                    + "setbacks %d | hits %d, %.1f damage | packet boost %d ticks, reset by others %d",
                 ticks == 0 ? 0 : speedSum / ticks, maxSpeed, slowdownTicks,
                 minClearance == Double.MAX_VALUE ? "-" : String.format(Locale.ROOT, "%.2f", minClearance),
-                wallClamps, maxClampLoss * 20, groundGuardTicks, resets, resetsSkipped, resyncs, setbacks, hits, damage);
+                wallClamps, maxClampLoss * 20, groundGuardTicks, resets, resetsSkipped, resyncs, setbacks, hits, damage, boostTicks, boostLost);
         }
     }
 
@@ -101,6 +109,16 @@ public class ElytraControl extends Module {
         .decimalPlaces(3)
         .range(1, 200)
         .sliderRange(1, 100)
+        .build()
+    );
+
+    private final Setting<Double> packetBoost = sgGeneral.add(new DoubleSetting.Builder()
+        .name("packet-boost")
+        .description("Runs the game this much faster while flying, for more speed than the server allows in one packet: 1.08 is 8% more. Off on the ground, while hovering and for a few seconds after a setback. 1 = off. On oldfrog.org 1.08 passes and 1.12 doesn't.")
+        .defaultValue(1)
+        .decimalPlaces(3)
+        .range(1, 2)
+        .sliderRange(1, 1.2)
         .build()
     );
 
@@ -288,6 +306,16 @@ public class ElytraControl extends Module {
         .build()
     );
 
+    private final Setting<Double> closedSpeed = sgDurability.add(new DoubleSetting.Builder()
+        .name("closed-speed")
+        .description("Blocks per second at most while the elytra is closed on the server. Anticheats allow less without a glide than with one: on oldfrog.org 78.3 passes with a glide, and only with this at about 45. Only slows down those ticks, so the flight stays faster than this.")
+        .defaultValue(45)
+        .range(1, 300)
+        .sliderRange(20, 100)
+        .visible(durabilitySaver::get)
+        .build()
+    );
+
     private final Setting<Boolean> report = sgDurability.add(new BoolSetting.Builder()
         .name("report")
         .description("When turned off, says how long you flew and how much durability that took.")
@@ -334,6 +362,8 @@ public class ElytraControl extends Module {
     /** After a setback while climbing or sinking: share of climb-speed allowed, and ticks until it's lifted. */
     private double verticalScale = 1;
     private int verticalScaleTicks;
+    /** The packet boost set on Meteor's timer now, 1 when we have none there. */
+    private double boost = Timer.OFF;
 
     public ElytraControl() {
         super(OnFocusAddon.TRAVEL, "elytra-control", "Elytra flight like RusherHack's Control mode - set speed, no fireworks - that can avoid wearing the elytra down.");
@@ -448,6 +478,7 @@ public class ElytraControl extends Module {
     @Override
     public void onDeactivate() {
         stopExplorerClimb();
+        setBoost(Timer.OFF);
         // Switched off in the gap of a durability reset: don't leave the elytra closed on the server
         if (closedFor > 0 && mc.player != null && mc.world != null && canGlideHere()
             && LivingEntity.canGlideWith(mc.player.getEquippedStack(EquipmentSlot.CHEST), EquipmentSlot.CHEST)) open();
@@ -461,8 +492,35 @@ public class ElytraControl extends Module {
     @Override
     public String getInfoString() {
         if (mc.player == null || !flying()) return null;
-        String speed = "%.0f b/s".formatted(Math.hypot(velX, velZ) * 20);
+        String speed = "%.0f b/s".formatted(Math.hypot(velX, velZ) * 20 * boost);
         return autoSpeed.get() && ceiling > 0 ? speed + " (limit ~%.0f)".formatted(ceiling) : speed;
+    }
+
+    /** Whether the packet boost should run now: only in fast flight, and not right after a setback. */
+    private double wantedBoost() {
+        boolean fast = mc.player != null && mc.world != null && flying() && pauseTicks == 0 && Math.hypot(velX, velZ) >= BOOST_MIN_SPEED;
+        return fast && moduleTicks - lastSetbackTick > BOOST_HOLD_TICKS ? packetBoost.get() : Timer.OFF;
+    }
+
+    /** How much faster than normal the packet boost runs the game now, 1 when it does not. */
+    public double boost() {
+        return boost;
+    }
+
+    /** Set again every tick, as other modules put Meteor's timer back to 1. With no boost of ours it's left to them. */
+    private void setBoost(double to) {
+        if (boost == to && to == Timer.OFF) return;
+        Timer timer = Modules.get().get(Timer.class);
+        if (boost != Timer.OFF && timer.getMultiplier() != boost) stats.boostLost++;
+        boost = to;
+        timer.setOverride(to);
+    }
+
+    /** At the end of the tick, after the other modules: the game reads the timer before the next one. */
+    @EventHandler(priority = EventPriority.LOWEST)
+    private void onTickEnd(TickEvent.Post event) {
+        setBoost(wantedBoost());
+        if (boost != Timer.OFF) stats.boostTicks++;
     }
 
     /** Whether this module is moving the player: gliding, or in the gap of a durability reset. */
@@ -665,9 +723,13 @@ public class ElytraControl extends Module {
         }
     }
 
-    /** What the server's canGlide / checkGliding need besides the elytra. */
+    /**
+     * What the server's canGlide / checkGliding need besides the elytra. Standing counts as ground even with the flag down, as
+     * it is for the first ticks after joining: opening there would hover at the block's top with no glide on the server, and
+     * the first climb from it gets a kick.
+     */
     private boolean canGlideHere() {
-        return !mc.player.isOnGround() && canTakeOffHere();
+        return !mc.player.isOnGround() && !groundBelow(STANDING_GAP) && canTakeOffHere();
     }
 
     private boolean canTakeOffHere() {
@@ -689,6 +751,15 @@ public class ElytraControl extends Module {
         lastDamage = damage;
     }
 
+    /**
+     * No climbing or sinking in the gap of a durability reset: the server has the elytra closed there, and going up without one
+     * gets a setback at every reset (oldfrog.org, at any climb speed), going down one now and then. The first closed tick still
+     * passes, hovering and flying level always do.
+     */
+    private double whileOpen(double y) {
+        return closedFor > 1 ? 0 : y;
+    }
+
     @EventHandler
     private void onPlayerMove(PlayerMoveEvent event) {
         if (mc.player == null || !flying()) return;
@@ -703,7 +774,7 @@ public class ElytraControl extends Module {
 
         if (explorerClimb) {
             velX = velZ = 0;
-            velY = verticalSpeed.get() * verticalScale / 20;
+            velY = whileOpen(verticalSpeed.get() * verticalScale / 20);
             ((IVec3d) event.movement).meteor$set(0, velY, 0);
             mc.player.setVelocity(0, velY, 0);
             return;
@@ -729,6 +800,8 @@ public class ElytraControl extends Module {
             y = -Math.sin(pitch) * speed;
             speed *= Math.cos(pitch);
         }
+
+        y = whileOpen(y);
 
         // Ground guard: faster than 0.5 blocks a tick down, a glide keeps its fall distance (vanilla resets it only above
         // that), and it lands as a fall. Near the ground sink slower, so the landing is soft.
@@ -799,8 +872,10 @@ public class ElytraControl extends Module {
             }
         }
 
-        ((IVec3d) event.movement).meteor$set(velX, y, velZ);
-        mc.player.setVelocity(velX, y, velZ);
+        // Shorter steps while the server has the elytra closed; the speed flown at otherwise stays as it is
+        double flown = Math.hypot(velX, velZ), share = closedFor > 0 && flown > closedSpeed.get() / 20 ? closedSpeed.get() / 20 / flown : 1;
+        ((IVec3d) event.movement).meteor$set(velX * share, y, velZ * share);
+        mc.player.setVelocity(velX * share, y, velZ * share);
         velY = y;
         stats.sample(Math.hypot(velX, velZ) * 20, clearance);
     }

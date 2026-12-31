@@ -2,6 +2,7 @@ package dev.onfocus.addon.modules;
 
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.hud.HudData;
 import dev.onfocus.addon.hud.HudHiding;
 import dev.onfocus.addon.ui.NoticeToast;
 import dev.onfocus.addon.ui.Theme;
@@ -19,6 +20,9 @@ import net.minecraft.nbt.NbtCompound;
 import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.sound.SoundEvents;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 /**
  * Shows what must not be missed - work that ended or can't go on, the last totem, a worn out elytra -
  * as a pop-up with a sound. The chat line stays either way. Routine progress can be kept out of the chat.
@@ -26,7 +30,26 @@ import net.minecraft.sound.SoundEvents;
 public class Notices extends Module {
     private static final ModuleLog FILE_LOG = new ModuleLog("notices", "Notices");
 
+    /** What a pop-up is about; each has a switch of its own. */
+    public enum Kind {
+        LowTotems("low-totems", "Few totems left, or none. How many counts as few is set in Auto Totem+."),
+        LastTotem("last-totem", "The last totem popped. Only with the low totems warning of Auto Totem+ off, which tells it otherwise."),
+        LastElytra("last-elytra", "The last elytra is running out: time to land."),
+        WornElytra("worn-elytra", "The elytra is worn out and there is no spare."),
+        WorkDone("work-done", "Work is finished: maps drawn or copied, blocks placed."),
+        WorkStuck("work-stuck", "Work can't go on without you."),
+        MapSharing("map-sharing", "Area Explorer took over the other PC's map while you were in the main menu.");
+
+        private final String name, description;
+
+        Kind(String name, String description) {
+            this.name = name;
+            this.description = description;
+        }
+    }
+
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgKinds = settings.createGroup("Pop-ups");
 
     private final Setting<Integer> seconds = sgGeneral.add(new IntSetting.Builder()
         .name("seconds").description("How long a pop-up stays on screen.")
@@ -41,10 +64,17 @@ public class Notices extends Module {
         .name("quiet-progress").description("Keeps routine progress (a map drawn, an elytra swapped, a book bought) out of the chat. It is written to onfocus/logs/notices.log either way.")
         .defaultValue(false).build());
 
+    private final Map<Kind, Setting<Boolean>> kinds = new EnumMap<>(Kind.class);
+
     private boolean introduced;
 
     public Notices() {
         super(OnFocusAddon.MISC, "important-notices", "Pops up what must not be missed: work that is over or stuck, the last totem, a worn out elytra.");
+        for (Kind kind : Kind.values()) {
+            kinds.put(kind, sgKinds.add(new BoolSetting.Builder()
+                .name(kind.name).description(kind.description + " Off: no pop-up, the chat line and the module's own alarm stay.")
+                .defaultValue(true).build()));
+        }
         // Listens while the module is off too
         MeteorClient.EVENT_BUS.subscribe(new FirstJoin());
     }
@@ -74,21 +104,30 @@ public class Notices extends Module {
 
     /** The work is over as it should be. */
     public static void done(Module from, String text) {
-        show(from, text, Theme.ACCENT, true);
+        show(from, Kind.WorkDone, text, Theme.ACCENT, true);
     }
 
     /** The work can't go on without the player. */
     public static void stuck(Module from, String text) {
-        show(from, text, Theme.WARNING, true);
+        show(from, Kind.WorkStuck, text, Theme.WARNING, true);
     }
 
     /** The player is in danger. The caller plays its own alarm. */
-    public static void danger(Module from, String text) {
-        show(from, text, Theme.DANGER, false);
+    public static void danger(Module from, Kind kind, String text) {
+        show(from, kind, text, Theme.DANGER, false);
     }
 
-    private static void show(Module from, String text, int color, boolean withSound) {
+    /** Whether pop-ups of this kind are wanted. */
+    static boolean wanted(Kind kind) {
         Notices notices = Modules.get().get(Notices.class);
+        return notices != null && notices.isActive() && notices.kinds.get(kind).get();
+    }
+
+    private static void show(Module from, Kind kind, String text, int color, boolean withSound) {
+        Notices notices = Modules.get().get(Notices.class);
+        // One switched off isn't listed in the HUD either
+        if (notices != null && !notices.kinds.get(kind).get()) return;
+        HudData.noticed(from.title, ModuleLog.plain(text), color);
         if (notices == null || !notices.isActive() || HudHiding.hiding()) return;
         notices.mc.getToastManager().add(new NoticeToast(notices.mc.textRenderer, from.title, ModuleLog.plain(text), color, notices.seconds.get() * 1000L));
         if (withSound && notices.sound.get()) {

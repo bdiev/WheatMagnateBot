@@ -411,7 +411,7 @@ public class AutoTotem extends Module {
             else error("Totem popped - that was the last one!");
         }
         if (left == 0 && lowWarning.get() <= 0) { // otherwise the low warning tells it
-            Notices.danger(this, "That was the last totem!");
+            Notices.danger(this, Notices.Kind.LastTotem, "That was the last totem!");
         }
         if (popSound.get()) sound(1f);
     }
@@ -428,7 +428,7 @@ public class AutoTotem extends Module {
         warnedLow = true;
         if (count == 0) error("No totems left!");
         else warning("Only (highlight)%d(default) totems left.", count);
-        Notices.danger(this, count == 0 ? "No totems left!" : "Only " + count + " totems left.");
+        Notices.danger(this, Notices.Kind.LowTotems, count == 0 ? "No totems left!" : "Only " + count + " totems left.");
         sound(0.5f);
     }
 

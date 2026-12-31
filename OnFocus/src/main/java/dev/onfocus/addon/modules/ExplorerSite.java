@@ -3,6 +3,7 @@ package dev.onfocus.addon.modules;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import dev.onfocus.addon.hud.HudData;
 import dev.onfocus.addon.explore.CoveragePlanner.Area;
 import dev.onfocus.addon.explore.FindsArchive;
 import dev.onfocus.addon.explore.MapSync;
@@ -156,6 +157,7 @@ final class ExplorerSite {
     }
 
     void archiveFind(FindsArchive.Find find) {
+        HudData.found(find.name(), find.x(), find.y(), find.z());
         boolean toSite = siteTarget() != null;
         // What's new goes to the site from the file, with the next flush
         withArchive(archive -> archive.add(find));
