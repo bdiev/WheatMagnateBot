@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
@@ -71,7 +72,7 @@ import java.util.function.Predicate;
  * Since 1.21 Efficiency is an attribute that the server applies a tick after the tool is in hand, so
  * the tool is taken right after placing, not right before breaking.
  */
-public abstract class PlaceBreakModule extends Module implements ModuleStatus.Source {
+public abstract class PlaceBreakModule extends Module implements ModuleStatus.Source, Readiness {
     private static final double[] FACE_SAMPLES = {0.5, 0.25, 0.75};
     private static final Direction[] SUPPORT_SIDES = {Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, Direction.DOWN};
     private static final int SEARCH_INTERVAL = 10;
@@ -325,6 +326,14 @@ public abstract class PlaceBreakModule extends Module implements ModuleStatus.So
     }
 
     // Lifecycle
+
+    @Override
+    public List<Check> readiness() {
+        int items = Hands.count(this::isPlaceItem);
+        Check stock = Check.need(items > 0, items + " " + names.placeItems(), "No " + names.placeItems() + " in the inventory");
+        if (!toolRequired()) return List.of(stock);
+        return List.of(stock, Check.need(bestTool(0, 36) >= 0, "A " + names.tool() + " to break with", "No " + names.tool() + " with more than " + minDurability.get() + " durability"));
+    }
 
     @Override
     public void onActivate() {

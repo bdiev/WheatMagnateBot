@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.hud.ModuleStatus;
@@ -75,7 +76,7 @@ import java.util.function.Predicate;
  * or room only makes it wait and try again; a state it can't make sense of stops it until it's
  * turned on again.
  */
-public class MapArtBulkCopier extends Module implements ModuleStatus.Source {
+public class MapArtBulkCopier extends Module implements ModuleStatus.Source, Readiness {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgStorage = settings.createGroup("Storage");
 
@@ -296,6 +297,18 @@ public class MapArtBulkCopier extends Module implements ModuleStatus.Source {
             case 3 -> "storage with empty bundles";
             default -> "output storage for the bundles of copies";
         };
+    }
+
+    @Override
+    public List<Check> readiness() {
+        List<Check> checks = new ArrayList<>();
+        List<Setting<BlockPos>> storages = storages();
+        for (int i = 0; i < storages.size(); i++) {
+            if (storages.get(i).get().equals(BlockPos.ORIGIN)) checks.add(new Check(Level.WARNING, "Not chosen: " + storageName(i)));
+        }
+        if (checks.isEmpty()) checks.add(new Check(Level.OK, "All " + storages.size() + " storages are chosen"));
+        else checks.add(new Check(Level.WARNING, "Turn it on and open them one after another"));
+        return checks;
     }
 
     @Override

@@ -12,6 +12,7 @@
     "ElytraBoostMixin",
     "EventBusMixin",
     "GameRendererMixin",
+    "GuiThemeMixin",
     "HandledScreenMixin",
     "HeldItemRendererMixin",
     "InteractionManagerInvoker",

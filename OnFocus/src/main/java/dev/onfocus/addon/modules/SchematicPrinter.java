@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.CursorGuard;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
@@ -86,7 +87,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /** Builds the nearby part of a Litematica placement using normal block interactions. */
-public class SchematicPrinter extends Module implements ModuleStatus.Source {
+public class SchematicPrinter extends Module implements ModuleStatus.Source, Readiness {
     private static final double[] FACE_SAMPLES = {0.5, 0.2, 0.8};
     private static final double FACE_EPSILON = 0.001;
     private static final int SEARCH_INTERVAL = 2;
@@ -217,6 +218,12 @@ public class SchematicPrinter extends Module implements ModuleStatus.Source {
 
     public SchematicPrinter() {
         super(OnFocusAddon.WORK, "schematic-printer", "Places nearby blocks from an enabled Litematica placement.");
+    }
+
+    @Override
+    public List<Check> readiness() {
+        FabricLoader loader = FabricLoader.getInstance();
+        return List.of(Check.need(loader.isModLoaded("litematica") && loader.isModLoaded("malilib"), "Litematica is installed", "Install Litematica and MaLiLib"));
     }
 
     @Override

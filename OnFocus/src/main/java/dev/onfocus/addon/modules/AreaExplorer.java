@@ -1,5 +1,9 @@
 package dev.onfocus.addon.modules;
 
+import net.minecraft.item.ItemStack;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.EquipmentSlot;
+import dev.onfocus.addon.ui.Readiness;
 import com.google.gson.JsonObject;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
@@ -214,7 +218,7 @@ import java.util.function.Predicate;
  * the cutoff) it comes back by itself after a pause, longer each time in a row. Danger - low health, fire,
  * a totem pop, death, a fall near the ground, no usable elytra - keeps it off the server.
  */
-public class AreaExplorer extends Module implements ModuleStatus.Source {
+public class AreaExplorer extends Module implements ModuleStatus.Source, Readiness {
     final ExplorerMarkers markerWork = new ExplorerMarkers(this);
     final ExplorerFinds findWork = new ExplorerFinds(this);
     final ExplorerShare shareWork = new ExplorerShare(this);
@@ -1791,6 +1795,19 @@ public class AreaExplorer extends Module implements ModuleStatus.Source {
         String text = message.formatted(args);
         FILE_LOG.warn(text);
         if (!text.startsWith("Site:")) siteWork.siteEvent("error", "error", text);
+    }
+
+    @Override
+    public List<Check> readiness() {
+        ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        boolean elytra = LivingEntity.canGlideWith(chest, EquipmentSlot.CHEST) || mc.player.getInventory().contains(stack -> LivingEntity.canGlideWith(stack, EquipmentSlot.CHEST));
+        List<Check> checks = new ArrayList<>();
+        checks.add(Check.need(elytra, "Elytra ready", "No working elytra on or in the inventory"));
+        if (isActive()) return checks;
+        if (sessionWork.hasSession()) checks.add(new Check(Level.OK, "A saved run of this server: it goes on from there"));
+        else if (mode.get() == Mode.Spiral) checks.add(new Check(Level.OK, "Flies a spiral from where you are"));
+        else checks.add(Check.need(area != null, "An area is selected", "No area: select one on Xaero's World Map, right click it and choose Explore"));
+        return checks;
     }
 
     @Override

@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.work.Walker;
@@ -62,7 +63,7 @@ import java.util.Set;
  * The client doesn't know what a sponge takes until the server says so. Till then the water it should
  * take counts as gone, so the next sponge is placed for what is left, not for the same water.
  */
-public class AutoSponge extends Module implements ModuleStatus.Source {
+public class AutoSponge extends Module implements ModuleStatus.Source, Readiness {
     private static final double[] FACE_SAMPLES = {0, -0.3, 0.3};
     /** Looks tried in one search: most spots behind a wall can't be seen from any side. */
     private static final int MAX_TRACES = 600;
@@ -142,6 +143,12 @@ public class AutoSponge extends Module implements ModuleStatus.Source {
 
     public AutoSponge() {
         super(OnFocusAddon.WORK, "auto-sponge", "Dries water out: places sponges within reach where they remove the most water, then collects them.");
+    }
+
+    @Override
+    public List<Check> readiness() {
+        int dry = Hands.count(stack -> stack.isOf(Items.SPONGE));
+        return List.of(Check.need(dry > 0, dry + " dry sponges", "No dry sponges in the inventory"));
     }
 
     @Override

@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
@@ -30,6 +31,9 @@ import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.Hand;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Keeps a totem in the offhand. Strict: always. Smart: only while something's dangerous (low health,
  * a long fall, flying, burning, crystals or players nearby), the offhand's own item swapped back once
@@ -40,7 +44,7 @@ import net.minecraft.util.Hand;
  * when it packs your gear away and (as set) back on when it unpacks it. Named "auto-totem+" so it
  * doesn't replace Meteor's own Auto Totem.
  */
-public class AutoTotem extends Module {
+public class AutoTotem extends Module implements Readiness {
     public enum Mode { Strict, Smart }
 
     public enum Source { MainFirst, HotbarFirst, MainOnly, HotbarOnly }
@@ -309,6 +313,17 @@ public class AutoTotem extends Module {
 
     private boolean smart() {
         return mode.get() == Mode.Smart;
+    }
+
+    @Override
+    public List<Check> readiness() {
+        int totems = countTotems();
+        List<Check> checks = new ArrayList<>();
+        checks.add(Check.need(totems > 0, totems + " totem(s)", "No totems in the inventory"));
+        if (Modules.get().isActive(meteordevelopment.meteorclient.systems.modules.combat.AutoTotem.class)) {
+            checks.add(new Check(Level.WARNING, "Meteor's own Auto Totem is on too: turn one of them off"));
+        }
+        return checks;
     }
 
     @Override

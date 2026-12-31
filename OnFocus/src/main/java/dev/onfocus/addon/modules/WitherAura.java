@@ -1,5 +1,7 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.work.Hands;
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
@@ -74,7 +76,7 @@ import java.util.UUID;
  * the ground, with nothing to build a pillar on, it tries obsidian in mid-air. Against a wither at our own
  * level it first puts obsidian between it and us, which stops both the crystals' blasts and the skulls.
  */
-public class WitherAura extends Module implements ModuleStatus.Source {
+public class WitherAura extends Module implements ModuleStatus.Source, Readiness {
     public enum AirPlace { Never, NoGround, Always }
 
     /** What half a heart of our own costs in wither health. */
@@ -394,6 +396,19 @@ public class WitherAura extends Module implements ModuleStatus.Source {
 
     public WitherAura() {
         super(OnFocusAddon.SURVIVAL, "wither-aura", "Kills withers nearby with end crystals on obsidian it places itself, or with a sword, and shows where they are.");
+    }
+
+    @Override
+    public List<Check> readiness() {
+        List<Check> checks = new ArrayList<>();
+        if (useCrystals.get()) {
+            int crystals = Hands.count(stack -> stack.isOf(Items.END_CRYSTAL)), obsidian = Hands.count(stack -> stack.isOf(Items.OBSIDIAN));
+            checks.add(Check.better(crystals > 0, crystals + " end crystals", "No end crystals: only the sword is left"));
+            checks.add(Check.better(obsidian > 0, obsidian + " obsidian", "No obsidian: crystals only go where some already is"));
+        }
+        if (useSword.get()) checks.add(Check.better(Hands.count(stack -> stack.isIn(ItemTags.SWORDS)) > 0, "A sword", "No sword"));
+        if (Modules.get().isActive(CrystalAura.class)) checks.add(new Check(Level.WARNING, "Crystal Aura is on too: they get in each other's way"));
+        return checks;
     }
 
     @Override

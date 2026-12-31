@@ -1,5 +1,7 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.work.Hands;
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -21,6 +23,8 @@ import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
 import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 
+import java.util.List;
+
 /**
  * Keeps you in the air on long elytra flights: a worn-out elytra is swapped for a spare from the
  * inventory, gliding that stops mid-air is reopened the way a jump press would, and you get warned
@@ -30,7 +34,7 @@ import net.minecraft.sound.SoundEvents;
  * stretching it) is checked against how fast they really wear - elytra fly modes, Mending in flight
  * and the like change that a lot - and its estimate corrected by what was measured.
  */
-public class ElytraKeeper extends Module {
+public class ElytraKeeper extends Module implements Readiness {
     private static final int SWAP_COOLDOWN_TICKS = 10;
     /** The chest armor slot in the player's own screen handler. */
     private static final int CHEST_SLOT_ID = 6;
@@ -108,6 +112,15 @@ public class ElytraKeeper extends Module {
 
     public ElytraKeeper() {
         super(OnFocusAddon.TRAVEL, "elytra-keeper", "Keeps you gliding: swaps in spare elytras, reopens the elytra if gliding stops mid-air, warns before the last one runs out.");
+    }
+
+    @Override
+    public List<Check> readiness() {
+        ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        int spares = Hands.count(this::isSpare);
+        return List.of(
+            Check.better(chest.isOf(Items.ELYTRA), "Elytra on", "No elytra on"),
+            Check.better(spares > 0, spares + " spare elytra(s) in the inventory", "No spare elytra to swap to"));
     }
 
     @Override

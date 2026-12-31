@@ -1,5 +1,7 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.work.Hands;
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.InventoryLock;
 import dev.onfocus.addon.OnFocusAddon;
 import dev.onfocus.addon.hud.ModuleStatus;
@@ -86,7 +88,7 @@ import java.util.List;
  * with the loaded world around you; bundled maps the client has no picture of are taken out a few
  * at a time for the server to send it.
  */
-public class MapPainter extends Module implements ModuleStatus.Source {
+public class MapPainter extends Module implements ModuleStatus.Source, Readiness {
     public enum Mode { Draw, Update }
     public enum HandMode { MainHand, Offhand }
     public enum Order { Rows, Nearest }
@@ -387,6 +389,17 @@ public class MapPainter extends Module implements ModuleStatus.Source {
 
     private boolean updating() {
         return mode.get() == Mode.Update;
+    }
+
+    @Override
+    public List<Check> readiness() {
+        if (updating()) return List.of(Check.better(!carried.isEmpty(), carried.size() + " maps to update", "No known maps found yet: carry them and turn it on"));
+        int blank = Hands.count(stack -> stack.isOf(Items.MAP));
+        int left = total() - finishedCount();
+        Check maps = isActive() && blank > 0 && blank < left ? new Check(Level.WARNING, blank + " empty maps, " + left + " needed") : Check.need(blank > 0, blank + " empty maps", "No empty maps in the inventory");
+        // The area is only read once it is turned on
+        if (!isActive()) return List.of(maps);
+        return List.of(maps, Check.better(left > 0, "Area: " + left + " of " + total() + " maps left to draw", "Every map of the area is drawn: pick another area or reset it"));
     }
 
     @Override

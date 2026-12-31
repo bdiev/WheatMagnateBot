@@ -1,5 +1,6 @@
 package dev.onfocus.addon.modules;
 
+import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
@@ -49,7 +50,7 @@ import java.util.Locale;
  * with a setback (a position packet pulling the player back) it slows down a step, holds there and
  * later tries again. So it flies at whatever the server allows right now.
  */
-public class ElytraControl extends Module {
+public class ElytraControl extends Module implements Readiness {
     /** Ticks of the client showing no glide, past the expected round trip, before the server is taken to have stopped it. */
     private static final int LOST_GRACE_TICKS = 10;
     /** Ticks in the air before auto-open fires, so a jump off the ground isn't caught. */
@@ -411,6 +412,17 @@ public class ElytraControl extends Module {
     void stopExplorerClimb() {
         explorerClimb = false;
         explorerJumpCooldown = 0;
+    }
+
+    @Override
+    public List<Check> readiness() {
+        ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        boolean worn = LivingEntity.canGlideWith(chest, EquipmentSlot.CHEST);
+        int left = chest.getMaxDamage() - chest.getDamage();
+        return List.of(
+            worn && left <= 60 ? new Check(Level.WARNING, "The elytra is nearly worn out: " + left + " durability left")
+                : Check.need(worn, "Elytra on, " + left + " durability left", "No working elytra on"),
+            Check.better(durabilitySaver.get(), "Durability saver on: flying wears nothing", "Durability saver off: flying wears the elytra"));
     }
 
     @Override
