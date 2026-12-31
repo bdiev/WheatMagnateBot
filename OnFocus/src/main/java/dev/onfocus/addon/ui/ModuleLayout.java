@@ -53,7 +53,7 @@ public record ModuleLayout(List<Tab> tabs, Set<String> advanced) {
         advanced("area-explorer", "view-distance strip-overlap arrive-distance rotation-speed hold-forward lock-pitch pitch marker-spacing first-base-number base-score base-radius diagnostic-logging share-port");
 
         tab("elytra-control", "Flight",
-            "Speed", "speed packet-boost climb-speed acceleration-time idle-sink",
+            "Speed", "speed packet-boost climb-speed climb-ramp acceleration-time idle-sink",
             "Control", "pitch-control auto-open");
         tab("elytra-control", "Obstacles",
             "Obstacles", "wall-guard obstacle-slowdown look-ahead min-speed ground-guard");

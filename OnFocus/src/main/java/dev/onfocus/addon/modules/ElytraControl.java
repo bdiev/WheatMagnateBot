@@ -60,6 +60,8 @@ public class ElytraControl extends Module implements Readiness {
     private static final double GROUND_GUARD_BLOCKS = 3;
     /** Blocks above the ground up to which the player is standing on it. */
     private static final double STANDING_GAP = 0.02;
+    /** Blocks per second climbing and sinking start at, before climb-ramp takes them to climb-speed. */
+    private static final double GENTLE_CLIMB = 15;
     /** Blocks per tick down at which a glide still resets its fall distance (vanilla: above -0.5). */
     private static final double SAFE_SINK = 0.45;
     private static final int LOG_INTERVAL_TICKS = 200;
@@ -115,7 +117,7 @@ public class ElytraControl extends Module implements Readiness {
 
     private final Setting<Double> packetBoost = sgGeneral.add(new DoubleSetting.Builder()
         .name("packet-boost")
-        .description("Runs the game this much faster while flying, for more speed than the server allows in one packet: 1.08 is 8% more. Off on the ground, while hovering and for a few seconds after a setback. 1 = off. On oldfrog.org 1.08 passes and 1.12 doesn't.")
+        .description("Runs the game this much faster while flying, for more speed than the server allows in one packet: 1.08 is 8% more. Works climbing and sinking too. Off on the ground, while hovering or slow and for a few seconds after a setback. 1 = off. On oldfrog.org 1.08 passes and 1.12 doesn't.")
         .defaultValue(1)
         .decimalPlaces(3)
         .range(1, 2)
@@ -125,10 +127,21 @@ public class ElytraControl extends Module implements Readiness {
 
     private final Setting<Double> verticalSpeed = sgGeneral.add(new DoubleSetting.Builder()
         .name("climb-speed")
-        .description("Blocks per second up (jump) and down (sneak).")
+        .description("Blocks per second up (jump) and down (sneak). On oldfrog.org 78 passes, also while flying forward at full speed, and 81 doesn't.")
         .defaultValue(20)
         .range(1, 100)
-        .sliderRange(1, 60)
+        .sliderRange(1, 100)
+        .build()
+    );
+
+    private final Setting<Double> climbRamp = sgGeneral.add(new DoubleSetting.Builder()
+        .name("climb-ramp")
+        .description("Seconds of holding jump or sneak to get from 15 blocks per second to climb-speed, so a tap still moves you less than a block. 0 = full speed at once.")
+        .defaultValue(0.5)
+        .decimalPlaces(2)
+        .range(0, 3)
+        .sliderRange(0, 2)
+        .visible(() -> verticalSpeed.get() > GENTLE_CLIMB)
         .build()
     );
 
@@ -344,6 +357,8 @@ public class ElytraControl extends Module implements Readiness {
     private int sameCeiling;
     /** Vertical speed set last tick, blocks per tick. */
     private double velY;
+    /** Ticks jump or sneak has been held, and which way: 1 up, -1 down, 0 neither. */
+    private int climbTicks, climbWay;
     private boolean explorerClimb;
     private int explorerJumpCooldown;
 
@@ -410,6 +425,7 @@ public class ElytraControl extends Module implements Readiness {
     }
 
     void stopExplorerClimb() {
+        if (explorerClimb) climb(0);
         explorerClimb = false;
         explorerJumpCooldown = 0;
     }
@@ -510,7 +526,7 @@ public class ElytraControl extends Module implements Readiness {
 
     /** Whether the packet boost should run now: only in fast flight, and not right after a setback. */
     private double wantedBoost() {
-        boolean fast = mc.player != null && mc.world != null && flying() && pauseTicks == 0 && Math.hypot(velX, velZ) >= BOOST_MIN_SPEED;
+        boolean fast = mc.player != null && mc.world != null && flying() && pauseTicks == 0 && Math.max(Math.hypot(velX, velZ), Math.abs(velY)) >= BOOST_MIN_SPEED;
         return fast && moduleTicks - lastSetbackTick > BOOST_HOLD_TICKS ? packetBoost.get() : Timer.OFF;
     }
 
@@ -553,6 +569,8 @@ public class ElytraControl extends Module implements Readiness {
         ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
         if (!LivingEntity.canGlideWith(chest, EquipmentSlot.CHEST) || !canGlideHere()) {
             // Landed, in water, elytra gone or broken: the server stops the glide itself
+            velY = 0;
+            climb(0);
             serverGliding = false;
             closedFor = 0;
             airTicks = 0;
@@ -779,6 +797,7 @@ public class ElytraControl extends Module implements Readiness {
         if (pauseTicks > 0) {
             // After a setback: stand still in the air until the pause is over
             velX = velZ = velY = 0;
+            climb(0);
             ((IVec3d) event.movement).meteor$set(0, 0, 0);
             mc.player.setVelocity(0, 0, 0);
             return;
@@ -786,7 +805,7 @@ public class ElytraControl extends Module implements Readiness {
 
         if (explorerClimb) {
             velX = velZ = 0;
-            velY = whileOpen(verticalSpeed.get() * verticalScale / 20);
+            velY = whileOpen(climb(1));
             ((IVec3d) event.movement).meteor$set(0, velY, 0);
             mc.player.setVelocity(0, velY, 0);
             return;
@@ -803,9 +822,12 @@ public class ElytraControl extends Module implements Readiness {
         // Settings are in blocks per second, movement is per tick
         double speed = speed() / 20, sink = fallSpeed.get() / 20;
         double y;
-        if (mc.options.jumpKey.isPressed()) y = verticalSpeed.get() * verticalScale / 20;
-        else if (mc.options.sneakKey.isPressed()) y = -verticalSpeed.get() * verticalScale / 20;
-        else y = -sink;
+        if (mc.options.jumpKey.isPressed()) y = climb(1);
+        else if (mc.options.sneakKey.isPressed()) y = climb(-1);
+        else {
+            climb(0);
+            y = -sink;
+        }
 
         if (pitchControl.get() && forward > 0 && y == -sink) {
             double pitch = Math.toRadians(mc.player.getPitch());
@@ -817,11 +839,16 @@ public class ElytraControl extends Module implements Readiness {
 
         // Ground guard: faster than 0.5 blocks a tick down, a glide keeps its fall distance (vanilla resets it only above
         // that), and it lands as a fall. Near the ground sink slower, so the landing is soft.
-        groundNear = groundGuard.get() && groundBelow(GROUND_GUARD_BLOCKS);
-        if (groundNear && y < -SAFE_SINK) {
-            y = -SAFE_SINK;
-            stats.groundGuardTicks++;
-        }
+        // A fast sink covers more than the guarded blocks in one tick, so its step ends where they begin.
+        if (groundGuard.get()) {
+            double gap = groundGap(GROUND_GUARD_BLOCKS + Math.max(0, -y));
+            groundNear = gap < GROUND_GUARD_BLOCKS;
+            double most = Math.max(SAFE_SINK, gap - GROUND_GUARD_BLOCKS);
+            if (y < -most) {
+                y = -most;
+                stats.groundGuardTicks++;
+            }
+        } else groundNear = false;
 
         // Obstacle slowdown: keep look-ahead seconds of flight clear ahead, so a block ahead is never reached at speed.
         clearance = -1;
@@ -892,6 +919,16 @@ public class ElytraControl extends Module implements Readiness {
         stats.sample(Math.hypot(velX, velZ) * 20, clearance);
     }
 
+    /** Blocks per tick to climb (way 1) or sink (-1) now, faster the longer it's held; 0 lets go. */
+    private double climb(int way) {
+        if (way != climbWay) climbTicks = 0;
+        climbWay = way;
+        double full = verticalSpeed.get(), rampTicks = climbRamp.get() * 20, now = full;
+        if (full > GENTLE_CLIMB && climbTicks < rampTicks) now = GENTLE_CLIMB + (full - GENTLE_CLIMB) * climbTicks / rampTicks;
+        climbTicks++;
+        return way * now * verticalScale / 20;
+    }
+
     /** Blocks the player's box can move along (dirX, dirZ) before touching a block, up to max. */
     private double clearanceAhead(double dirX, double dirZ, double max) {
         Vec3d probe = new Vec3d(dirX * max, 0, dirZ * max);
@@ -902,8 +939,12 @@ public class ElytraControl extends Module implements Readiness {
 
     /** Whether a block is within the given distance under the player's box. */
     private boolean groundBelow(double distance) {
-        Vec3d allowed = Entity.adjustMovementForCollisions(mc.player, new Vec3d(0, -distance, 0), mc.player.getBoundingBox(), mc.world, List.of());
-        return allowed.y > -distance + 1.0E-4;
+        return groundGap(distance) < distance - 1.0E-4;
+    }
+
+    /** Blocks the player's box can sink before touching a block, up to max. */
+    private double groundGap(double max) {
+        return -Entity.adjustMovementForCollisions(mc.player, new Vec3d(0, -max, 0), mc.player.getBoundingBox(), mc.world, List.of()).y;
     }
 
     private static double key(boolean pressed) {
