@@ -54,7 +54,7 @@ public record ModuleLayout(List<Tab> tabs, Set<String> advanced) {
 
         tab("elytra-control", "Flight",
             "Speed", "speed packet-boost climb-speed climb-ramp acceleration-time idle-sink",
-            "Control", "pitch-control auto-open");
+            "Control", "baritone pitch-control auto-open");
         tab("elytra-control", "Obstacles",
             "Obstacles", "wall-guard obstacle-slowdown look-ahead min-speed ground-guard");
         tab("elytra-control", "Elytra wear",

@@ -3,14 +3,19 @@ package dev.onfocus.addon.modules;
 import dev.onfocus.addon.ui.Readiness;
 import dev.onfocus.addon.ModuleLog;
 import dev.onfocus.addon.OnFocusAddon;
+import dev.onfocus.addon.baritone.BaritoneFlight;
+import dev.onfocus.addon.baritone.RouteFollower;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.mixin.PlayerMoveC2SPacketAccessor;
 import meteordevelopment.meteorclient.mixininterface.IVec3d;
+import meteordevelopment.meteorclient.pathing.BaritoneUtils;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.world.Timer;
+import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
 import meteordevelopment.orbit.EventPriority;
 import net.minecraft.client.network.PlayerListEntry;
@@ -21,11 +26,14 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.ClientCommandC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.s2c.common.DisconnectS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityDamageS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
 
 import java.util.List;
 import java.util.Locale;
@@ -49,6 +57,9 @@ import java.util.Locale;
  * of a fixed speed the module speeds up while the server takes the movement, and when it answers
  * with a setback (a position packet pulling the player back) it slows down a step, holds there and
  * later tries again. So it flies at whatever the server allows right now.
+ * <p>
+ * Baritone: its elytra process ({@code #elytra} in the Nether) finds the route, goes around obstacles and picks the landing spot;
+ * this module takes off and moves the player along it, so it flies at the speeds set here, with no fireworks.
  */
 public class ElytraControl extends Module implements Readiness {
     /** Ticks of the client showing no glide, past the expected round trip, before the server is taken to have stopped it. */
@@ -75,11 +86,15 @@ public class ElytraControl extends Module implements Readiness {
     private static final double BOOST_MIN_SPEED = 1;
     /** Ticks without the packet boost after a setback. */
     private static final int BOOST_HOLD_TICKS = 100;
+    /** On a route a durability reset waits for a straight stretch and looks for one this many ticks before it is due. */
+    private static final int ROUTE_RESET_EARLY = 5;
+    /** Pitch the server is told on Baritone's route. */
+    private static final double ROUTE_PITCH = -30;
     private static final ModuleLog LOG = new ModuleLog("elytra-control", "ElytraControl");
 
     /** Flight numbers for the log, started over every summary. */
     private static final class Stats {
-        int ticks, slowdownTicks, groundGuardTicks, wallClamps, resets, resetsSkipped, resyncs, setbacks, hits, boostTicks, boostLost;
+        int ticks, slowdownTicks, groundGuardTicks, wallClamps, resets, resetsSkipped, resetsLate, resyncs, setbacks, hits, boostTicks, boostLost, falseGrounds;
         double speedSum, maxSpeed, maxClampLoss, minClearance = Double.MAX_VALUE;
         float damage;
 
@@ -92,11 +107,11 @@ public class ElytraControl extends Module implements Readiness {
 
         String summary() {
             return String.format(Locale.ROOT, "10s flight | speed avg %.1f max %.1f b/s | slowed %d ticks, min clearance %s | "
-                    + "wall clamps %d (max speed cut %.1f b/s) | ground guard %d ticks | durability resets %d, skipped near ground %d, resyncs %d | "
-                    + "setbacks %d | hits %d, %.1f damage | packet boost %d ticks, reset by others %d",
+                    + "wall clamps %d (max speed cut %.1f b/s) | ground guard %d ticks | durability resets %d, skipped near ground %d, late on a route %d, resyncs %d | "
+                    + "setbacks %d | hits %d, %.1f damage | packet boost %d ticks, reset by others %d | false \"on ground\" removed %d",
                 ticks == 0 ? 0 : speedSum / ticks, maxSpeed, slowdownTicks,
                 minClearance == Double.MAX_VALUE ? "-" : String.format(Locale.ROOT, "%.2f", minClearance),
-                wallClamps, maxClampLoss * 20, groundGuardTicks, resets, resetsSkipped, resyncs, setbacks, hits, damage, boostTicks, boostLost);
+                wallClamps, maxClampLoss * 20, groundGuardTicks, resets, resetsSkipped, resetsLate, resyncs, setbacks, hits, damage, boostTicks, boostLost, falseGrounds);
         }
     }
 
@@ -167,6 +182,14 @@ public class ElytraControl extends Module implements Readiness {
         .name("pitch-control")
         .description("Looking up or down while moving forward climbs or sinks too. Leave off for Area Explorer, which only steers the yaw.")
         .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Boolean> baritone = sgGeneral.add(new BoolSetting.Builder()
+        .name("baritone")
+        .description("Flies the routes of Baritone's #elytra in the Nether: takes off where you stand, follows the route at speed and climb-speed without fireworks, lands at its end. #stop ends it.")
+        .defaultValue(true)
+        .visible(() -> BaritoneUtils.IS_AVAILABLE)
         .build()
     );
 
@@ -381,8 +404,63 @@ public class ElytraControl extends Module implements Readiness {
     /** The packet boost set on Meteor's timer now, 1 when we have none there. */
     private double boost = Timer.OFF;
 
+    /** Flies Baritone's elytra route. */
+    private final RouteFollower follower = new RouteFollower();
+    private int routeWaitTicks;
+    private String routeWaitedFor;
+    private double routeYaw;
+
     public ElytraControl() {
         super(OnFocusAddon.TRAVEL, "elytra-control", "Elytra flight like RusherHack's Control mode - set speed, no fireworks - that can avoid wearing the elytra down.");
+    }
+
+    /** Whether Baritone's elytra routes are flown by this module now, and so need no fireworks and no ledge to jump from. */
+    public static boolean takesBaritoneRoutes() {
+        ElytraControl module = Modules.get() == null ? null : Modules.get().get(ElytraControl.class);
+        return module != null && module.isActive() && module.baritone.get();
+    }
+
+    /** Whether it's in the air on such a route, also when a durability reset has the elytra closed. */
+    public static boolean fliesForBaritone() {
+        return takesBaritoneRoutes() && Modules.get().get(ElytraControl.class).flying();
+    }
+
+    /** Whether Baritone's elytra process is in control and this module is to do the flying. */
+    private boolean onRoute() {
+        return baritone.get() && BaritoneUtils.IS_AVAILABLE && mc.world.getRegistryKey() == World.NETHER && BaritoneFlight.inControl();
+    }
+
+    /** Whether flying on into the same thing would end in a kick, as nobody is at the keys. */
+    private boolean unattended() {
+        return Modules.get().get(AreaExplorer.class).isActive() || onRoute();
+    }
+
+    /** Next step of Baritone's route. */
+    private Vec3d routeStep() {
+        if (closedFor > 0) {
+            velY = 0;
+            Vec3d step = closedStep();
+            return follower.free(step) ? step : Vec3d.ZERO;
+        }
+        double flat = speed() / 20, rise = verticalSpeed.get() * verticalScale / 20;
+        // Speeds up in acceleration-time, slows down at once
+        if (acceleration.get() > 0) flat = Math.min(flat, Math.hypot(velX, velZ) + flat / (acceleration.get() * 20));
+        rise = whileOpen(rise);
+        List<BlockPos> path = BaritoneFlight.path();
+        Vec3d step = BaritoneFlight.landing() && !path.isEmpty()
+            ? follower.land(path.getLast(), flat, rise, Math.min(rise, SAFE_SINK), GROUND_GUARD_BLOCKS)
+            : follower.step(path, flat, rise);
+        if (follower.waits != null) {
+            routeWaitedFor = follower.waits;
+            routeWaitTicks++;
+        } else {
+            if (routeWaitTicks >= 5 && logging.get()) LOG.info("Baritone's route: waited " + routeWaitTicks + " ticks, " + routeWaitedFor + " | " + flightState());
+            routeWaitTicks = 0;
+        }
+        velX = step.x;
+        velZ = step.z;
+        velY = step.y;
+        return step;
     }
 
     /** Whether flying with this module costs no elytra durability. */
@@ -460,6 +538,8 @@ public class ElytraControl extends Module implements Readiness {
         ceiling = 0;
         holdTicks = setbacks = sameCeiling = 0;
         velY = 0;
+        follower.reset();
+        routeWaitTicks = 0;
         stats = new Stats();
         logTicks = 0;
         pauseTicks = setbackStreak = verticalScaleTicks = 0;
@@ -571,6 +651,7 @@ public class ElytraControl extends Module implements Readiness {
             // Landed, in water, elytra gone or broken: the server stops the glide itself
             velY = 0;
             climb(0);
+            takeOffForRoute();
             serverGliding = false;
             closedFor = 0;
             airTicks = 0;
@@ -578,6 +659,7 @@ public class ElytraControl extends Module implements Readiness {
         }
         airTicks++;
         if (reopenCooldown > 0) reopenCooldown--;
+        if (!flying() && takeOffForRoute()) return;
 
         if (closedFor > 0) {
             if (++closedFor > closedTicks.get()) open();
@@ -619,8 +701,15 @@ public class ElytraControl extends Module implements Readiness {
         }
 
         // Not near the ground: with the elytra closed the server counts fall distance, and a landing in the gap is a fall
-        if (durabilitySaver.get() && ++glideTicks >= resetInterval.get()) {
-            if (groundNear) stats.resetsSkipped++;
+        boolean route = onRoute();
+        if (durabilitySaver.get() && ++glideTicks >= resetInterval.get() - (route ? ROUTE_RESET_EARLY : 0)) {
+            if (groundNear) {
+                if (glideTicks >= resetInterval.get()) stats.resetsSkipped++;
+            }
+            // Turning with the elytra closed gets us set back: wait for a straight stretch, a point of durability costs less
+            else if (route && !straightAhead()) {
+                if (glideTicks == resetInterval.get()) stats.resetsLate++;
+            }
             // Not seen gliding: a "close" could open it instead. Wait for the flag to settle, or for the reopen above
             else if (mc.player.isGliding()) {
                 close();
@@ -629,6 +718,25 @@ public class ElytraControl extends Module implements Readiness {
         }
         tickAutoSpeed();
         tickLog();
+    }
+
+    /** Whether a reset fits in here: its way on is free without a turn, and the route goes there too unless it's overdue. */
+    private boolean straightAhead() {
+        Vec3d way = closedStep().multiply(closedTicks.get() + 1);
+        return follower.free(way) && follower.seesFrom(way) && (glideTicks >= resetInterval.get() || follower.headsAlong(way));
+    }
+
+    /** The step while the elytra is closed on a route: straight on and level, no faster than closed-speed. */
+    private Vec3d closedStep() {
+        double flown = Math.hypot(velX, velZ);
+        return flown < 1.0E-4 ? Vec3d.ZERO : new Vec3d(velX, 0, velZ).multiply(Math.min(1, closedSpeed.get() / 20 / flown));
+    }
+
+    /** Baritone has a route and we aren't in the air: jump and open. Not once it's landing. */
+    private boolean takeOffForRoute() {
+        if (!onRoute() || BaritoneFlight.landing() || BaritoneFlight.path().isEmpty()) return false;
+        takeOffForExplorer(false);
+        return true;
     }
 
     /** Speeds up a little each tick of flying at full speed, unless holding after a setback. */
@@ -681,6 +789,18 @@ public class ElytraControl extends Module implements Readiness {
         reopenCooldown = REOPEN_COOLDOWN_TICKS;
     }
 
+    /**
+     * No Fall modules (Meteor's, No Fall+) say "on the ground" in mid-air when a block below comes close. The server closes the
+     * elytra at that, then refuses the speed and sets us back to that very spot. While flying only a real landing is reported.
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    private void onSendMove(PacketEvent.Send event) {
+        if (!(event.packet instanceof PlayerMoveC2SPacket move) || mc.player == null || !move.isOnGround()
+            || mc.player.isOnGround() || !flying()) return;
+        ((PlayerMoveC2SPacketAccessor) move).setOnGround(false);
+        stats.falseGrounds++;
+    }
+
     /** The server says what hurt us: a wall (fly_into_wall), a fall, something else. */
     private void onHit(EntityDamageS2CPacket hit) {
         if (!logging.get() || mc.player == null || hit.entityId() != mc.player.getId()) return;
@@ -703,7 +823,7 @@ public class ElytraControl extends Module implements Readiness {
         // Setbacks close together double the pause each time.
         setbackStreak = moduleTicks - lastSetbackTick <= SETBACK_STREAK_TICKS ? Math.min(setbackStreak + 1, 3) : 0;
         lastSetbackTick = moduleTicks;
-        boolean recover = setbackRecovery.get() || Modules.get().get(AreaExplorer.class).isActive();
+        boolean recover = setbackRecovery.get() || unattended();
         pauseTicks = recover ? setbackPause.get() << setbackStreak : 0;
         velX = velZ = 0;
         // Refused while climbing or sinking, not at full horizontal speed: the vertical speed is what's too high here
@@ -808,6 +928,22 @@ public class ElytraControl extends Module implements Readiness {
             velY = whileOpen(climb(1));
             ((IVec3d) event.movement).meteor$set(0, velY, 0);
             mc.player.setVelocity(0, velY, 0);
+            return;
+        }
+
+        if (onRoute()) {
+            climb(0);
+            Vec3d step = routeStep();
+            groundNear = groundBelow(GROUND_GUARD_BLOCKS);
+            ((IVec3d) event.movement).meteor$set(step.x, step.y, step.z);
+            mc.player.setVelocity(step);
+            // The server sees the player look where they fly, the camera stays free. Looking up, as it glides along on its own
+            // from the look and the last speed: looking level that builds up to 30 b/s, and stopping short of a wall hurts as if
+            // we had flown into it.
+            if (step.horizontalLength() > 0.01) routeYaw = Math.toDegrees(Math.atan2(-step.x, step.z));
+            Rotations.rotate(routeYaw, ROUTE_PITCH, -50);
+            clearance = -1;
+            stats.sample(Math.hypot(velX, velZ) * 20, -1);
             return;
         }
 

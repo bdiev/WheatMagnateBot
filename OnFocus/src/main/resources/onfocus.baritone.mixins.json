@@ -3,6 +3,8 @@
   "package": "dev.onfocus.addon.mixin.baritone",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "ElytraProcessMixin",
+    "ElytraBehaviorMixin",
     "ElytraProcessAccessor",
     "ElytraBehaviorAccessor",
     "ElytraPathManagerAccessor"
