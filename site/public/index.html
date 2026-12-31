@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=391">
+  <link rel="stylesheet" href="/styles.css?v=392">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -251,7 +251,7 @@
         <div class="mapart-image-layout">
           <div class="mapart-image-view">
             <div id="mapartImageFrame" class="mapart-image-frame">
-              <canvas id="mapartImagePreview" tabindex="0" role="img" aria-label="The picture in carpet colours"></canvas>
+              <canvas id="mapartImagePreview" tabindex="0" role="img" aria-label="The picture in carpet colours. Arrow keys move the picture, with Shift the text"></canvas>
               <span class="mapart-image-grid" aria-hidden="true"></span>
             </div>
             <p id="mapartImageStatus" class="mapart-dialog-meta" aria-live="polite"></p>
@@ -275,6 +275,15 @@
             <label class="mapart-slider"><span>Contrast</span><input id="mapartImageContrast" type="range" min="-100" max="100" step="5" value="0"></label>
             <label id="mapartImageSaturationRow" class="mapart-slider"><span>Saturation</span><input id="mapartImageSaturation" type="range" min="-100" max="100" step="5" value="0"></label>
             <fieldset class="mapart-image-colors"><legend>Carpets to use</legend><div id="mapartImageColors"></div></fieldset>
+            <label class="account-field">Text on the map art<textarea id="mapartImageText" class="mapart-image-text" rows="2" maxlength="120" autocomplete="off" aria-describedby="mapartImageTextNote"></textarea></label>
+            <p id="mapartImageTextNote" class="mapart-dialog-meta mapart-image-note" aria-live="polite" hidden></p>
+            <div id="mapartImageTextOptions" class="mapart-image-text-options" hidden>
+              <div class="mapart-image-size">
+                <label class="account-field">Text colour<select id="mapartImageTextColor"></select></label>
+                <label class="account-field">Outline<select id="mapartImageTextOutline"></select></label>
+              </div>
+              <label class="mapart-slider"><span>Text size</span><input id="mapartImageTextSize" type="range" min="5" max="100" step="1" value="35"></label>
+            </div>
           </div>
         </div>
         <div class="mapart-dialog-actions mapart-image-actions">
@@ -2358,6 +2367,6 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=458" defer></script>
+    <script src="/app.js?v=459" defer></script>
   </body>
 </html>

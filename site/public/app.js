@@ -17162,7 +17162,7 @@ function loadMapartScript(source) {
 }
 
 async function loadMapartImageTools() {
-  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=4');
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=5');
 }
 
 function saveFile(blob, name) {
@@ -17510,6 +17510,9 @@ function handleMapartistClick(event) {
 // ---------- A picture turned into a map art
 
 const MAPART_MAX_MAPS = 64;
+const MAPART_TEXT_FONT = '"Gloss And Bloom"';
+// Everything the font has no letters for, Cyrillic among them
+const MAPART_TEXT_MISSING = /[^\s\x20-\x7e¡-£¥¨©«®°´»¿-ÏÑ-Ýß-ïñ-ýÿıŒœŠšŸŽžˆˇ˚˜–—‘’‚“”„•…‰‹›⁄€™−]/gu;
 
 // waiting: the pictures still to come, when several were chosen for the queue
 async function openMapartImage(file, { waiting = null, number = 1 } = {}) {
@@ -17570,6 +17573,14 @@ function resetMapartImage() {
   $('#mapartImageBackground').value = '#ffffff';
   $('#mapartImageZoom').value = 1;
   for (const name of ['Brightness', 'Contrast', 'Saturation']) $(`#mapartImage${name}`).value = 0;
+  Object.assign(image, { textX: 0.5, textY: 0.8 });
+  const carpets = MAPARTIST_COLORS.map(([name], color) => `<option value="${color}">${escapeHtml(name[0].toUpperCase() + name.slice(1).replaceAll('_', ' '))}</option>`).join('');
+  $('#mapartImageText').value = '';
+  $('#mapartImageTextColor').innerHTML = carpets;
+  $('#mapartImageTextOutline').innerHTML = `<option value="-1">None</option>${carpets}`;
+  $('#mapartImageTextColor').value = 0;
+  $('#mapartImageTextOutline').value = 15;
+  $('#mapartImageTextSize').value = 35;
   $('#mapartImageColors').innerHTML = MAPARTIST_COLORS.map(([name, hex], color) => {
     const label = name.replaceAll('_', ' ');
     return `<button type="button" data-mapart-color="${color}" aria-pressed="true" aria-label="${label}" title="${label}" style="--carpet: ${hex}"></button>`;
@@ -17615,8 +17626,7 @@ function renderMapartImage() {
   const fit = $('#mapartImageFit').value;
   $('#mapartImageZoomRow').hidden = fit !== 'crop';
   $('#mapartImageFrame').classList.toggle('can-move', fit === 'crop');
-  const enabled = Boolean(state.mapartistData?.enabled);
-  image.cells = null;
+  image.cells = image.bare = null;
   try {
     if (![wide, high].every(value => Number.isInteger(value) && value >= 1) || wide * high > MAPART_MAX_MAPS) {
       throw new Error(`Give whole numbers, at most ${MAPART_MAX_MAPS} maps in all.`);
@@ -17630,6 +17640,46 @@ function renderMapartImage() {
       palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value, fit: $('#mapartImageTones').value !== 'own', grey: $('#mapartImageTones').value === 'grey',
       ...Object.fromEntries(['Brightness', 'Contrast', 'Saturation'].map(name => [name.toLowerCase(), Number($(`#mapartImage${name}`).value)]))
     });
+    const frame = $('#mapartImageFrame');
+    frame.style.setProperty('--mapart-ratio', wide / high);
+    frame.style.setProperty('--mapart-columns', wide);
+    frame.style.setProperty('--mapart-rows', high);
+    Object.assign(image, { bare: cells, palette, width, height });
+  } catch (error) {
+    status.textContent = error.message;
+    status.classList.add('is-bad');
+  }
+  renderMapartText();
+}
+
+/** Puts the text over the carpets of the picture, which stay as they are, and shows the result. */
+function renderMapartText() {
+  const image = state.mapartImage;
+  if (!image) return;
+  const text = $('#mapartImageText').value;
+  const written = Boolean(text.trim());
+  $('#mapartImageTextOptions').hidden = !written;
+  $('#mapartImageFrame').classList.toggle('has-text', written);
+  const missing = [...new Set(text.match(MAPART_TEXT_MISSING) || [])].join(' ');
+  const note = $('#mapartImageTextNote');
+  const failed = written && image.fontFailed;
+  note.hidden = !missing && !failed;
+  note.textContent = failed ? 'The font could not be loaded: the text is in another one.' : `The font has only Latin letters. In another font: ${missing}`;
+  if (written && !image.fontAsked) {
+    image.fontAsked = true;
+    document.fonts.load(`40px ${MAPART_TEXT_FONT}`).then(fonts => { image.fontFailed = !fonts.length; }, () => { image.fontFailed = true; })
+      .then(() => { image.fontReady = true; if (state.mapartImage === image) renderMapartText(); });
+  }
+  const enabled = Boolean(state.mapartistData?.enabled);
+  image.cells = image.textBox = null;
+  // Not in a wrong font for a moment, and never sent in one: the buttons wait for it too
+  if (image.bare && (!written || image.fontReady)) {
+    const { width, height, palette } = image;
+    const { cells, box, x, y } = globalThis.mapartImage.writeText(image.bare, width, height, {
+      text, font: `${MAPART_TEXT_FONT}, cursive`, size: Number($('#mapartImageTextSize').value) / 100, x: image.textX, y: image.textY,
+      color: Number($('#mapartImageTextColor').value), outline: Number($('#mapartImageTextOutline').value)
+    });
+    Object.assign(image, { cells, textBox: box, textX: x, textY: y });
     const canvas = $('#mapartImagePreview');
     canvas.width = width;
     canvas.height = height;
@@ -17639,17 +17689,12 @@ function renderMapartImage() {
       drawn.data[index * 4 + 3] = 255;
     });
     canvas.getContext('2d').putImageData(drawn, 0, 0);
-    const frame = $('#mapartImageFrame');
-    frame.style.setProperty('--mapart-ratio', wide / high);
-    frame.style.setProperty('--mapart-columns', wide);
-    frame.style.setProperty('--mapart-rows', high);
-    Object.assign(image, { cells, width, height });
-    const count = wide * high;
-    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${fit === 'crop' ? ' · drag to move' : ''}${enabled ? ' · the bot is building: add it to the queue' : ''}`;
+    const count = width * height / 128 / 128;
+    const crop = $('#mapartImageFit').value === 'crop';
+    const move = box ? ` · drag the text${crop ? ' or the picture' : ''} to move it` : crop ? ' · drag to move' : '';
+    const status = $('#mapartImageStatus');
+    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${move}${enabled ? ' · the bot is building: add it to the queue' : ''}`;
     status.classList.remove('is-bad');
-  } catch (error) {
-    status.textContent = error.message;
-    status.classList.add('is-bad');
   }
   $('#mapartImageUse').disabled = !image.cells || enabled || state.mapartistUploading;
   $('#mapartImageDownload').disabled = !image.cells;
@@ -17678,19 +17723,35 @@ function moveMapartImage(across, down) {
   if (!mapartImageTimer) queueMapartImage();
 }
 
+function moveMapartText(across, down) {
+  const image = state.mapartImage;
+  if (!image?.textBox) return;
+  image.textX += across / image.width;
+  image.textY += down / image.height;
+  renderMapartText();
+}
+
 function handleMapartImageDrag(event) {
   const canvas = event.currentTarget;
-  if (event.type === 'pointerdown') canvas.setPointerCapture(event.pointerId);
-  if (event.type !== 'pointermove' || !canvas.hasPointerCapture(event.pointerId)) return;
   const scale = canvas.width / canvas.clientWidth;
-  moveMapartImage(event.movementX * scale, event.movementY * scale);
+  const held = canvas.hasPointerCapture(event.pointerId);
+  if (event.type === 'pointerdown' || !held) {
+    // Easier to grab with a finger than the thin letters themselves
+    const box = state.mapartImage?.textBox;
+    const [x, y, near] = [event.offsetX * scale, event.offsetY * scale, 8 * scale];
+    const onText = Boolean(box) && x > box.left - near && x < box.right + near && y > box.top - near && y < box.bottom + near;
+    canvas.classList.toggle('is-on-text', onText);
+  }
+  if (event.type === 'pointerdown') canvas.setPointerCapture(event.pointerId);
+  else if (held) (canvas.classList.contains('is-on-text') ? moveMapartText : moveMapartImage)(event.movementX * scale, event.movementY * scale);
 }
 
 function handleMapartImageKey(event) {
   const step = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] }[event.key];
   if (!step) return;
   event.preventDefault();
-  moveMapartImage(...step);
+  if (event.shiftKey) moveMapartText(...step.map(pixels => pixels / 4));
+  else moveMapartImage(...step);
 }
 
 async function useMapartImage({ download = false, queue = false } = {}) {
@@ -20036,6 +20097,7 @@ $('#tab-mapartist')?.addEventListener('click', handleMapartistClick);
 $('#tab-mapartist')?.addEventListener('paste', handleMapartistPaste);
 $('#mapartImageForm')?.addEventListener('input', event => {
   if (event.target.id === 'mapartImageTones') syncMapartTones();
+  if (event.target.id.startsWith('mapartImageText')) return renderMapartText();
   if (event.target.id !== 'mapartImageName') queueMapartImage();
 });
 $('#mapartImageColors')?.addEventListener('click', handleMapartImageClick);

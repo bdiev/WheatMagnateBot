@@ -333,5 +333,61 @@
     return new Response(packed).blob();
   }
 
-  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture };
+  /**
+   * Writes text over the carpets: every letter in one carpet colour with hard edges, so it stays readable.
+   *   font            CSS font family; it has to be loaded
+   *   size            height of a line as a share of the map art's height; made smaller when the text would be too wide
+   *   x, y            where the middle of the text is, 0 to 1
+   *   color, outline  numbers of the carpets; outline -1 = none
+   * Gives the new cells, the box around the text, and x and y as they were used: the text is kept on the map art.
+   */
+  function writeText(cells, width, height, { text, font, size = 0.25, x = 0.5, y = 0.5, color = 0, outline = -1 }) {
+    const lines = text.replace(/\s+$/, '').split('\n').map(line => line.trim());
+    if (!lines.some(Boolean)) return { cells, box: null, x, y };
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.textAlign = 'center';
+    context.lineJoin = 'round';
+    // What the letters really cover: the loops of a script font reach far out of their line
+    const measure = pixels => {
+      context.font = `${pixels}px ${font}`;
+      const box = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+      lines.forEach((line, index) => {
+        if (!line) return;
+        const own = context.measureText(line);
+        box.left = Math.min(box.left, -own.actualBoundingBoxLeft);
+        box.right = Math.max(box.right, own.actualBoundingBoxRight);
+        box.top = Math.min(box.top, index * pixels - own.actualBoundingBoxAscent);
+        box.bottom = Math.max(box.bottom, index * pixels + own.actualBoundingBoxDescent);
+      });
+      return box;
+    };
+    let pixels = Math.max(4, size * height);
+    let box = measure(pixels);
+    const share = Math.min(1, width * 0.96 / (box.right - box.left), height * 0.96 / (box.bottom - box.top));
+    if (share < 1) box = measure(pixels *= share);
+    const edge = outline < 0 ? 0 : Math.max(1, pixels / 24);
+    const inside = (at, long, all) => Math.max(long / 2 / all, Math.min(1 - long / 2 / all, at));
+    x = inside(x, Math.min(width, box.right - box.left + edge * 2), width);
+    y = inside(y, Math.min(height, box.bottom - box.top + edge * 2), height);
+    const left = Math.round(x * width - (box.left + box.right) / 2);
+    const top = Math.round(y * height - (box.top + box.bottom) / 2);
+    const written = cells.slice();
+    const lay = (carpet, draw) => {
+      context.clearRect(0, 0, width, height);
+      lines.forEach((line, index) => draw(line, left, top + index * pixels));
+      const { data } = context.getImageData(0, 0, width, height);
+      for (let index = 0; index < written.length; index += 1) if (data[index * 4 + 3] >= 110) written[index] = carpet;
+    };
+    if (edge) {
+      context.lineWidth = edge * 2;
+      lay(outline, (...at) => { context.strokeText(...at); context.fillText(...at); });
+    }
+    lay(color, (...at) => context.fillText(...at));
+    return { cells: written, x, y, box: { left: left + box.left - edge, right: left + box.right + edge, top: top + box.top - edge, bottom: top + box.bottom + edge } };
+  }
+
+  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, writeText };
 })();

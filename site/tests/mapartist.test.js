@@ -182,6 +182,37 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
       if (tiles[x >> 7][Math.floor(index / width) * 128 + (x & 127)] !== color.toString(16)) assert.fail(`cell ${index}`);
     });
   }
+  // Text goes over the carpets in the chosen colour, never wider than the map art and never off it
+  {
+    let drawn = [];
+    const size = () => parseFloat(context.font);
+    const context = {
+      measureText: line => ({ actualBoundingBoxLeft: line.length * size() / 4, actualBoundingBoxRight: line.length * size() / 4, actualBoundingBoxAscent: size() * 0.7, actualBoundingBoxDescent: size() * 0.2 }),
+      clearRect() { drawn = []; },
+      fillText(line, x, y) { drawn.push([x - line.length * size() / 4, y - size() * 0.7, x + line.length * size() / 4, y + size() * 0.2]); },
+      strokeText(line, x, y) { const edge = context.lineWidth / 2; drawn.push([x - line.length * size() / 4 - edge, y - size() * 0.7 - edge, x + line.length * size() / 4 + edge, y + size() * 0.2 + edge]); },
+      getImageData(_x, _y, width, height) {
+        const data = new Uint8ClampedArray(width * height * 4);
+        for (let at = 0; at < width * height; at += 1) if (drawn.some(([l, t, r, b]) => at % width >= l && at % width < r && Math.floor(at / width) >= t && Math.floor(at / width) < b)) data[at * 4 + 3] = 255;
+        return { data };
+      }
+    };
+    page.document = { createElement: () => ({ getContext: () => context }) };
+    const under = new Uint8Array(256 * 128).fill(3);
+    const write = options => page.mapartImage.writeText(under, 256, 128, { font: 'any', text: 'Magnate', color: 0, ...options });
+    const plain = write({});
+    assert.deepEqual([...new Set(plain.cells)].sort(), [0, 3]);
+    assert.ok(under.every(color => color === 3), 'the picture below is kept');
+    assert.deepEqual([...new Set(write({ outline: 15 }).cells)].sort((a, b) => a - b), [0, 3, 15]);
+    for (const options of [{ y: 1 }, { x: -3, y: -3 }, { text: 'One\nTwo\nThree', y: 0.9, outline: 15 }, { size: 1, text: 'A very long line of words' }]) {
+      const { box } = write(options);
+      assert.ok(box.left >= -1 && box.top >= -1 && box.right <= 257 && box.bottom <= 129, JSON.stringify([options, box]));
+    }
+    assert.equal(write({ text: ' \n ' }).cells, under);
+    const missing = new RegExp(/MAPART_TEXT_MISSING = \/(.+)\/gu/.exec(app)[1], 'gu');
+    assert.deepEqual('Hello, Café №1 Ґ'.match(missing), ['№', 'Ґ']);
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'fonts', 'Gloss_And_Bloom.ttf')));
+  }
   // The site's security policy lets pictures come from itself and data: only
   assert.ok(!/\.src = (?:url|URL\.createObjectURL)/.test(app.slice(app.indexOf('const MAPARTIST_COLORS'), app.indexOf('async function loadTrader'))), 'no picture is opened behind a blob: link');
   for (const id of app.match(/#mapartImage[A-Z]\w*/g)) assert.ok(html.includes(`id="${id.slice(1)}"`), `the converter has ${id}`);
