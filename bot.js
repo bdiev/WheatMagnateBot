@@ -88,6 +88,7 @@ const { chooseObserver } = require('./features/serverObserver');
 const { createFollowFeature } = require('./features/follow');
 const { createStoneMiner } = require('./features/stoneMiner');
 const { createTrader } = require('./features/trader');
+const { MAPARTIST_ROLE } = require('./features/mapartist');
 const { createMapartistStorage, loadMapartistStates } = require('./features/mapartist/storage');
 const { GEMINI_API_KEY, GEMINI_MODEL, GEMINI_MODELS, askGemini, classifyGeminiError } = require('./features/gemini');
 const { createLogSwitches } = require('./features/logSwitches');
@@ -7100,7 +7101,7 @@ async function syncMapartistSchematic(runtime, accountId) {
 
 async function executeManagedAccountCommand(command) {
   await multiAccountRegistry?.load();
-  const runtime = multiBotManager?.get(command.account_id);
+  let runtime = multiBotManager?.get(command.account_id);
   const refreshedAccount = multiAccountRegistry?.get(command.account_id);
   if (runtime && refreshedAccount) runtime.account = refreshedAccount;
   const type = String(command.command_type || '');
@@ -7132,6 +7133,12 @@ async function executeManagedAccountCommand(command) {
   if (type === 'account_reauthorize') return multiBotManager.reauthorize(command.account_id);
   if (type === 'account_pause') return multiBotManager.pause(command.account_id);
   if (type === 'account_resume') return multiBotManager.resume(command.account_id);
+  // The setup of a Mapartist that has not been in the game yet: its modules are
+  // made for it, without a connection
+  if (!runtime && refreshedAccount?.role === MAPARTIST_ROLE &&
+      (type === 'mapartist_configure' || type === 'mapartist_toggle' && payload.enabled === false)) {
+    runtime = multiBotManager?.ensureRuntime(command.account_id);
+  }
   if (!runtime) throw new Error('Account runtime is not active.');
   if (runtime.account?.role === PEARL_LOADER_ROLE) {
     throw new Error('Manual modules and commands are disabled for the Pearl Loader account.');

@@ -16915,7 +16915,7 @@ function renderMapartistSetup({ force = false } = {}) {
   const mapartist = state.mapartistData;
   if (!mapartist) return;
   const config = mapartistCurrent();
-  const locked = Boolean(mapartist.enabled || !mapartist.connected);
+  const locked = Boolean(mapartist.enabled);
   if (!state.mapartistDraft || force) {
     if (force) for (const id of ['#mapartistPlaces', '#mapartistChests']) delete state.renderSignatures[id];
     renderStable('#mapartistPlaces', MAPARTIST_PLACES.map(([name, label, icon]) =>
@@ -16938,7 +16938,7 @@ function renderMapartistSetup({ force = false } = {}) {
   $('#mapartistAddChestButton').disabled = locked || (config.carpetChests?.length || 0) >= 32;
   const note = mapartistAreaNote(config);
   const area = $('#mapartistAreaNote');
-  area.textContent = mapartist.enabled ? 'Stop the Mapartist to change its setup.' : !mapartist.connected ? 'The setup can be changed while the bot is in game.' : note.text;
+  area.textContent = mapartist.enabled ? 'Stop the Mapartist to change its setup.' : note.text;
   area.classList.toggle('is-bad', Boolean(note.bad && !locked));
   $('#mapartistSaveRow').classList.toggle('is-dirty', Boolean(state.mapartistDraft));
 }
@@ -16971,6 +16971,19 @@ function renderMapartistTiles(mapartist) {
     const label = kind === 'current' && percent !== null && count <= 36 ? `<b>${percent}%</b>` : '';
     return `<span data-state="${kind}">${label}</span>`;
   }).join(''), [schematic.id, started, mapartist.tile, percent]);
+}
+
+/** How long the map art still takes, and when it is done if the bot goes on like this. */
+function mapartistTimeNote(mapartist) {
+  const left = mapartist.remainingMs;
+  if (!mapartist.tileCount || ['next', 'rest', 'done'].includes(mapartist.stage)) return '';
+  if (!Number.isFinite(left)) return mapartist.enabled ? 'time left: known after a whole map' : '';
+  const minutes = Math.max(1, Math.round(left / 60_000));
+  const hours = Math.round(minutes / 60);
+  const long = minutes < 60 ? `${minutes} min` : minutes < 600 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    : hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  const going = mapartist.running && mapartist.connected && !mapartist.lastErrorMessage;
+  return `about ${long} left${going ? `, done around ${formatDate(Date.now() + left)}` : ''}`;
 }
 
 function mapartistPercent(mapartist) {
@@ -17380,7 +17393,8 @@ function renderMapartistControl(mapartist) {
   const status = $('#mapartistStatus');
   status.textContent = text;
   status.title = text;
-  $('#mapartistTotals').textContent = `maps made: ${formatNumber(mapartist.totalMaps || 0)} · carpets placed: ${formatNumber(mapartist.totalCarpets || 0)}`;
+  const time = mapartist.available ? mapartistTimeNote(mapartist) : '';
+  $('#mapartistTotals').textContent = `${time ? `${time} · ` : ''}maps made: ${formatNumber(mapartist.totalMaps || 0)} · carpets placed: ${formatNumber(mapartist.totalCarpets || 0)}`;
   const progress = $('#mapartistProgress');
   $('#mapartistProgressRow').hidden = !(mapartist.available && mapartist.stage === 'build' && mapartist.total);
   $('#mapartistPercent').textContent = `${mapartistPercent(mapartist) ?? 0}%`;
@@ -17530,12 +17544,11 @@ async function openMapartImage(file, { waiting = null, number = 1 } = {}) {
     picture.src = await readAsDataUrl(file);
     await picture.decode().catch(() => { throw new Error('This file is not a picture the browser can open.'); });
     const [width, height] = [picture.naturalWidth || 128, picture.naturalHeight || 128];
-    // The picture keeps its shape as well as whole maps allow
-    const ratio = width / height;
-    const wide = Math.min(8, Math.max(1, Math.round(ratio)));
-    const high = Math.min(8, Math.max(1, Math.round(1 / ratio)));
+    // Begins with the smallest size that keeps the shape of the picture
+    const sizes = globalThis.mapartImage.suggestSizes(width, height, { most: MAPART_MAX_MAPS, side: MAPART_MAX_SIDE });
+    const { wide, high } = sizes.find(size => size.best);
     state.mapartImage = { picture, accountId, wide, high, moveX: 0, moveY: 0, colors: new Set(MAPARTIST_COLORS.keys()), cells: null, waiting, number };
-    $('#mapartImageSizes').innerHTML = globalThis.mapartImage.suggestSizes(width, height, { most: MAPART_MAX_MAPS, side: MAPART_MAX_SIDE }).map(size =>
+    $('#mapartImageSizes').innerHTML = sizes.map(size =>
       `<button type="button" class="ghost-button" data-mapart-wide="${size.wide}" data-mapart-high="${size.high}" data-lost="${Math.round(size.lost * 100)}"><b>${size.wide}x${size.high}</b><small></small>${size.best ? '<em>Best</em>' : ''}</button>`).join('');
     const all = number + (waiting?.length || 0);
     $('#mapartImageTitle').textContent = all > 1 ? `Picture ${number} of ${all}` : 'Picture to Map Art';

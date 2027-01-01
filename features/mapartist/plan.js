@@ -137,7 +137,25 @@ function mapName(name, number, count) {
   return `${short} #${number}`.trim();
 }
 
+/**
+ * Milliseconds of work until the last map is done, by the maps made before; null
+ * while none has been.
+ *   times    { build, rest } of finished maps: ms for each carpet, and for all
+ *            that comes after the last carpet
+ *   carpets  how many carpets each map has that is left, the current one first
+ *   placed   share of the current map's carpets that lie, 1 once all do
+ *   rested   ms spent on the current map since then
+ */
+function timeLeft(times, carpets, { placed = 0, rested = 0 } = {}) {
+  if (!times.length || !carpets.length) return null;
+  const mean = name => times.reduce((sum, time) => sum + time[name], 0) / times.length;
+  const [build, rest] = [mean('build'), mean('rest')];
+  const [current, ...later] = carpets;
+  return Math.round(current * (1 - placed) * build + Math.max(0, rest - rested)
+    + later.reduce((sum, count) => sum + count * build + rest, 0));
+}
+
 module.exports = {
   CELLS, COLORS, EMPTY, MAP_BASE_COLORS, MAP_SIZE, PATCHES,
-  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, mapName, planCarpets
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, mapName, planCarpets, timeLeft
 };

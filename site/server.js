@@ -3891,7 +3891,13 @@ async function getMapartistState(currentUser, url) {
   const queued = available ? await pool.query(`SELECT id,name,tiles_x,tiles_z FROM mapartist_queue
     WHERE account_id=$1::uuid ORDER BY position,id`, [accountId]) : { rows: [] };
   const stored = rows[0];
-  const module = scoped?.bot?.modules?.mapartist || {};
+  const module = { ...scoped?.bot?.modules?.mapartist };
+  // A bot that has not been on for long tells nothing: an empty form would be
+  // saved over the setup it has
+  if (available && !module.config) {
+    const saved = await pool.query(`SELECT state->'config' AS config FROM mapartist_states WHERE account_id=$1::uuid`, [accountId]);
+    if (saved.rows[0]?.config) module.config = saved.rows[0].config;
+  }
   const connected = Boolean(scoped?.bot?.connected);
   return {
     accountId,

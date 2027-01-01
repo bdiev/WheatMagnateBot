@@ -40,8 +40,8 @@ const { Vec3 } = require('vec3');
 const { STORAGE_REACH, containerInteraction, sendContainerClick } = require('../../minecraft/container-interaction');
 const { countSafeFood, findSafeFood } = require('../../minecraft/food-safety');
 const {
-  CELLS, COLORS, MAP_SIZE, PATCHES,
-  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, mapName, planCarpets
+  CELLS, COLORS, EMPTY, MAP_SIZE, PATCHES,
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, mapName, planCarpets, timeLeft
 } = require('./plan');
 const { aimAtWater, readPlatform } = require('./platform');
 
@@ -78,6 +78,8 @@ const FEW_FOOD = 5;
 // Longer than any meal takes
 const MEAL_MS = 4_000;
 const SAVE_EVERY_MS = 30_000;
+// The time left is reckoned from so many of the last maps
+const TIMED_MAPS = 5;
 // Chests without a label the bot looks into for a colour that ran out
 const MAX_LOOSE_CHESTS = 24;
 // Fewer carpets than this do not tell which map they belong to
@@ -236,6 +238,10 @@ function createMapartist({
     knownMaps: Array.isArray(saved.job?.knownMaps) ? saved.job.knownMaps : [],
     // Locked maps not in the output chest yet
     toStore: Array.isArray(saved.job?.toStore) ? saved.job.toStore : [],
+    // How long the last maps took, and the work on the current one so far:
+    // whole is false when it was not built from an empty platform, null while unknown
+    times: Array.isArray(saved.job?.times) ? saved.job.times.filter(time => time?.build >= 0 && time.rest >= 0) : [],
+    spent: { ...noTime(), ...saved.job?.spent },
     totalMaps: Math.max(0, Number(saved.job?.totalMaps) || 0),
     totalCarpets: Math.max(0, Number(saved.job?.totalCarpets) || 0)
   };
@@ -281,6 +287,54 @@ function createMapartist({
   // The connection the last map was locked on
   let lockedOn = null;
 
+  // ---------- Time
+
+  // When the work was last counted; null while the bot does not work
+  let countedAt = null;
+  // Carpets of every map of a schematic
+  const carpetCounts = new WeakMap();
+
+  function noTime(whole = null) {
+    return { build: 0, rest: 0, whole };
+  }
+
+  function countTime() {
+    if (countedAt === null) return;
+    const now = Date.now();
+    if (!['next', 'rest', 'done'].includes(job.stage)) job.spent[job.stage === 'build' ? 'build' : 'rest'] += now - countedAt;
+    countedAt = now;
+  }
+
+  // Waiting for what somebody has to bring says nothing about the next maps
+  async function idle(ms) {
+    countTime();
+    countedAt = null;
+    await sleep(ms);
+  }
+
+  function carpetsOf() {
+    if (!carpetCounts.has(schematic)) carpetCounts.set(schematic, schematic.tiles.map(text => text.length - (text.split(EMPTY).length - 1)));
+    return carpetCounts.get(schematic);
+  }
+
+  function noteMapTime() {
+    countTime();
+    const carpets = carpetsOf()[job.tile];
+    const { build, rest, whole } = job.spent;
+    if (whole && carpets) job.times = [...job.times, { build: build / carpets, rest }].slice(-TIMED_MAPS);
+    // The platform is empty now
+    job.spent = noTime(true);
+  }
+
+  function remainingMs() {
+    if (!schematic || ['next', 'rest', 'done'].includes(job.stage)) return null;
+    countTime();
+    const building = job.stage === 'build';
+    return timeLeft(job.times, carpetsOf().slice(job.tile), {
+      placed: !building ? 1 : progress.total ? progress.placed / progress.total : 0, rested: building ? 0 : job.spent.rest
+    });
+  }
+
   // ---------- State
 
   function loadState() {
@@ -312,6 +366,7 @@ function createMapartist({
 
   // Written aside and renamed: a crash in between must not lose the stage
   function saveState() {
+    countTime();
     lastSavedAt = Math.max(Date.now(), lastSavedAt + 1);
     storage?.save({ savedAt: lastSavedAt, config, job: JSON.parse(JSON.stringify(job)), schematicId: schematic?.id || null });
     if (!stateFile) return;
@@ -344,7 +399,7 @@ function createMapartist({
     return {
       enabled: job.enabled, desiredEnabled: job.enabled, running, phase, stage: job.stage,
       run: job.run, tile: job.tile, tileCount: schematic?.tiles.length || 0, schematicName: schematic?.name || null, schematicId: schematic?.id || null,
-      placed: progress.placed, total: progress.total,
+      placed: progress.placed, total: progress.total, remainingMs: remainingMs(),
       missing: [...missingColors.keys()].map(carpetName),
       totalMaps: job.totalMaps, totalCarpets: job.totalCarpets, sessionCarpets, sessionStartedAt,
       unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage, foodProblem,
@@ -357,6 +412,7 @@ function createMapartist({
   }
 
   function setStage(stage) {
+    countTime();
     job.stage = stage;
     saveState();
     notifyChange();
@@ -397,6 +453,7 @@ function createMapartist({
     job.locate = locate;
     job.run = Date.now();
     job.mapId = null;
+    job.spent = noTime();
     progress = { placed: 0, total: 0 };
     saveState();
     notifyChange();
@@ -414,7 +471,7 @@ function createMapartist({
     // The archive copies the schematic that is replaced now
     await sendToArchive();
     if (job.unarchived.length) throw new Error('The database does not answer: the last map is not in the archive yet.');
-    const begun = { stage: 'build', tile: 0, locate, run: Date.now(), mapId: null, restLeft: 0 };
+    const begun = { stage: 'build', tile: 0, locate, run: Date.now(), mapId: null, restLeft: 0, spent: noTime(locate ? null : true) };
     const savedAt = Math.max(Date.now(), lastSavedAt + 1);
     const taken = await storage.takeQueued({ savedAt, config, job: { ...JSON.parse(JSON.stringify(job)), ...begun } });
     if (!taken) return false;
@@ -517,6 +574,8 @@ function createMapartist({
   }
 
   function haltLoop() {
+    countTime();
+    countedAt = null;
     generation += 1;
     for (const cancel of openingCancels) cancel();
     if (running) {
@@ -560,6 +619,7 @@ function createMapartist({
     const steps = { build, draw, lock, name, store, wash, drain, dry, next, rest };
     while (active()) {
       try {
+        countedAt ??= Date.now();
         if (!found && !['next', 'rest'].includes(job.stage)) await findPlatform(context);
         if (!active()) break;
         if (['build', 'draw', 'lock', 'rest'].includes(job.stage)) await fetchFood(context);
@@ -579,7 +639,7 @@ function createMapartist({
           log(`[Mapartist] ${error.message} Retrying.`, 'warn');
           notifyChange();
         }
-        await sleep(error.code === 'MAPARTIST_SUPPLY' ? supplyRetryMs : retryMs);
+        await idle(error.code === 'MAPARTIST_SUPPLY' ? supplyRetryMs : retryMs);
       }
     }
   }
@@ -1004,6 +1064,7 @@ function createMapartist({
       saveState();
       if (job.tile) log(`[Mapartist] The carpets on the platform belong to map ${job.tile + 1}: going on with that one.`);
     }
+    if (job.spent.whole === null) job.spent.whole = !view.cells.some(cell => cell >= 0);
     const tile = decodeTile(schematic.tiles[job.tile]);
     const sum = check => tile.reduce((total, color, index) => total + (check(color, view.cells[index]) ? 1 : 0), 0);
     log(`[Mapartist] Checked the platform: ${sum((color, cell) => color >= 0 && cell === color)} of ${sum(color => color >= 0)} carpets of map ${job.tile + 1} are in place, ${sum((color, cell) => cell >= 0 && cell !== color)} are wrong.`);
@@ -2025,6 +2086,7 @@ function createMapartist({
     await dropLeftovers(context);
     if (!active()) return;
 
+    noteMapTime();
     job.tile += 1;
     progress = { placed: 0, total: 0 };
     if (job.tile < schematic.tiles.length) {

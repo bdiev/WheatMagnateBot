@@ -28,6 +28,16 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(plan.planCarpets(new Array(200).fill(3), 2, new Map([[3, { count: 10, stacks: 1 }]])).get(3), 74, 'carried stacks take slots too');
 }
 
+// ---------- Time left
+{
+  const times = [{ build: 90, rest: 50_000 }, { build: 110, rest: 70_000 }];
+  assert.equal(plan.timeLeft([], [100]), null, 'nobody knows before the first map');
+  assert.equal(plan.timeLeft(times, [1000, 1000]), 2 * (100_000 + 60_000));
+  assert.equal(plan.timeLeft(times, [1000, 500], { placed: 0.5 }), 50_000 + 60_000 + 50_000 + 60_000);
+  assert.equal(plan.timeLeft(times, [1000], { placed: 1, rested: 20_000 }), 40_000);
+  assert.equal(plan.timeLeft(times, [1000], { placed: 1, rested: 90_000 }), 0);
+}
+
 // ---------- Names
 {
   assert.equal(plan.mapName('Daniel in the Lions’ Den', 1, 20), 'Daniel in the Lions’ Den #1');
@@ -478,6 +488,39 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       await until(() => db.state.job.enabled === false, 'the finished state in the database', movedLogs);
     }
 
+    // The setup of a bot that has not been in the game since the start is saved without connecting it
+    {
+      const source = fs.readFileSync(path.join(__dirname, '..', 'bot.js'), 'utf8').replace(/\r\n/g, '\n');
+      const from = source.indexOf('async function executeManagedAccountCommand');
+      const { BotManager } = require('../site/accounts/bot-manager');
+      const { MinecraftBotRuntime } = require('../site/accounts/minecraft-bot-runtime');
+      const account = { id: '33333333-3333-3333-3333-333333333333', username: 'Artist', role: 'mapartist', enabled: false, host: 'localhost', port: 25565 };
+      const registry = { load: async () => {}, get: () => account, list: () => [account] };
+      const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mapartist-offline-'));
+      const saved = [];
+      const published = [];
+      const manager = new BotManager({ registry, runtimeFactory: own => new MinecraftBotRuntime({
+        account: own, moduleOptions: { dataRoot, mapartistStorage: { initial: null, save: state => saved.push(state) } },
+        botFactory: () => { throw new Error('connected'); }
+      }) });
+      const page = {
+        multiAccountRegistry: registry, multiBotManager: manager, PEARL_LOADER_ROLE: 'pearl_loader', MAPARTIST_ROLE: 'mapartist',
+        persistManagedRuntimeStatus: async status => published.push(status)
+      };
+      require('node:vm').runInNewContext(`${source.slice(from, source.indexOf('\n}\n', from) + 2)}\nglobalThis.run = executeManagedAccountCommand;`, page);
+      const send = (command_type, payload) => page.run({ account_id: account.id, command_type, payload });
+      await assert.rejects(send('mapartist_toggle', { enabled: true }), /not active/, 'nothing is started offline');
+      await send('mapartist_configure', { start: POINTS.table, anvil: POINTS.anvil });
+      assert.deepEqual(JSON.parse(JSON.stringify(saved.at(-1).config.anvil)), POINTS.anvil);
+      assert.deepEqual(JSON.parse(JSON.stringify(published.at(-1).modules.mapartist.config.anvil)), POINTS.anvil, 'the site shows it');
+      assert.equal(published.at(-1).connected, false);
+      account.role = 'general';
+      await manager.get(account.id).destroy?.();
+      manager.runtimes.clear();
+      await assert.rejects(send('mapartist_configure', {}), /not active/);
+      fs.rmSync(dataRoot, { recursive: true, force: true });
+    }
+
     // Names in the anvil: not a carpet before there are levels for every map
     {
       const den = createServer();
@@ -505,11 +548,17 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       den.anvil = 'damaged_anvil';
       await until(() => naming.getStatus().stage === 'wash', 'the first named map', denLogs);
       assert.equal(den.level, 1);
+      assert.equal(naming.getStatus().remainingMs, null, 'no map is done yet');
       await until(() => den.renames === 2, 'the second name', denLogs);
+      assert.ok(naming.getStatus().remainingMs >= 0);
       // A restart before it was noted: the name is there already, and no level is left
       naming.detachBot();
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.equal(saved.job.stage, 'name');
+      const [time, ...others] = saved.job.times;
+      assert.equal(others.length, 0);
+      // The waits for the level and the anvil are no work
+      assert.ok(time.build * 9 < 3_000 && time.rest > 0 && time.rest < 5_000, JSON.stringify(time));
       naming = make(den, denLogs, { stateFile: file });
       const again = connect(den);
       naming.attachBot(again);

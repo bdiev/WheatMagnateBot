@@ -277,6 +277,21 @@ assert.equal(context.form.mapartistFoundPlace('dropPoint', {}), undefined);
 assert.equal(context.form.mapartistFoundPlace('anvil', {}), undefined, 'an anvil is never looked for');
 assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(10, 70, -100) })), corner(63, 70, -65));
 
+// ---------- Time left
+{
+  const at = app.indexOf('function mapartistTimeNote');
+  const page = vm.createContext({ formatDate: () => 'Jan 02, 09:00' });
+  vm.runInContext(app.slice(at, app.indexOf('\n}\n', at) + 2) + '\nglobalThis.note = mapartistTimeNote;', page);
+  const on = { tileCount: 20, stage: 'build', enabled: true, running: true, connected: true };
+  const minutes = count => ({ ...on, remainingMs: count * 60_000 });
+  assert.equal(page.note(minutes(45)), 'about 45 min left, done around Jan 02, 09:00');
+  assert.equal(page.note({ ...minutes(125), running: false }), 'about 2 h 5 min left');
+  assert.equal(page.note({ ...minutes(14 * 60 + 10), lastErrorMessage: 'no carpets' }), 'about 14 h left');
+  assert.match(page.note(minutes(76 * 60)), /^about 3 d 4 h left/);
+  assert.match(page.note({ ...on, remainingMs: null }), /known after a whole map/);
+  assert.equal(page.note({ ...minutes(5), stage: 'done' }), '');
+}
+
 // ---------- Managing the archive
 (async () => {
   const from = server.indexOf('const mapartName');
@@ -340,5 +355,18 @@ assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(1
   await fails(line('GET'), 405, /not allowed/);
   assert.deepEqual([(await line('DELETE')).deleted, (await line('POST', 'up')).moved], [true, true]);
   assert.match(server, /'\/api\/mapartist\/queue' && req\.method === 'POST'\) \{\s*assertBotOperator\(currentUser\);/);
+  // A bot that tells nothing: the form shows the saved setup instead of an empty one
+  const at = server.indexOf('async function getMapartistState');
+  const told = {};
+  const reading = {
+    DEFAULT_MINECRAFT_ACCOUNT_ID: 'default', assertDatabase() {}, assertBotOperator() {},
+    scopedAccountRuntime: async () => ({ account: { id: mine, role: 'mapartist' }, bot: { connected: false, modules: told } }),
+    pool: { query: async sql => ({ rows: /mapartist_states/.test(sql) ? [{ config: { anvil: corner(1, 2, 3) } }] : [] }) }
+  };
+  vm.runInNewContext(`${server.slice(at, server.indexOf('\n}\n', at) + 2)}\nglobalThis.read = getMapartistState;`, reading);
+  const shown = async () => plain((await reading.read({}, new URL('http://x/'))).state);
+  assert.deepEqual([(await shown()).config, (await shown()).loaded], [{ anvil: corner(1, 2, 3) }, false]);
+  told.mapartist = { config: { anvil: corner(4, 5, 6) } };
+  assert.deepEqual((await shown()).config, { anvil: corner(4, 5, 6) }, 'what the bot tells comes first');
   console.log('Mapartist site tests passed.');
 })().catch(error => { console.error(error); process.exit(1); });
