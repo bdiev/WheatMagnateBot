@@ -353,6 +353,36 @@ assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(1
   assert.match(left(undefined, 0), /^polygon\(0% 0%/);
 }
 
+// ---------- The plan of the base
+{
+  const layout = (config, more) => {
+    const page = vm.createContext({ state: { mapartistData: { config, ...more } } });
+    const source = app.slice(app.indexOf('const MAPARTIST_COLORS'), app.indexOf('function mapartistPlaceRow'))
+      + app.slice(app.indexOf('const MAPARTIST_PLAN_REACH'), app.indexOf('function renderMapartistPlan('));
+    vm.runInContext(`${source}\nglobalThis.plan = mapartistPlanLayout;`, page);
+    return page.plan(config, more);
+  };
+  assert.equal(layout({ carpetChests: [] }), null, 'nothing to draw without the start corner');
+  const base = {
+    start: corner(2645440, 68, -520896), dropPoint: corner(2645434, 69, -520856), duperPlate: corner(2645427, 69, -520833), foodChest: corner(2645433, 69, -520831),
+    mapChest: corner(2645433, 69, -520859), paneChest: corner(2645433, 69, -520861), table: corner(2645433, 69, -520860), anvil: corner(2645433, 69, -520863),
+    outputChest: corner(2645436, 68, -520894), carpetChests: [corner(2645435, 67, -520813), corner('', '', '')]
+  };
+  const found = { chests: [{ ...corner(2645435, 67, -520813), color: 3 }, { ...corner(2645435, 67, -520815), color: 4 }] };
+  const plan = layout(base, { found, position: corner(2645500.5, 69, -520800.5) });
+  assert.deepEqual([plan.points.length, plan.far.length, plan.chests.length], [8, 0, 2], 'a chest listed twice is drawn once');
+  assert.equal(plan.chests[0].color, 3);
+  const icons = plan.points.map(point => point.icon_at);
+  icons.forEach((a, index) => icons.slice(index + 1).forEach(b => assert.ok(Math.hypot(a.left - b.left, a.top - b.top) >= 8.4, 'the icons do not lie on each other')));
+  for (const { left, top } of [...icons, ...plan.points.map(point => point.at), plan.bot.at]) assert.ok(left >= 4 && left <= 96 && top >= 4 && top <= 96);
+  assert.ok(plan.bot.at.left > plan.area.left && plan.bot.at.left < plan.area.left + plan.area.size);
+  assert.ok(plan.points[0].at.left < plan.area.left, 'west is left');
+  assert.ok(layout({ start: base.start }, { position: corner(0, 70, 0) }).bot.at.top <= 96, 'a bot far away waits at the edge');
+  assert.ok(icons.every(icon => icon.left < plan.area.left), 'the icons stand on the side of their blocks');
+  const wrong = layout({ ...base, anvil: corner(264543, 69, -520863) }, { found });
+  assert.deepEqual(plain(wrong.far.map(point => point.name)), ['Anvil']);
+}
+
 // ---------- Time left
 {
   const at = app.indexOf('function mapartistDuration');

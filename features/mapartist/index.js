@@ -412,7 +412,8 @@ function createMapartist({
       unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage, foodProblem,
       found: found && {
         table: found.table, outputChest: found.outputChest, mapChest: found.mapChest || null, paneChest: found.paneChest || null,
-        carpetChests: found.carpetChests.length, colors: [...new Set(found.carpetChests.map(chest => chest.color))].map(carpetName)
+        carpetChests: found.carpetChests.length, colors: [...new Set(found.carpetChests.map(chest => chest.color))].map(carpetName),
+        chests: found.carpetChests.map(({ x, y, z, color }) => ({ x, y, z, color }))
       },
       config: JSON.parse(JSON.stringify(config))
     };

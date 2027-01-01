@@ -16902,12 +16902,174 @@ function mapartistFoundPlace(name, config) {
   return { x: last(start.x), y: start.y, z: last(start.z) };
 }
 
+// The places in the order of the list: where the carpets go, where the bot stands, what it opens
+const MAPARTIST_GROUPS = [['Area', ['start', 'end']], ['Where the bot stands', ['dropPoint', 'duperPlate']],
+  ['Chests and blocks', ['foodChest', 'mapChest', 'paneChest', 'table', 'anvil', 'outputChest']]];
+
+/** One line with the coordinates; the fields and what the place is for open below it. */
 function mapartistPlaceRow(key, label, icon, value, { removable = false, locked = false, found = undefined } = {}) {
-  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" step="any" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" placeholder="${escapeHtml(found === undefined ? '' : found?.[axis] ?? 'auto')}" aria-label="${escapeHtml(`${label} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
-  return `<div class="mapartist-place">
-    <div class="mapartist-place-head">${itemIcon({ name: icon })}<span>${escapeHtml(label)}</span>${MAPARTIST_STANDING.includes(key) && !locked && mapartistPosition(state.mapartistData?.position) ? `<button class="ghost-button" type="button" data-mapartist-here="${escapeHtml(key)}" title="Take the block the bot stands in" aria-label="${escapeHtml(label)}: where the bot stands">Bot's spot</button>` : ''}${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(label)}">Remove</button>` : ''}</div>
-    <div class="pearl-hatch-coordinate-row">${['x', 'y', 'z'].map(field).join('')}</div>
-  </div>`;
+  const [name, ...rest] = label.split(': ');
+  const about = rest.join(': ');
+  const field = axis => `<label class="pearl-coordinate-field"><span>${axis.toUpperCase()}</span><input type="number" step="any" value="${escapeHtml(value?.[axis] ?? '')}" data-mapartist-place="${escapeHtml(key)}" data-axis="${axis}" placeholder="${escapeHtml(found === undefined ? '' : found?.[axis] ?? 'auto')}" aria-label="${escapeHtml(`${name} ${axis.toUpperCase()}`)}"${locked ? ' disabled' : ''}></label>`;
+  const here = MAPARTIST_STANDING.includes(key) && !locked && mapartistPosition(state.mapartistData?.position);
+  return `<details class="mapartist-row" data-mapartist-row="${escapeHtml(key)}"${state.mapartistOpenRows?.has(key) ? ' open' : ''}>
+    <summary>${itemIcon({ name: icon })}<strong>${escapeHtml(name)}</strong><span class="mapartist-row-spot"></span>${removable && !locked ? `<button class="ghost-button" type="button" data-mapartist-remove="${escapeHtml(key)}" title="Remove" aria-label="Remove ${escapeHtml(name)}">&times;</button>` : ''}</summary>
+    <div class="mapartist-row-fields">
+      ${about ? `<p>${escapeHtml(about[0].toUpperCase() + about.slice(1))}</p>` : ''}
+      <div class="pearl-hatch-coordinate-row">${['x', 'y', 'z'].map(field).join('')}</div>
+      ${here ? `<button class="ghost-button" type="button" data-mapartist-here="${escapeHtml(key)}" title="Take the block the bot stands in" aria-label="${escapeHtml(name)}: where the bot stands">Bot's spot</button>` : ''}
+    </div>
+  </details>`;
+}
+
+/** What the line of a place says: its block, whether the bot found it, or what is missing. */
+function mapartistSpotText(key, value, found) {
+  const spot = mapartistPosition(value);
+  if (spot === undefined) return { text: 'X, Y and Z needed', kind: 'bad' };
+  if (spot) return { text: `${spot.x} ${spot.y} ${spot.z}`, kind: 'set' };
+  if (found) return { text: `${found.x} ${found.y} ${found.z}`, kind: 'found' };
+  if (key === 'start') return { text: 'needed', kind: 'bad' };
+  return { text: found === null ? 'not found yet' : key === 'anvil' ? 'not set: no names' : 'not set', kind: 'none' };
+}
+
+/** Follows what is typed, so the lines are right while their fields are open. */
+function syncMapartistRows(config) {
+  for (const row of document.querySelectorAll('#mapartistSetup [data-mapartist-row]')) {
+    const key = row.dataset.mapartistRow;
+    const chest = /^\d+$/.test(key);
+    const { text, kind } = mapartistSpotText(key, chest ? config.carpetChests?.[key] : config[key], chest ? undefined : mapartistFoundPlace(key, config));
+    const spot = row.querySelector('.mapartist-row-spot');
+    spot.textContent = text;
+    spot.dataset.kind = kind;
+  }
+}
+
+// Further from the area than this is not drawn: most likely a wrong number
+const MAPARTIST_PLAN_REACH = 48;
+
+/**
+ * Where everything lies around the area, as shares of a square. Icons stand in a
+ * lane outside on the side their place is on, apart from each other; a line
+ * leads to the block itself.
+ */
+function mapartistPlanLayout(config, { found = null, position = null } = {}) {
+  const start = mapartistPosition(config.start);
+  if (!start) return null;
+  const first = value => Math.floor((value + 64) / 128) * 128 - 64;
+  const area = { x: first(start.x), z: first(start.z) };
+  const beyond = ({ x, z }) => Math.max(area.x - x, x - area.x - 127, area.z - z, z - area.z - 127, 0);
+  const far = [];
+  const near = [];
+  for (const [key, label, icon] of MAPARTIST_PLACES) {
+    if (key === 'start' || key === 'end') continue;
+    const spot = mapartistPosition(config[key]) || mapartistFoundPlace(key, config);
+    if (!spot) continue;
+    const point = { key, name: label.split(':')[0], icon, spot };
+    if (beyond(spot) > MAPARTIST_PLAN_REACH) far.push({ ...point, away: beyond(spot) });
+    else near.push(point);
+  }
+  const chests = new Map();
+  (config.carpetChests || []).forEach((chest, index) => {
+    const spot = mapartistPosition(chest);
+    if (!spot) return;
+    if (beyond(spot) > MAPARTIST_PLAN_REACH) far.push({ key: String(index), name: `Carpet chest ${index + 1}`, spot, away: beyond(spot) });
+    else chests.set(`${spot.x},${spot.y},${spot.z}`, { spot, color: null });
+  });
+  for (const { color, ...spot } of found?.chests || []) {
+    if (beyond(spot) <= MAPARTIST_PLAN_REACH) chests.set(`${spot.x},${spot.y},${spot.z}`, { spot, color });
+  }
+  const drawn = [...near, ...chests.values()].map(({ spot }) => spot);
+  // Drawn as close as the places allow, or all of the area while there are none
+  const view = ['x', 'z'].map(axis => {
+    const values = drawn.length ? drawn.map(spot => spot[axis]) : [area[axis], area[axis] + 127];
+    return [Math.min(...values) - 3, Math.max(...values) + 4];
+  });
+  const span = Math.max(40, ...view.map(([from, to]) => to - from));
+  // What room is left over shows the area
+  const [west, north] = view.map(([from, to], index) => Math.max(to - span, Math.min(from, area[index ? 'z' : 'x'] + 64 - span / 2)));
+  const lane = 13;
+  const scale = (100 - 2 * lane) / span;
+  const at = ({ x, z }) => ({ left: lane + (x + 0.5 - west) * scale, top: lane + (z + 0.5 - north) * scale });
+  const bot = mapartistPosition(position);
+  const inside = value => Math.max(lane, Math.min(100 - lane, value));
+  const sides = { left: [], right: [], top: [], bottom: [] };
+  for (const point of near) {
+    point.at = at(point.spot);
+    // On the side of the area it lies on
+    const { x, z } = point.spot;
+    const [side] = Object.entries({ left: x - area.x, right: area.x + 127 - x, top: z - area.z, bottom: area.z + 127 - z }).sort((a, b) => a[1] - b[1])[0];
+    sides[side].push(point);
+  }
+  const gap = 8.5;
+  for (const [side, points] of Object.entries(sides)) {
+    const along = side === 'left' || side === 'right' ? 'top' : 'left';
+    points.sort((a, b) => a.at[along] - b.at[along]);
+    // Those that would lie on each other form a row around the middle of their blocks
+    const rows = [];
+    for (const point of points) {
+      let row = { count: 1, middle: point.at[along] };
+      while (rows.length && row.middle - rows.at(-1).middle < gap * (row.count + rows.at(-1).count) / 2) {
+        const before = rows.pop();
+        const count = before.count + row.count;
+        row = { count, middle: (before.middle * before.count + row.middle * row.count) / count };
+      }
+      rows.push(row);
+    }
+    const places = rows.flatMap(({ count, middle }) => Array.from({ length: count }, (_, index) => middle + (index - (count - 1) / 2) * gap));
+    for (let index = 0; index < places.length; index += 1) places[index] = Math.max(places[index], index ? places[index - 1] + gap : 5);
+    for (let index = places.length - 1; index >= 0; index -= 1) places[index] = Math.min(places[index], index < places.length - 1 ? places[index + 1] - gap : 95);
+    const across = side === 'left' || side === 'top' ? 5 : 95;
+    points.forEach((point, index) => { point.icon_at = along === 'top' ? { left: across, top: places[index] } : { left: places[index], top: across }; });
+  }
+  return {
+    area: { ...at({ x: area.x - 0.5, z: area.z - 0.5 }), size: 128 * scale }, block: scale,
+    points: near, far, chests: [...chests.values()].map(chest => ({ ...chest, at: at(chest.spot) })), bot: bot && { spot: bot, at: { left: inside(at(bot).left), top: inside(at(bot).top) } }
+  };
+}
+
+function renderMapartistPlan(config) {
+  const mapartist = state.mapartistData;
+  const plan = mapartistPlanLayout(config, mapartist);
+  $('#mapartistPlan').hidden = !plan;
+  const note = $('#mapartistPlanNote');
+  note.hidden = !plan?.far.length;
+  if (!plan) return;
+  note.textContent = plan.far.length ? `Far from the area, check the numbers: ${plan.far.map(({ name, away }) => `${name} (${formatNumber(away)} blocks)`).join(', ')}.` : '';
+  const share = value => `${value.toFixed(2)}%`;
+  const style = ({ left, top }) => `left: ${share(left)}; top: ${share(top)}`;
+  const title = (name, { x, y, z }) => escapeHtml(`${name}: ${x} ${y} ${z}`);
+  const size = share(Math.max(1.4, plan.block * 1.7));
+  renderStable('#mapartistPlan', `
+    <span class="mapartist-plan-area" style="${style(plan.area)}; width: ${share(plan.area.size)}; height: ${share(plan.area.size)}"></span>
+    ${plan.chests.map(({ spot, color, at }) => `<i class="mapartist-plan-chest" style="${style(at)}; width: ${size}; height: ${size}${color === null ? '' : `; background: ${MAPARTIST_COLORS[color][1]}`}" title="${title(color === null ? 'Carpet chest added by hand' : `${traderItemName(`${MAPARTIST_COLORS[color][0]}_carpet`)} chest`, spot)}"></i>`).join('')}
+    <svg viewBox="0 0 100 100" aria-hidden="true">${plan.points.map(({ at, icon_at: icon }) => `<line x1="${icon.left.toFixed(2)}" y1="${icon.top.toFixed(2)}" x2="${at.left.toFixed(2)}" y2="${at.top.toFixed(2)}"/><circle cx="${at.left.toFixed(2)}" cy="${at.top.toFixed(2)}" r=".8"/>`).join('')}</svg>
+    ${plan.bot ? `<i class="mapartist-plan-bot" style="${style(plan.bot.at)}" title="${title('The bot', plan.bot.spot)}"></i>` : ''}
+    ${plan.points.map(({ key, name, icon, spot, icon_at: at }) => `<button type="button" data-mapartist-show="${key}" style="${style(at)}" title="${title(name, spot)}" aria-label="${title(name, spot)}">${itemIcon({ name: icon })}</button>`).join('')}`, [plan]);
+}
+
+/** Every carpet colour, those without a chest marked. */
+function renderMapartistColors(found) {
+  const known = found?.colors ? new Set(found.colors) : null;
+  const names = MAPARTIST_COLORS.map(([name]) => traderItemName(`${name}_carpet`).replace(/ Carpet$/, ''));
+  const missing = known ? MAPARTIST_COLORS.flatMap(([name], index) => known.has(`${name}_carpet`) ? [] : [names[index]]) : [];
+  $('#mapartistFound').textContent = !found?.carpetChests ? 'Found by the carpets on top of them.'
+    : `Found ${found.carpetChests} by the carpets on top. ${missing.length ? `No chest found for: ${missing.join(', ')}.` : 'All 16 colours are there.'}`;
+  $('#mapartistColors').hidden = !known;
+  if (!known) return;
+  renderStable('#mapartistColors', MAPARTIST_COLORS.map(([name, hex], index) => {
+    const there = known.has(`${name}_carpet`);
+    const label = `${names[index]}: ${there ? 'found' : 'no chest found'}`;
+    return `<span role="listitem" class="${there ? '' : 'is-missing'}" style="--carpet: ${hex}" title="${label}" aria-label="${label}"></span>`;
+  }).join(''), [found.colors]);
+}
+
+function showMapartistRow(key) {
+  (state.mapartistOpenRows ||= new Set()).add(key);
+  const row = document.querySelector(`#mapartistSetup [data-mapartist-row="${key}"]`);
+  if (!row) return;
+  row.open = true;
+  row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  row.querySelector('summary').focus({ preventScroll: true });
 }
 
 // With unsaved changes the rows are left alone, unless one was added or removed
@@ -16916,30 +17078,37 @@ function renderMapartistSetup({ force = false } = {}) {
   if (!mapartist) return;
   const config = mapartistCurrent();
   const locked = Boolean(mapartist.enabled);
+  const chests = config.carpetChests || [];
   if (!state.mapartistDraft || force) {
     if (force) for (const id of ['#mapartistPlaces', '#mapartistChests']) delete state.renderSignatures[id];
-    renderStable('#mapartistPlaces', MAPARTIST_PLACES.map(([name, label, icon]) =>
-      mapartistPlaceRow(name, label, icon, config[name], { locked, found: mapartistFoundPlace(name, config) })).join(''), [config, locked, mapartist.found, Boolean(mapartist.position)]);
-    const chests = config.carpetChests || [];
-    renderStable('#mapartistChests', chests.length
-      ? chests.map((chest, index) => mapartistPlaceRow(String(index), `Carpet chest ${index + 1}`, 'chest', chest, { removable: true, locked })).join('')
-      : '<p class="trader-empty">Nothing to set: add only chests that have no carpet on top.</p>', [chests, locked]);
+    renderStable('#mapartistPlaces', MAPARTIST_GROUPS.map(([title, keys]) => `<h3>${title}</h3>${keys.map(key => {
+      const [name, label, icon] = MAPARTIST_PLACES.find(([place]) => place === key);
+      return mapartistPlaceRow(name, label.replace(' of the area', ''), icon, config[name], { locked, found: mapartistFoundPlace(name, config) });
+    }).join('')}`).join(''), [config, locked, mapartist.found, Boolean(mapartist.position)]);
+    renderStable('#mapartistChests', chests.map((chest, index) => mapartistPlaceRow(String(index), `Carpet chest ${index + 1}`, 'chest', chest, { removable: true, locked })).join(''), [chests, locked]);
     const speed = $('#mapartistSpeed');
     if (speed && document.activeElement !== speed) speed.value = config.blocksPerSecond ?? 8;
     const minutes = $('#mapartistDuperMinutes');
     if (minutes && document.activeElement !== minutes) minutes.value = config.duperMinutes ?? 3;
   }
-  const found = mapartist.found;
-  $('#mapartistFound').textContent = found?.carpetChests
-    ? `Found ${found.carpetChests} by the carpets on top, ${found.colors?.length || 0} of 16 colours.`
-    : 'Found by the carpets on top of them.';
+  syncMapartistRows(config);
+  renderMapartistPlan(config);
+  renderMapartistColors(mapartist.found);
+  const seen = new Set((mapartist.found?.chests || []).map(({ x, y, z }) => `${x},${y},${z}`));
+  const twice = chests.filter(chest => seen.has(['x', 'y', 'z'].map(axis => mapartistCoordinate(chest[axis])).join())).length;
+  $('#mapartistByHand').hidden = !chests.length;
+  $('#mapartistByHandTitle').textContent = `Added by hand: ${chests.length}`;
+  $('#mapartistByHandNote').textContent = twice ? `The bot finds ${twice === chests.length ? 'all' : twice} of them by itself: ${twice === 1 ? 'it need' : 'they need'} not be listed.`
+    : 'Needed only for chests that have no carpet on top.';
+  $('#mapartistClearChestsButton').hidden = locked;
+  $('#mapartistLocked').hidden = !locked;
   $('#mapartistSpeed').disabled = locked;
   $('#mapartistDuperMinutes').disabled = locked;
-  $('#mapartistAddChestButton').disabled = locked || (config.carpetChests?.length || 0) >= 32;
+  $('#mapartistAddChestButton').disabled = locked || chests.length >= 32;
   const note = mapartistAreaNote(config);
   const area = $('#mapartistAreaNote');
-  area.textContent = mapartist.enabled ? 'Stop the Mapartist to change its setup.' : note.text;
-  area.classList.toggle('is-bad', Boolean(note.bad && !locked));
+  area.textContent = note.text;
+  area.classList.toggle('is-bad', Boolean(note.bad));
   $('#mapartistSaveRow').classList.toggle('is-dirty', Boolean(state.mapartistDraft));
 }
 
@@ -17666,19 +17835,37 @@ function handleMapartistClick(event) {
     $('#mapartistFile').click();
     return;
   }
+  const show = event.target.closest('[data-mapartist-show]');
+  if (show) {
+    showMapartistRow(show.dataset.mapartistShow);
+    return;
+  }
   const remove = event.target.closest('[data-mapartist-remove]');
   const here = event.target.closest('[data-mapartist-here]');
+  let added = null;
   if (here) {
     const spot = mapartistPosition(state.mapartistData?.position);
     if (!spot) return;
     mapartistDraft()[here.dataset.mapartistHere] = spot;
-  } else if (event.target.closest('#mapartistAddChestButton')) mapartistDraft().carpetChests.push({ x: '', y: '', z: '' });
-  else if (remove) mapartistDraft().carpetChests.splice(Number(remove.dataset.mapartistRemove), 1);
+  } else if (event.target.closest('#mapartistAddChestButton')) {
+    added = String(mapartistDraft().carpetChests.push({ x: '', y: '', z: '' }) - 1);
+  } else if (remove || event.target.closest('#mapartistClearChestsButton')) {
+    // Taken off the page before the numbers below it change
+    event.preventDefault();
+    if (remove) mapartistDraft().carpetChests.splice(Number(remove.dataset.mapartistRemove), 1);
+    else mapartistDraft().carpetChests = [];
+    state.mapartistOpenRows = new Set([...(state.mapartistOpenRows || [])].filter(key => !/^\d+$/.test(key)));
+  }
   else if (event.target.closest('#mapartistDiscardButton')) state.mapartistDraft = null;
   else return;
   showMapartistSaveProblem(null);
   renderMapartistSetup({ force: true });
   renderMapartistControl(state.mapartistData);
+  if (added) {
+    $('#mapartistByHand').open = true;
+    showMapartistRow(added);
+    document.querySelector(`[data-mapartist-place="${added}"]`)?.focus({ preventScroll: true });
+  }
 }
 
 // ---------- A picture turned into a map art
@@ -20571,6 +20758,11 @@ document.addEventListener('change', handleTraderSetupChange);
 $('#tab-mapartist')?.addEventListener('input', handleMapartistInput);
 $('#tab-mapartist')?.addEventListener('click', handleMapartistClick);
 $('#tab-mapartist')?.addEventListener('paste', handleMapartistPaste);
+// Which rows are open outlives their redrawing; toggle does not bubble
+$('#mapartistSetup')?.addEventListener('toggle', event => {
+  const key = event.target.dataset?.mapartistRow;
+  if (key !== undefined && event.target.isConnected) (state.mapartistOpenRows ||= new Set())[event.target.open ? 'add' : 'delete'](key);
+}, true);
 $('#mapartImageForm')?.addEventListener('input', event => {
   if (event.target.id === 'mapartImageTones') syncMapartTones();
   if (event.target.id.startsWith('mapartImageText')) return renderMapartText();
