@@ -17163,7 +17163,7 @@ function loadMapartScript(source) {
 }
 
 async function loadMapartImageTools() {
-  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=5');
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=6');
 }
 
 function saveFile(blob, name) {
@@ -17535,6 +17535,8 @@ async function openMapartImage(file, { waiting = null, number = 1 } = {}) {
     const wide = Math.min(8, Math.max(1, Math.round(ratio)));
     const high = Math.min(8, Math.max(1, Math.round(1 / ratio)));
     state.mapartImage = { picture, accountId, wide, high, moveX: 0, moveY: 0, colors: new Set(MAPARTIST_COLORS.keys()), cells: null, waiting, number };
+    $('#mapartImageSizes').innerHTML = globalThis.mapartImage.suggestSizes(width, height, { most: MAPART_MAX_MAPS, side: MAPART_MAX_SIDE }).map(size =>
+      `<button type="button" class="ghost-button" data-mapart-wide="${size.wide}" data-mapart-high="${size.high}" data-lost="${Math.round(size.lost * 100)}"><b>${size.wide}x${size.high}</b><small></small>${size.best ? '<em>Best</em>' : ''}</button>`).join('');
     const all = number + (waiting?.length || 0);
     $('#mapartImageTitle').textContent = all > 1 ? `Picture ${number} of ${all}` : 'Picture to Map Art';
     $('#mapartImageUse').hidden = Boolean(waiting);
@@ -17591,6 +17593,7 @@ function resetMapartImage() {
     return `<button type="button" data-mapart-color="${color}" aria-pressed="true" aria-label="${label}" title="${label}" style="--carpet: ${hex}"></button>`;
   }).join('');
   syncMapartTones();
+  syncMapartSizes();
   renderMapartImage();
 }
 
@@ -17614,8 +17617,28 @@ function syncMapartTones() {
   $('#mapartImageSaturationRow').hidden = grey;
 }
 
+/** Which of the suggested sizes is chosen, and what each of them costs the picture. */
+function syncMapartSizes() {
+  const [wide, high] = [$('#mapartImageWide').value, $('#mapartImageHigh').value];
+  const cost = { crop: 'cut off', whole: 'empty', stretch: 'stretched' }[$('#mapartImageFit').value];
+  for (const button of document.querySelectorAll('#mapartImageSizes button')) {
+    const { mapartWide, mapartHigh, lost } = button.dataset;
+    button.setAttribute('aria-pressed', String(Number(wide) === Number(mapartWide) && Number(high) === Number(mapartHigh)));
+    button.querySelector('small').textContent = Number(lost) ? `${lost}% ${cost}` : 'fits';
+  }
+}
+
+function handleMapartSizeClick(event) {
+  const button = event.target.closest('[data-mapart-wide]');
+  if (!button) return;
+  $('#mapartImageWide').value = button.dataset.mapartWide;
+  $('#mapartImageHigh').value = button.dataset.mapartHigh;
+  queueMapartImage();
+}
+
 let mapartImageTimer = null;
 function queueMapartImage() {
+  syncMapartSizes();
   clearTimeout(mapartImageTimer);
   const maps = Number($('#mapartImageWide').value) * Number($('#mapartImageHigh').value);
   const slow = maps > MAPART_QUICK_MAPS && maps <= MAPART_MAX_MAPS;
@@ -20114,6 +20137,7 @@ $('#mapartImageForm')?.addEventListener('input', event => {
   if (event.target.id !== 'mapartImageName') queueMapartImage();
 });
 $('#mapartImageColors')?.addEventListener('click', handleMapartImageClick);
+$('#mapartImageSizes')?.addEventListener('click', handleMapartSizeClick);
 for (const type of ['pointerdown', 'pointermove']) $('#mapartImagePreview')?.addEventListener(type, handleMapartImageDrag);
 $('#mapartImagePreview')?.addEventListener('keydown', handleMapartImageKey);
 $('#mapartImageUse')?.addEventListener('click', () => useMapartImage());

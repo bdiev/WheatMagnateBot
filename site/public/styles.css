@@ -19260,6 +19260,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapart-image-size { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .mapart-slider { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 30px; font-size: 13px; }
 .mapart-slider input { width: 100%; min-width: 0; accent-color: var(--accent); }
+.mapart-image-sizes { min-width: 0; margin: 0; padding: 0; border: 0; }
+.mapart-image-sizes legend { margin-bottom: 8px; padding: 0; font-size: 13px; }
+.mapart-image-sizes > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mapart-image-sizes button { display: grid; gap: 2px; min-width: 0; min-height: 44px; padding: 6px 4px; text-align: center; }
+.mapart-image-sizes small { color: var(--muted); font-size: 11px; }
+.mapart-image-sizes em { color: var(--accent-strong); font-size: 11px; font-style: normal; font-weight: 700; }
+.mapart-image-sizes button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
 .mapart-image-colors { min-width: 0; margin: 0; padding: 0; border: 0; }
 .mapart-image-colors legend { margin-bottom: 8px; padding: 0; font-size: 13px; }
 .mapart-image-colors > div { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }

@@ -389,5 +389,33 @@
     return { cells: written, x, y, box: { left: left + box.left - edge, right: left + box.right + edge, top: top + box.top - edge, bottom: top + box.bottom + edge } };
   }
 
-  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, writeText };
+  /**
+   * The sizes in maps that suit the shape of a picture best: one each for a small
+   * to a huge map art. lost is the share of the picture that has to be cut off;
+   * best marks the smallest one that loses next to nothing.
+   */
+  function suggestSizes(width, height, { most = 400, side = 100 } = {}) {
+    const ratio = width / height;
+    const sizes = [];
+    let above = 0;
+    for (const limit of [4, 12, 36, 100, 200, most]) {
+      let own = null;
+      for (let count = above + 1; count <= limit; count += 1) {
+        for (let wide = 1; wide <= Math.min(count, side); wide += 1) {
+          const high = count / wide;
+          if (!Number.isInteger(high) || high > side) continue;
+          const lost = 1 - Math.min(ratio * high / wide, wide / high / ratio);
+          // More maps have to be worth it
+          if (!own || lost < own.lost - 0.005) own = { wide, high, lost };
+        }
+      }
+      // Larger, and yet a worse fit by far: of no use to anybody
+      if (own && !sizes.some(size => size.lost < own.lost - 0.03)) sizes.push(own);
+      above = limit;
+    }
+    const best = sizes.find(size => size.lost <= 0.03) || sizes.reduce((a, b) => b.lost < a.lost ? b : a);
+    return sizes.map(size => ({ ...size, best: size === best }));
+  }
+
+  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, suggestSizes, writeText };
 })();

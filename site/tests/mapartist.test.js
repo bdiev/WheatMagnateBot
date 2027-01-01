@@ -144,7 +144,17 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   const page = { TextEncoder };
   vm.createContext(page);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8'), page);
-  const { buildLitematic, matchCarpets } = page.mapartImage;
+  const { buildLitematic, matchCarpets, suggestSizes } = page.mapartImage;
+  // Sizes for the shape of the picture, and the smallest good one is the best
+  const sizes = (...shape) => suggestSizes(...shape).map(size => `${size.wide}x${size.high}${size.best ? '*' : ''}`);
+  assert.equal(sizes(1000, 1000)[0], '1x1*');
+  assert.ok(sizes(1500, 1000).includes('3x2*'));
+  assert.ok(sizes(1000, 1500).includes('2x3*'));
+  for (const shape of [[1920, 1080], [1200, 2000], [4000, 10], [10, 4000], [128, 128]]) {
+    const all = suggestSizes(...shape);
+    assert.equal(all.filter(size => size.best).length, 1);
+    assert.ok(all.every(size => size.wide * size.high <= 400 && Math.max(size.wide, size.high) <= 100 && size.lost >= 0 && size.lost < 1));
+  }
   const { RGB } = require('../mapart-schematic');
   const palette = RGB.map(color => [color >> 16, color >> 8 & 255, color & 255]);
   const all = palette.map((_, color) => color);
