@@ -19267,6 +19267,11 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapart-image-sizes small { color: var(--muted); font-size: 11px; }
 .mapart-image-sizes em { color: var(--accent-strong); font-size: 11px; font-style: normal; font-weight: 700; }
 .mapart-image-sizes button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.mapart-image-looks > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mapart-image-looks button { align-content: start; padding: 4px 2px; }
+.mapart-image-looks canvas { display: block; width: 100%; height: 56px; object-fit: contain; }
+.mapart-image-looks b { overflow: hidden; font-size: 11px; line-height: 1.5; text-overflow: ellipsis; }
+.mapart-image-looks[aria-busy="true"] > div { opacity: .55; }
 .mapart-image-colors { min-width: 0; margin: 0; padding: 0; border: 0; }
 .mapart-image-colors legend { margin-bottom: 8px; padding: 0; font-size: 13px; }
 .mapart-image-colors > div { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }

@@ -17176,7 +17176,7 @@ function loadMapartScript(source) {
 }
 
 async function loadMapartImageTools() {
-  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=7');
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=8');
 }
 
 function saveFile(blob, name) {
@@ -17651,6 +17651,7 @@ function handleMapartSizeClick(event) {
 
 // Carpets are matched in a worker, one picture at a time: of those asked for
 // meanwhile only the last one counts, the others resolve to null
+const MAPART_WORKER = '/mapart-image.js?v=8';
 let mapartWorker = null;
 let mapartWorkerFails = false;
 let mapartMatch = null;
@@ -17673,7 +17674,7 @@ function startMapartMatch() {
   if (mapartMatch || !mapartMatchNext) return;
   [mapartMatch, mapartMatchNext] = [mapartMatchNext, null];
   if (!mapartWorker) {
-    mapartWorker = new Worker('/mapart-image.js?v=7');
+    mapartWorker = new Worker(MAPART_WORKER);
     mapartWorker.onmessage = ({ data }) => {
       const { resolve, reject } = mapartMatch;
       mapartMatch = null;
@@ -17698,6 +17699,100 @@ function stopMapartWorker() {
   mapartWorker = null;
   mapartMatch?.resolve(null);
   mapartMatch = null;
+}
+
+// Brightness, contrast and saturation are tried on a small version, in a worker
+// of its own: the big one may be busy for long
+const MAPART_LOOK_SIDE = 128;
+let mapartLooksWorker = null;
+let mapartLooksBusy = false;
+let mapartLooksTimer = null;
+
+function stopMapartLooks() {
+  clearTimeout(mapartLooksTimer);
+  mapartLooksWorker?.terminate();
+  mapartLooksWorker = null;
+  mapartLooksBusy = false;
+}
+
+/** Looks for new looks once what they depend on has changed, the sliders aside. */
+function queueMapartLooks(wide, high, sample, { palette, allowed, dither, fit, grey }) {
+  const image = state.mapartImage;
+  const key = JSON.stringify([wide / high, sample, allowed, dither, fit, grey]);
+  if (image.looksKey === key) return syncMapartLooks();
+  image.looksKey = key;
+  const row = $('#mapartImageLooksRow');
+  if (mapartLooksBusy) stopMapartLooks();
+  clearTimeout(mapartLooksTimer);
+  row.setAttribute('aria-busy', 'true');
+  if (!image.looks) {
+    $('#mapartImageLooks').innerHTML = '<button type="button" class="ghost-button" disabled><canvas width="1" height="1"></canvas><b>...</b></button>'.repeat(4);
+    row.hidden = typeof Worker !== 'function';
+  }
+  // Without them everything else still works
+  const fail = () => {
+    stopMapartLooks();
+    row.hidden = true;
+  };
+  mapartLooksTimer = setTimeout(() => {
+    if (state.mapartImage !== image) return;
+    try {
+      const scale = MAPART_LOOK_SIDE / Math.max(wide, high);
+      const [width, height] = [wide, high].map(side => Math.max(8, Math.round(side * scale)));
+      const pixels = globalThis.mapartImage.samplePicture(image.picture, width, height, sample);
+      mapartLooksWorker ||= new Worker(MAPART_WORKER);
+      mapartLooksWorker.onerror = fail;
+      mapartLooksWorker.onmessage = ({ data }) => {
+        mapartLooksBusy = false;
+        if (state.mapartImage !== image || image.looksKey !== key) return;
+        if (data.error) return fail();
+        image.looks = data.looks;
+        renderMapartLooks(width, height, palette);
+      };
+      mapartLooksBusy = true;
+      mapartLooksWorker.postMessage({ pixels, width, height, options: { palette, allowed, dither, fit, grey }, looks: true });
+    } catch {
+      fail();
+    }
+  }, 300);
+}
+
+function renderMapartLooks(width, height, palette) {
+  const { looks } = state.mapartImage;
+  const row = $('#mapartImageLooksRow');
+  row.removeAttribute('aria-busy');
+  // Only the one it has already
+  row.hidden = looks.length < 2;
+  $('#mapartImageLooks').innerHTML = looks.map((look, number) => {
+    const title = `Brightness ${look.brightness}, contrast ${look.contrast}, saturation ${look.saturation}`;
+    return `<button type="button" class="ghost-button" data-mapart-look="${number}" title="${title}"><canvas width="${width}" height="${height}" aria-hidden="true"></canvas><b>${look.name}</b>${number ? '' : '<em>Best</em>'}</button>`;
+  }).join('');
+  document.querySelectorAll('#mapartImageLooks canvas').forEach((canvas, number) => {
+    const drawn = new ImageData(width, height);
+    looks[number].cells.forEach((color, index) => drawn.data.set([...palette[color], 255], index * 4));
+    canvas.getContext('2d').putImageData(drawn, 0, 0);
+  });
+  syncMapartLooks();
+}
+
+// Black and white has no saturation
+const mapartLookSliders = () => ['Brightness', 'Contrast', ...($('#mapartImageTones').value === 'grey' ? [] : ['Saturation'])];
+
+function syncMapartLooks() {
+  const looks = state.mapartImage?.looks;
+  for (const button of document.querySelectorAll('#mapartImageLooks [data-mapart-look]')) {
+    const look = looks[button.dataset.mapartLook];
+    button.setAttribute('aria-pressed', String(mapartLookSliders().every(name => Number($(`#mapartImage${name}`).value) === look[name.toLowerCase()])));
+  }
+}
+
+function handleMapartLookClick(event) {
+  const button = event.target.closest('[data-mapart-look]');
+  const look = state.mapartImage?.looks?.[button?.dataset.mapartLook];
+  if (!look) return;
+  for (const name of mapartLookSliders()) $(`#mapartImage${name}`).value = look[name.toLowerCase()];
+  syncMapartLooks();
+  queueMapartImage();
 }
 
 let mapartImageTimer = null;
@@ -17726,13 +17821,13 @@ function renderMapartImage() {
     }
     const [width, height] = [wide * 128, high * 128];
     const palette = MAPARTIST_COLORS.map(([, hex]) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)));
-    const pixels = globalThis.mapartImage.samplePicture(image.picture, width, height, {
-      fit, background: $('#mapartImageBackground').value, zoom: Number($('#mapartImageZoom').value), moveX: image.moveX, moveY: image.moveY
-    });
+    const sample = { fit, background: $('#mapartImageBackground').value, zoom: Number($('#mapartImageZoom').value), moveX: image.moveX, moveY: image.moveY };
+    const pixels = globalThis.mapartImage.samplePicture(image.picture, width, height, sample);
     const options = {
       palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value, fit: $('#mapartImageTones').value !== 'own', grey: $('#mapartImageTones').value === 'grey',
       ...Object.fromEntries(['Brightness', 'Contrast', 'Saturation'].map(name => [name.toLowerCase(), Number($(`#mapartImage${name}`).value)]))
     };
+    queueMapartLooks(wide, high, sample, options);
     const frame = $('#mapartImageFrame');
     frame.style.setProperty('--mapart-ratio', wide / high);
     frame.style.setProperty('--mapart-columns', wide);
@@ -20221,6 +20316,7 @@ $('#mapartImageForm')?.addEventListener('input', event => {
 });
 $('#mapartImageColors')?.addEventListener('click', handleMapartImageClick);
 $('#mapartImageSizes')?.addEventListener('click', handleMapartSizeClick);
+$('#mapartImageLooks')?.addEventListener('click', handleMapartLookClick);
 for (const type of ['pointerdown', 'pointermove']) $('#mapartImagePreview')?.addEventListener(type, handleMapartImageDrag);
 $('#mapartImagePreview')?.addEventListener('keydown', handleMapartImageKey);
 $('#mapartImageUse')?.addEventListener('click', () => useMapartImage());
@@ -20231,6 +20327,7 @@ $('#mapartImageClose')?.addEventListener('click', () => $('#mapartImageDialog').
 $('#mapartImageDialog')?.addEventListener('close', () => {
   state.mapartImage = null;
   stopMapartWorker();
+  stopMapartLooks();
 });
 $('#mapartDialogRender')?.addEventListener('click', downloadMapartScene);
 {

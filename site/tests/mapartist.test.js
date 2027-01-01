@@ -141,10 +141,11 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
 
 // ---------- A picture becomes a schematic the server reads back
 {
-  const page = { TextEncoder };
-  vm.createContext(page);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8'), page);
-  const { buildLitematic, matchCarpets, suggestSizes } = page.mapartImage;
+  // As a function with its own globalThis: in a context of its own this much counting takes 15 times as long
+  const converter = vm.compileFunction(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8'), ['globalThis', 'importScripts', 'postMessage', 'document']);
+  const page = {};
+  converter(page, undefined, undefined, { createElement: () => page.document.createElement() });
+  const { buildLitematic, matchCarpets, suggestLooks, suggestSizes } = page.mapartImage;
   // Sizes for the shape of the picture, and the smallest good one is the best
   const sizes = (...shape) => suggestSizes(...shape).map(size => `${size.wide}x${size.high}${size.best ? '*' : ''}`);
   assert.equal(sizes(1000, 1000)[0], '1x1*');
@@ -193,14 +194,37 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   // As a worker the same file answers with the same carpets
   {
     const answers = [];
-    const worker = { importScripts() {}, postMessage: answer => answers.push(answer) };
-    vm.createContext(worker);
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8').replace("const text = new TextEncoder();", ''), worker);
+    const worker = {};
+    converter(worker, () => {}, answer => answers.push(answer));
     worker.onmessage({ data: { pixels: grey, width: 128, height: 128, options: { palette, allowed: [0, 15], dither: 'best' } } });
     assert.deepEqual([...answers[0].cells], [...matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither: 'best' })]);
     worker.onmessage({ data: { pixels: grey, width: 128, height: 128, options: { palette, allowed: [] } } });
     assert.match(answers[1].error, /at least one/);
+    worker.onmessage({ data: { pixels: grey, width: 128, height: 128, options: { palette, allowed: [0, 7, 8, 15], fit: true }, looks: true } });
+    assert.ok(answers[2].looks.length >= 1 && answers[2].looks.every(look => look.cells.length === 128 * 128));
     assert.equal(app.match(/\/mapart-image\.js\?v=\d+/g).filter((address, _, [first]) => address === first).length, 2, 'page and worker use the same version');
+  }
+  // Looks: a few that differ, the best first and the sliders left alone among them
+  {
+    const [across, down] = [96, 64];
+    const photo = new Uint8ClampedArray(across * down * 4);
+    for (let index = 0; index < across * down; index += 1) {
+      const [x, y] = [index % across, Math.floor(index / across)];
+      photo.set([120 + 80 * Math.sin(x / 9), 90 + y, 200 - x, 255], index * 4);
+    }
+    const options = { palette, allowed: all, dither: 'smooth', fit: true };
+    const looks = suggestLooks(photo, across, down, options);
+    assert.ok(looks.length >= 2 && looks.length <= 4, `${looks.length} looks`);
+    assert.equal(new Set(looks.map(look => look.name)).size, looks.length);
+    assert.equal(looks.filter(look => !look.brightness && !look.contrast && !look.saturation && look.name === 'Unchanged').length, 1);
+    for (const { brightness, contrast, saturation, cells } of looks) {
+      assert.ok([brightness, contrast, saturation].every(value => value % 5 === 0 && Math.abs(value) <= 100), 'the sliders can show it');
+      assert.deepEqual([...cells], [...matchCarpets(photo, across, down, { ...options, brightness, contrast, saturation })]);
+    }
+    assert.ok(suggestLooks(photo, across, down, { ...options, allowed: [0, 7, 8, 15], grey: true }).every(look => look.saturation === 0));
+    assert.equal(suggestLooks(pixels, wide, high, options).map(look => look.name).join(), 'Unchanged', 'carpet colours need no tuning');
+    assert.equal(suggestLooks(photo, across, down, { ...options, allowed: [3] }).length, 1);
+    assert.throws(() => suggestLooks(photo, across, down, { ...options, allowed: [] }), /at least one/);
   }
   // What hides in the shadows of a dark picture is still there in carpets
   const night = new Uint8ClampedArray(128 * 128 * 4);

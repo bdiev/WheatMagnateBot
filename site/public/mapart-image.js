@@ -442,6 +442,108 @@
     return best ? improveCarpets(cells, wanted, width, height, palette, allowed) : cells;
   }
 
+  // ---------- Brightness, contrast and saturation that suit a picture
+
+  const LOOKS = { brightness: [-30, -15, 0, 15, 30], contrast: [-20, 0, 20, 40], saturation: [-25, 0, 25, 50] };
+  // Closer together than this, two looks are the same to the eye
+  const LOOKS_APART = 0.018;
+
+  /** Lightness and colours as they are seen from some way off, where dots run together. */
+  function seenFromAfar(colorAt, count, width, height) {
+    const parts = [0, 1, 2].map(() => new Float32Array(count));
+    for (let index = 0; index < count; index += 1) {
+      const color = colorAt(index);
+      for (let part = 0; part < 3; part += 1) parts[part][index] = color[part];
+    }
+    const [r, g, b] = parts.map(values => blur(blur(values, width, height, 1), width, height, 1));
+    for (let index = 0; index < count; index += 1) [r[index], g[index], b[index]] = lab(r[index], g[index], b[index]);
+    return [r, g, b];
+  }
+
+  /**
+   * Tries brightness, contrast and saturation on a small version of a picture and
+   * gives up to four looks, the one closest to the picture first. Each differs
+   * from the others to the eye; the sliders left alone are always among them.
+   *   options   as for matchCarpets; its three sliders are not looked at
+   * Each look: name, brightness, contrast, saturation, cells
+   */
+  function suggestLooks(pixels, width, height, options) {
+    const { palette, allowed, grey = false } = options;
+    if (!allowed.length) throw new Error('Choose at least one carpet colour.');
+    const count = width * height;
+    const lights = palette.map(color => color.map(value => linear[value]));
+    const range = allowed.map(color => lab(...lights[color])[0]);
+    const [darkest, lightest] = [Math.min(...range), Math.max(...range)];
+    const goal = seenFromAfar(index => [0, 1, 2].map(part => linear[pixels[index * 4 + part]]), count, width, height);
+    // No carpet is black or white: all that can be asked for is the same order of light and dark
+    for (let index = 0; index < count; index += 1) {
+      goal[0][index] = darkest + goal[0][index] * (lightest - darkest);
+      if (grey) goal[1][index] = goal[2][index] = 0;
+    }
+    const wide = values => blur(values, width, height, 3);
+    const middle = wide(goal[0]);
+    const spread = wide(goal[0].map(value => value * value));
+    const loss = seen => {
+      const mean = wide(seen[0]);
+      const own = wide(seen[0].map(value => value * value));
+      const both = wide(seen[0].map((value, index) => value * goal[0][index]));
+      let sum = 0;
+      for (let index = 0; index < count; index += 1) {
+        // Whether the shapes in the picture are still there, whatever the brightness
+        const shape = (2 * (both[index] - mean[index] * middle[index]) + 0.0005)
+          / (Math.max(0, own[index] - mean[index] ** 2) + Math.max(0, spread[index] - middle[index] ** 2) + 0.0005);
+        sum += Math.abs(seen[0][index] - goal[0][index]) + Math.hypot(seen[1][index] - goal[1][index], seen[2][index] - goal[2][index]) + 0.15 * (1 - shape);
+      }
+      return sum / count;
+    };
+    const figures = seen => {
+      const mean = seen[0].reduce((sum, value) => sum + value, 0) / count;
+      return [
+        mean,
+        Math.sqrt(seen[0].reduce((sum, value) => sum + (value - mean) ** 2, 0) / count),
+        seen[1].reduce((sum, value, index) => sum + Math.hypot(value, seen[2][index]), 0) / count
+      ];
+    };
+    const plainLook = { brightness: 0, contrast: 0, saturation: 0 };
+    // Drawn in the colours of the carpets already: nothing to tune
+    let known = 0;
+    for (let index = 0; index < count; index += 1) {
+      if (allowed.some(color => palette[color].every((value, part) => Math.abs(value - pixels[index * 4 + part]) < 3))) known += 1;
+    }
+    if (known > count * 0.9) return [{ ...plainLook, name: 'Unchanged', cells: matchCarpets(pixels, width, height, { ...options, ...plainLook }) }];
+    const looks = [];
+    for (const brightness of LOOKS.brightness) for (const contrast of LOOKS.contrast) for (const saturation of grey ? [0] : LOOKS.saturation) {
+      const look = { brightness, contrast, saturation };
+      const cells = matchCarpets(pixels, width, height, { ...options, ...look, dither: options.dither === 'best' ? 'smooth' : options.dither });
+      const seen = seenFromAfar(index => lights[cells[index]], count, width, height);
+      looks.push({ ...look, seen, loss: loss(seen), figures: figures(seen) });
+    }
+    const plain = looks.find(look => !look.brightness && !look.contrast && !look.saturation);
+    for (const look of looks) {
+      // Named by what is seen to change most, not by the sliders: those work on each other
+      const changes = look.figures.map((value, at) => (value - plain.figures[at]) / [1, 0.7, 0.5][at]);
+      const most = changes.reduce((best, value, at) => Math.abs(value) > Math.abs(changes[best]) ? at : best, 0);
+      look.name = look === plain ? 'Unchanged' : [['Darker', 'Lighter'], ['Softer', 'Bolder'], ['Calmer', 'Vivid']][most][changes[most] > 0 ? 1 : 0];
+    }
+    looks.sort((a, b) => a.loss - b.loss);
+    const differ = (one, other) => {
+      let sum = 0;
+      for (let index = 0; index < count; index += 1) {
+        sum += Math.hypot(one.seen[0][index] - other.seen[0][index], one.seen[1][index] - other.seen[1][index], one.seen[2][index] - other.seen[2][index]);
+      }
+      return sum / count;
+    };
+    // Hardly better than the sliders left alone is not better
+    const chosen = differ(looks[0], plain) < LOOKS_APART ? [plain] : [looks[0], plain];
+    for (const look of looks) {
+      if (chosen.length === 4) break;
+      if (chosen.every(other => other.name !== look.name && differ(other, look) >= LOOKS_APART)) chosen.push(look);
+    }
+    return chosen.map(({ name, brightness, contrast, saturation }) => ({
+      name, brightness, contrast, saturation, cells: matchCarpets(pixels, width, height, { ...options, brightness, contrast, saturation })
+    }));
+  }
+
   /** Draws the picture at the size of the map art: each carpet is one pixel. */
   function samplePicture(picture, width, height, { fit = 'crop', background = '#ffffff', zoom = 1, moveX = 0, moveY = 0 } = {}) {
     const own = { width: picture.naturalWidth || picture.width, height: picture.naturalHeight || picture.height };
@@ -650,12 +752,13 @@
     return sizes.map(size => ({ ...size, best: size === best }));
   }
 
-  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, suggestSizes, writeText };
+  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, suggestLooks, suggestSizes, writeText };
 
-  // The same file as a worker: matches carpets beside the page, which stays usable
+  // The same file as a worker: works beside the page, which stays usable
   if (typeof importScripts === 'function') {
-    globalThis.onmessage = ({ data: { pixels, width, height, options } }) => {
+    globalThis.onmessage = ({ data: { pixels, width, height, options, looks } }) => {
       try {
+        if (looks) return postMessage({ looks: suggestLooks(pixels, width, height, options) });
         const cells = matchCarpets(pixels, width, height, options);
         postMessage({ cells }, [cells.buffer]);
       } catch (error) {
