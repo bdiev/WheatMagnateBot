@@ -12,6 +12,9 @@
  *   draw     an empty map is used at the edge of the area and held on a lap around
  *            it, until the picture the server sends matches the schematic
  *   lock     the map is locked with a glass pane in the cartography table
+ *   name     with an anvil set, the map gets the name of the map art and its
+ *            number there. That takes a level, so no map is begun without enough
+ *            levels for all that are left
  *   store    the map goes into the output chest. Opening that chest also turns
  *            the water on
  *   wash     one lap around the area, then the bot waits until the water took every
@@ -38,7 +41,7 @@ const { STORAGE_REACH, containerInteraction, sendContainerClick } = require('../
 const { countSafeFood, findSafeFood } = require('../../minecraft/food-safety');
 const {
   CELLS, COLORS, MAP_SIZE, PATCHES,
-  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, planCarpets
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, mapName, planCarpets
 } = require('./plan');
 const { aimAtWater, readPlatform } = require('./platform');
 
@@ -46,10 +49,10 @@ const MAPARTIST_ROLE = 'mapartist';
 // The dispensers that flood the platform are part of its floor: a plain click
 // opens them, a sneaking one places the carpet
 const INTERACTIVE_FLOOR = /^(dispenser|dropper|hopper|note_block|crafter|barrel|crafting_table|cartography_table|.*(chest|shulker_box|furnace|smoker|_button|repeater|comparator|trapdoor))$/;
-const STAGES = ['build', 'draw', 'lock', 'store', 'wash', 'drain', 'dry', 'next', 'rest', 'done'];
+const STAGES = ['build', 'draw', 'lock', 'name', 'store', 'wash', 'drain', 'dry', 'next', 'rest', 'done'];
 // After the last map the bot runs the dupers for so long, then it leaves the game
 const REST_MINUTES = 10;
-const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'outputChest', 'dropPoint', 'duperPlate', 'foodChest'];
+const POINTS = ['start', 'end', 'mapChest', 'paneChest', 'table', 'anvil', 'outputChest', 'dropPoint', 'duperPlate', 'foodChest'];
 const areaOf = config => config.end ? mapArea(config.start, config.end) : mapAround(config.start);
 const MAX_CARPET_CHESTS = 32;
 
@@ -120,6 +123,19 @@ function mapIdOf(item) {
   const component = item.componentMap?.get?.('map_id')?.data;
   const id = component ?? item.nbt?.value?.map?.value;
   return Number.isInteger(id) ? id : null;
+}
+
+/** The name an item got in an anvil, in the item format of any version, or null. */
+function nameOf(item) {
+  // A text, a list of texts or { text, extra }, each of them possibly as NBT
+  const read = value => {
+    if (Array.isArray(value)) return value.map(read).join('');
+    if (value && typeof value === 'object') return 'value' in value ? read(value.value) : read(value.text ?? '') + read(value.extra ?? '');
+    return String(value ?? '');
+  };
+  let name = item?.componentMap?.get?.('custom_name')?.data ?? item?.customName;
+  if (typeof name === 'string') try { name = JSON.parse(name); } catch {}
+  return read(name) || null;
 }
 
 // Walking with mineflayer-pathfinder; nothing is dug or placed on the way
@@ -541,7 +557,7 @@ function createMapartist({
     if (typeof current.waitForChunksToLoad === 'function') {
       await Promise.race([Promise.resolve(current.waitForChunksToLoad()).catch(() => {}), sleep(15_000)]);
     }
-    const steps = { build, draw, lock, store, wash, drain, dry, next, rest };
+    const steps = { build, draw, lock, name, store, wash, drain, dry, next, rest };
     while (active()) {
       try {
         if (!found && !['next', 'rest'].includes(job.stage)) await findPlatform(context);
@@ -832,6 +848,7 @@ function createMapartist({
     }
   }
 
+  const isAnvil = name => /^(chipped_|damaged_)?anvil$/.test(name);
   const isChest = name => /^(chest|trapped_chest|barrel|.*shulker_box|.*copper_chest)$/.test(name);
   const chestItems = window => window.slots.slice(0, window.inventoryStart).filter(Boolean);
   const ownItems = window => window.slots.slice(window.inventoryStart, window.inventoryEnd).filter(Boolean);
@@ -1007,9 +1024,22 @@ function createMapartist({
     return most >= standing.length * 0.95 ? best : 0;
   }
 
+  // Each name takes a level. Known only now which map it is: the survey may
+  // have found a later one on the platform
+  async function checkLevels({ current, active }) {
+    if (!config.anvil) return;
+    const level = () => current.experience?.level;
+    await waitFor(() => !active() || Number.isInteger(level()), containerTimeoutMs);
+    const left = schematic.tiles.length - job.tile;
+    if (!active() || level() >= left) return;
+    throw supplyError(`${left === 1 ? 'The map left takes 1 level' : `The ${left} maps left take ${left} levels`} to name, but the bot has ${level() ?? 0}. It begins once it has enough.`);
+  }
+
   async function build(context) {
     const { current, area, active } = context;
     if (!context.view) await surveyArea(context);
+    if (!active()) return;
+    await checkLevels(context);
     if (!active()) return;
     const tile = decodeTile(schematic.tiles[job.tile]);
     const goal = index => tile[index] >= 0 ? tile[index] : AIR;
@@ -1745,7 +1775,7 @@ function createMapartist({
       }
       archiveMap(job.tile, id, new Date().toISOString());
       log(`[Mapartist] Locked map #${id}.`);
-      setStage('store');
+      setStage(config.anvil ? 'name' : 'store');
       sendToArchive();
     };
     if (!findMap(current, job.mapId)) {
@@ -1779,6 +1809,42 @@ function createMapartist({
     finish(result);
   }
 
+  // ---------- Name
+
+  async function name(context) {
+    const { current, active } = context;
+    if (redrawLost(context)) return;
+    const id = job.toStore.at(-1);
+    const { anvil } = config;
+    if (!anvil || id === undefined) return setStage('store');
+    phase = 'naming';
+    const block = current.blockAt(new Vec3(anvil.x, anvil.y, anvil.z));
+    if (block && !isAnvil(block.name)) {
+      throw supplyError(`There is no anvil at ${key(anvil)}, but ${block.name}. Anvils wear out: put a new one there.`);
+    }
+    const wanted = mapName(schematic.name, job.tile + 1, schematic.tiles.length);
+    const named = await withWindow(context, anvil, isAnvil, 'anvil', async window => {
+      const own = () => ownItems(window).find(item => mapIdOf(item) === id);
+      // Lost without a new connection, as in a death: store says so and goes on
+      if (!own()) return null;
+      // Done right before a restart: the anvil gives nothing for the same name
+      if (nameOf(own()) === wanted) return true;
+      if (!(current.experience?.level >= 1)) throw supplyError(`Naming map #${id} takes a level, but the bot has none.`);
+      phase = 'naming';
+      await shiftClick(current, window, own().slot);
+      if (mapIdOf(window.slots[0]) !== id) throw new Error('The map did not get into the anvil.');
+      current._client.write('name_item', { name: wanted });
+      if (!await waitFor(() => !active() || mapIdOf(window.slots[2]) === id, containerTimeoutMs)) throw new Error('The anvil does not name the map.');
+      if (!active()) return false;
+      await shiftClick(current, window, 2);
+      return waitFor(() => Boolean(own() && nameOf(own())), containerTimeoutMs);
+    });
+    if (!active()) return;
+    if (named === false) throw new Error(`Map #${id} did not come out of the anvil with its name.`);
+    if (named) log(`[Mapartist] Map #${id} is now "${wanted}".`);
+    setStage('store');
+  }
+
   // ---------- Store and wash
 
   async function putMapsAway(context, window) {
@@ -1803,18 +1869,22 @@ function createMapartist({
       }, () => { if (nextStage) setStage(nextStage); });
   }
 
-  async function store(context) {
-    phase = 'storing';
+  // Returns whether another map has to be drawn
+  function redrawLost(context) {
     // A crash of the server may take the bot back to before the map was locked.
     // Its carpets still lie there, so another one is drawn. Only after a new
     // connection: a map just locked is there
     const last = job.toStore.at(-1);
-    if (last !== undefined && lockedOn !== context.current && !findMap(context.current, last)) {
-      log(`[Mapartist] Map #${last} is gone from the inventory; drawing another.`, 'warn');
-      job.toStore = job.toStore.slice(0, -1);
-      setStage('draw');
-      return;
-    }
+    if (last === undefined || lockedOn === context.current || findMap(context.current, last)) return false;
+    log(`[Mapartist] Map #${last} is gone from the inventory; drawing another.`, 'warn');
+    job.toStore = job.toStore.slice(0, -1);
+    setStage('draw');
+    return true;
+  }
+
+  async function store(context) {
+    phase = 'storing';
+    if (redrawLost(context)) return;
     await openOutput(context, 'wash');
     if (job.toStore.length) log('[Mapartist] The output chest is full: the map stays with the bot until there is room.', 'warn');
   }
@@ -2030,4 +2100,4 @@ function createMapartist({
   };
 }
 
-module.exports = { MAPARTIST_ROLE, createMapartist, mapIdOf };
+module.exports = { MAPARTIST_ROLE, createMapartist, mapIdOf, nameOf };

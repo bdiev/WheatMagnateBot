@@ -121,7 +121,23 @@ function countMapErrors(tile, pixels) {
   return errors;
 }
 
+// The longest name an anvil gives
+const NAME_LENGTH = 50;
+
+/**
+ * The name of one map: that of the map art and its number. What does not fit is
+ * cut off the name, never the number, and at the same place for all its maps.
+ */
+function mapName(name, number, count) {
+  // The server drops these characters, and with them the name would not be what was asked for
+  const clean = String(name || '').replace(/[\u0000-\u001f\u007f§]/g, '').trim();
+  const room = NAME_LENGTH - ` #${count}`.length;
+  // Not in the middle of an emoji
+  const short = clean.slice(0, room).replace(/[\ud800-\udbff]$/, '').trim();
+  return `${short} #${number}`.trim();
+}
+
 module.exports = {
   CELLS, COLORS, EMPTY, MAP_BASE_COLORS, MAP_SIZE, PATCHES,
-  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, planCarpets
+  carpetColor, carpetName, countMapErrors, decodeTile, isPosition, mapArea, mapAround, mapName, planCarpets
 };

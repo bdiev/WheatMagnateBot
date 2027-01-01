@@ -48,7 +48,7 @@ require(path.join(publicDir, 'mapart-render.js'));
 const { placeCamera, seesPicture } = globalThis.mapartScenes;
 let last = 7;
 const random = () => { last = (last * 48271) % 2147483647; return last / 2147483647; };
-for (const [tilesX, tilesZ] of [[1, 1], [2, 3], [3, 2], [8, 1], [1, 8], [8, 8]]) {
+for (const [tilesX, tilesZ] of [[1, 1], [2, 3], [3, 2], [8, 1], [1, 8], [8, 8], [12, 20], [20, 12], [20, 20]]) {
   const shots = Array.from({ length: 200 }, () => placeCamera(tilesX, tilesZ, 16 / 9, random));
   for (const { camera, project } of shots) {
     const corners = [[0, 0], [tilesX, 0], [0, tilesZ], [tilesX, tilesZ]].map(([x, y]) => project([x, 1 + y, 0]));

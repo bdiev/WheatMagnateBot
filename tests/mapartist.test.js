@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Vec3 } = require('vec3');
-const { createMapartist, mapIdOf } = require('../features/mapartist');
+const { createMapartist, mapIdOf, nameOf } = require('../features/mapartist');
 const { createMapartistStorage, loadMapartistStates } = require('../features/mapartist/storage');
 const plan = require('../features/mapartist/plan');
 const { aimAtWater, readPlatform } = require('../features/mapartist/platform');
@@ -28,13 +28,28 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(plan.planCarpets(new Array(200).fill(3), 2, new Map([[3, { count: 10, stacks: 1 }]])).get(3), 74, 'carried stacks take slots too');
 }
 
+// ---------- Names
+{
+  assert.equal(plan.mapName('Daniel in the Lions’ Den', 1, 20), 'Daniel in the Lions’ Den #1');
+  const long = 'The Coronation of the Emperor Napoleon and the Empress Josephine';
+  const names = [1, 20, 240].map(number => plan.mapName(long, number, 240));
+  assert.deepEqual(names, ['#1', '#20', '#240'].map(number => `The Coronation of the Emperor Napoleon and th ${number}`));
+  assert.ok(names.every(name => name.length <= 50));
+  assert.equal(plan.mapName(`${'a'.repeat(46)}😀`, 3, 9), `${'a'.repeat(46)} #3`, 'no half of an emoji');
+  assert.equal(plan.mapName(' §aRed\n', 2, 3), 'aRed #2');
+  const named = data => ({ componentMap: new Map([['custom_name', { data }]]) });
+  for (const data of ['"Den #1"', '{"text":"Den","extra":[" #1"]}', { type: 'string', value: 'Den #1' },
+    { type: 'compound', value: { text: { type: 'string', value: 'Den #1' } } }]) assert.equal(nameOf(named(data)), 'Den #1');
+  assert.equal(nameOf({ componentMap: new Map() }), null);
+}
+
 // ---------- A server with one platform
 const MIN = { x: -64, z: -64 };
 const Y = 70;
 const POINTS = {
   dropPoint: { x: -78, y: 71, z: 40 },
   carpetsA: { x: -70, y: 71, z: 0 }, carpetsB: { x: -70, y: 71, z: 4 }, mapChest: { x: -70, y: 71, z: 8 },
-  paneChest: { x: -70, y: 71, z: 12 }, table: { x: -70, y: 71, z: 16 }, outputChest: { x: -70, y: 71, z: 20 }
+  paneChest: { x: -70, y: 71, z: 12 }, table: { x: -70, y: 71, z: 16 }, outputChest: { x: -70, y: 71, z: 20 }, anvil: { x: -70, y: 71, z: -20 }
 };
 const key = pos => `${pos.x},${pos.y},${pos.z}`;
 const block = name => registry.blocksByName[name];
@@ -46,7 +61,7 @@ function createServer() {
   const containers = new Map(Object.entries(POINTS).filter(([name]) => name !== 'dropPoint').map(([, pos]) => [key(pos), new Array(54).fill(null)]));
   const server = {
     cells, containers, labels: new Map(), entities: {}, thrown: [], lapsAfterOpening: [], inventory: new Array(46).fill(null), water: false, waterWorks: true, opens: 0,
-    nextMap: 100, placed: 0, dispenserMenus: 0, refuse: 0, washLeaves: 0, lag: 3
+    anvil: 'anvil', level: 0, renames: 0, nextMap: 100, placed: 0, dispenserMenus: 0, refuse: 0, washLeaves: 0, lag: 3
   };
   server.isDispenser = index => index % 128 % 14 === 0 && Math.floor(index / 128) % 16 === 0;
   server.toggleWater = () => {
@@ -90,6 +105,7 @@ function connect(server) {
     const here = key(pos);
     let name = 'air';
     if (here === key(POINTS.table)) name = 'cartography_table';
+    else if (here === key(POINTS.anvil)) name = server.anvil;
     else if (here === key(POINTS.outputChest)) name = 'trapped_chest';
     else if (server.containers.has(here)) name = 'chest';
     else if (server.labels.has(here)) name = server.labels.get(here);
@@ -103,7 +119,7 @@ function connect(server) {
   const stale = new Map();
   let before = [];
   Object.assign(bot, {
-    registry, entities: server.entities,
+    registry, entities: server.entities, experience: { get level() { return server.level; } },
     async tossStack(item) {
       assert.equal(key(position.floored()), key(POINTS.dropPoint), 'leftovers are thrown from the drop point');
       server.thrown.push(item.name);
@@ -124,6 +140,7 @@ function connect(server) {
     blockAt(pos) {
       let name = 'air';
       if (key(pos) === key(POINTS.table)) name = 'cartography_table';
+      else if (key(pos) === key(POINTS.anvil)) name = server.anvil;
       else if (key(pos) === key(POINTS.outputChest)) name = 'trapped_chest';
       else if (server.containers.has(key(pos))) name = 'chest';
       else if (server.plate === key(pos)) name = 'stone_pressure_plate';
@@ -184,7 +201,8 @@ function connect(server) {
 
   function open(pos) {
     const here = key(pos);
-    const isTable = here === key(POINTS.table);
+    const isAnvil = here === key(POINTS.anvil);
+    const isTable = here === key(POINTS.table) || isAnvil;
     const store = isTable ? [null, null, null] : server.containers.get(here);
     const size = store.length;
     if (here === key(POINTS.outputChest)) {
@@ -207,12 +225,30 @@ function connect(server) {
         server.inventory[slot - size + 9] = null;
       } else {
         if (items().length >= 36) return;
+        if (isAnvil && slot === 2) {
+          if (server.level < 1) return;
+          server.level -= 1;
+          server.renames += 1;
+          store[0] = store[2] = null;
+          put(item);
+          sync();
+          return;
+        }
         store[slot] = null;
         put(isTable && slot === 2 ? mapItem(server.nextMap++) : item);
         if (isTable && slot === 2) { store[0] = null; if (--store[1].count === 0) store[1] = null; }
       }
-      if (isTable) store[2] = store[0] && store[1] ? { ...store[0] } : null;
+      if (isAnvil) store[2] = null;
+      else if (isTable) store[2] = store[0] && store[1] ? { ...store[0] } : null;
       sync();
+    };
+    server.rename = name => {
+      assert.ok(isAnvil && store[0] && name.length <= 50);
+      if (nameOf(store[0]) === name) return;
+      const id = mapIdOf(store[0]);
+      store[2] = mapItem(id);
+      store[2].componentMap.set('custom_name', { type: 'custom_name', data: JSON.stringify(name) });
+      setTimeout(sync, 2);
     };
     server.closeWindow = () => { if (isTable) for (const item of store.slice(0, 2)) if (item) put(item); };
     sync();
@@ -225,6 +261,7 @@ function connect(server) {
   bot._client = new EventEmitter();
   bot._client.write = (name, packet) => {
     if (name === 'entity_action') { sneaking = packet.actionId === 'start_sneaking'; return; }
+    if (name === 'name_item') { server.rename(packet.name); return; }
     assert.equal(name, 'block_place');
     const pos = packet.location;
     if (server.containers.has(key(pos))) { setTimeout(() => open(pos), 2); return; }
@@ -439,6 +476,50 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       assert.deepEqual([run, schematicId, tile], [next.getStatus().run, '9', '0']);
       assert.ok(JSON.parse(map).id >= 100 && JSON.parse(map).at);
       await until(() => db.state.job.enabled === false, 'the finished state in the database', movedLogs);
+    }
+
+    // Names in the anvil: not a carpet before there are levels for every map
+    {
+      const den = createServer();
+      const denLogs = [];
+      den.level = 1;
+      fillChest(den, POINTS.carpetsB, 'blue_carpet', 14);
+      fillChest(den, POINTS.mapChest, 'map', 1);
+      fillChest(den, POINTS.paneChest, 'glass_pane', 1);
+      const dot = tileText((x, z) => x < 3 && z < 3 ? 'b' : '.');
+      const file = path.join(os.tmpdir(), `mapartist-names-${process.pid}.json`);
+      let naming = make(den, denLogs, { stateFile: file });
+      naming.configure({ ...CONFIG, anvil: POINTS.anvil });
+      naming.setSchematic({ ...schematicOf(dot, dot), name: 'Daniel in the Lions’ Den' });
+      naming.attachBot(connect(den));
+      naming.start();
+      await until(() => /2 maps left take 2 levels to name, but the bot has 1/.test(naming.getStatus().lastErrorMessage || ''), 'the missing level', denLogs);
+      await sleep(150);
+      assert.equal(den.placed, 0, 'nothing is built without the levels');
+      assert.equal(naming.getStatus().enabled, true, 'it waits for them');
+      // The anvil is worn out at first
+      den.anvil = 'air';
+      den.level = 2;
+      await until(() => /no anvil at -70 71 -20, but air/.test(naming.getStatus().lastErrorMessage || ''), 'the worn out anvil', denLogs);
+      assert.equal(den.opens, 0, 'the map is not put away without its name');
+      den.anvil = 'damaged_anvil';
+      await until(() => naming.getStatus().stage === 'wash', 'the first named map', denLogs);
+      assert.equal(den.level, 1);
+      await until(() => den.renames === 2, 'the second name', denLogs);
+      // A restart before it was noted: the name is there already, and no level is left
+      naming.detachBot();
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.equal(saved.job.stage, 'name');
+      naming = make(den, denLogs, { stateFile: file });
+      const again = connect(den);
+      naming.attachBot(again);
+      again.emit('spawn');
+      await until(() => naming.getStatus().stage === 'done', 'both named maps', denLogs);
+      const names = den.containers.get(key(POINTS.outputChest)).filter(Boolean).map(nameOf);
+      assert.deepEqual(names, ['Daniel in the Lions’ Den #1', 'Daniel in the Lions’ Den #2']);
+      assert.deepEqual([den.renames, den.level], [2, 0]);
+      naming.dispose();
+      fs.rmSync(file, { force: true });
     }
 
     // Nothing is saved but the schematic, and the far end of the platform is

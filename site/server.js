@@ -3916,7 +3916,7 @@ function normalizeMapartistSettings(payload = {}) {
   const invalid = message => Object.assign(new Error(message), { statusCode:400 });
   const labels = {
     start: 'The start corner', end: 'The end corner', foodChest: 'The food chest', mapChest: 'The empty maps chest', paneChest: 'The glass panes chest',
-    table: 'The cartography table', outputChest: 'The finished maps chest', dropPoint: 'The drop point',
+    table: 'The cartography table', anvil: 'The anvil', outputChest: 'The finished maps chest', dropPoint: 'The drop point',
     duperPlate: 'The duper pressure plate'
   };
   const settings = {};

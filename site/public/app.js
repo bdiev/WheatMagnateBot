@@ -16812,7 +16812,8 @@ const MAPARTIST_PLACES = [
   ['duperPlate', 'Duper pressure plate: stands here when carpets run out and for 10 min after the last map', 'stone_pressure_plate'],
   ['foodChest', 'Food chest: takes a stack when its food runs low', 'golden_carrot'],
   ['mapChest', 'Empty maps chest', 'map'], ['paneChest', 'Glass panes chest', 'glass_pane'],
-  ['table', 'Cartography table', 'cartography_table'], ['outputChest', 'Finished maps chest', 'trapped_chest']
+  ['table', 'Cartography table', 'cartography_table'],
+  ['anvil', 'Anvil: names every map, 1 level each. Empty: no names', 'anvil'], ['outputChest', 'Finished maps chest', 'trapped_chest']
 ];
 // Places where the bot can stand, so its own position can be taken
 const MAPARTIST_STANDING = ['start', 'end', 'dropPoint', 'duperPlate'];
@@ -16822,7 +16823,7 @@ const MAPARTIST_PHASES = {
   eating: 'Taking food from its chest', queue: 'Looking for the next map art in the queue',
   resting: 'All maps are done: 10 min on the duper plate, then the bot leaves the game', duping: 'Standing on the duper plate until there are more carpets',
   walking: 'Walking', restocking: 'Taking items from a chest', building: 'Placing carpets', drawing: 'Drawing the map on a lap around the area',
-  locking: 'Locking the map', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
+  locking: 'Locking the map', naming: 'Naming the map in the anvil', storing: 'Putting the map away', washing: 'Waiting for the water to wash the carpets away',
   draining: 'Switching the water off', drying: 'Checking that the area is clear', retrying: 'Retrying'
 };
 
@@ -16893,7 +16894,7 @@ function mapartistAreaNote(config) {
 
 /** What an empty row falls back to: a place, null while not found yet, undefined when it stays unset. */
 function mapartistFoundPlace(name, config) {
-  if (['start', 'dropPoint', 'duperPlate', 'foodChest'].includes(name)) return undefined;
+  if (['start', 'dropPoint', 'duperPlate', 'foodChest', 'anvil'].includes(name)) return undefined;
   if (name !== 'end') return state.mapartistData?.found?.[name] || null;
   const start = mapartistPosition(config.start);
   if (!start) return null;
@@ -17401,7 +17402,7 @@ function renderMapartistControl(mapartist) {
   reset.hidden = !(mapartist.available && started && !mapartist.enabled);
   reset.disabled = !mapartist.connected;
 
-  const index = !mapartist.enabled ? -1 : ['next', 'rest'].includes(mapartist.stage) ? MAPARTIST_STEPS.length : MAPARTIST_STEPS.indexOf(['drain', 'dry'].includes(mapartist.stage) ? 'wash' : mapartist.stage);
+  const index = !mapartist.enabled ? -1 : ['next', 'rest'].includes(mapartist.stage) ? MAPARTIST_STEPS.length : MAPARTIST_STEPS.indexOf({ drain: 'wash', dry: 'wash', name: 'lock' }[mapartist.stage] || mapartist.stage);
   const steps = $('#mapartistPhases');
   steps.classList.toggle('is-idle', !mapartist.enabled);
   steps.querySelectorAll('[data-mapartist-step]').forEach((item, position) => {
@@ -17509,7 +17510,11 @@ function handleMapartistClick(event) {
 
 // ---------- A picture turned into a map art
 
-const MAPART_MAX_MAPS = 64;
+// As MAX_TILES and MAX_SIDE in mapart-schematic.js
+const MAPART_MAX_MAPS = 400;
+const MAPART_MAX_SIDE = 100;
+// More maps than this take seconds to draw: only once the changes pause
+const MAPART_QUICK_MAPS = 64;
 const MAPART_TEXT_FONT = '"Gloss And Bloom"';
 // Everything the font has no letters for, Cyrillic among them
 const MAPART_TEXT_MISSING = /[^\s\x20-\x7e¡-£¥¨©«®°´»¿-ÏÑ-Ýß-ïñ-ýÿıŒœŠšŸŽžˆˇ˚˜–—‘’‚“”„•…‰‹›⁄€™−]/gu;
@@ -17612,7 +17617,14 @@ function syncMapartTones() {
 let mapartImageTimer = null;
 function queueMapartImage() {
   clearTimeout(mapartImageTimer);
-  mapartImageTimer = setTimeout(renderMapartImage, 60);
+  const maps = Number($('#mapartImageWide').value) * Number($('#mapartImageHigh').value);
+  const slow = maps > MAPART_QUICK_MAPS && maps <= MAPART_MAX_MAPS;
+  if (slow) {
+    const status = $('#mapartImageStatus');
+    status.textContent = `Drawing ${maps} maps, this takes a few seconds...`;
+    status.classList.remove('is-bad');
+  }
+  mapartImageTimer = setTimeout(renderMapartImage, slow ? 500 : 60);
 }
 
 function renderMapartImage() {
@@ -17628,8 +17640,8 @@ function renderMapartImage() {
   $('#mapartImageFrame').classList.toggle('can-move', fit === 'crop');
   image.cells = image.bare = null;
   try {
-    if (![wide, high].every(value => Number.isInteger(value) && value >= 1) || wide * high > MAPART_MAX_MAPS) {
-      throw new Error(`Give whole numbers, at most ${MAPART_MAX_MAPS} maps in all.`);
+    if (![wide, high].every(value => Number.isInteger(value) && value >= 1 && value <= MAPART_MAX_SIDE) || wide * high > MAPART_MAX_MAPS) {
+      throw new Error(`Give whole numbers up to ${MAPART_MAX_SIDE}, at most ${MAPART_MAX_MAPS} maps in all.`);
     }
     const [width, height] = [wide * 128, high * 128];
     const palette = MAPARTIST_COLORS.map(([, hex]) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)));
@@ -17684,10 +17696,10 @@ function renderMapartText() {
     canvas.width = width;
     canvas.height = height;
     const drawn = new ImageData(width, height);
-    cells.forEach((color, index) => {
-      drawn.data.set(palette[color], index * 4);
-      drawn.data[index * 4 + 3] = 255;
-    });
+    // Whole pixels at once: a big map art has millions
+    const shades = new Uint32Array(new Uint8ClampedArray(palette.flatMap(color => [...color, 255])).buffer);
+    const dots = new Uint32Array(drawn.data.buffer);
+    for (let index = 0; index < cells.length; index += 1) dots[index] = shades[cells[index]];
     canvas.getContext('2d').putImageData(drawn, 0, 0);
     const count = width * height / 128 / 128;
     const crop = $('#mapartImageFit').value === 'crop';
@@ -17720,7 +17732,8 @@ function moveMapartImage(across, down) {
   const move = (value, pixels, spare) => spare > 0.5 ? Math.max(-1, Math.min(1, value + pixels * 2 / spare)) : 0;
   image.moveX = move(image.moveX, across, own * scale - image.width);
   image.moveY = move(image.moveY, down, tall * scale - image.height);
-  if (!mapartImageTimer) queueMapartImage();
+  // A big one waits until the picture is let go of; a small one follows along
+  if (!mapartImageTimer || image.width * image.height > MAPART_QUICK_MAPS * 128 * 128) queueMapartImage();
 }
 
 function moveMapartText(across, down) {

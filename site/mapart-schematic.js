@@ -10,7 +10,9 @@ const zlib = require('node:zlib');
 const MAP_SIZE = 128;
 const MAX_UNPACKED_BYTES = 128 * 1024 * 1024;
 const MAX_BLOCKS = 64 * 1024 * 1024;
-const MAX_TILES = 64;
+// As MAPART_MAX_MAPS and MAPART_MAX_SIDE in public/app.js
+const MAX_TILES = 400;
+const MAX_SIDE = 100;
 const COLORS = Object.freeze([
   'white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray',
   'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'
@@ -182,24 +184,34 @@ function openSchematic(file) {
 /** The maps in a schematic: { tilesX, tilesZ, tiles, counts }. */
 function parseMapartSchematic(file) {
   if (!Buffer.isBuffer(file) || file.length < 4) throw invalid('The schematic file is empty.');
-  const carpets = [];
+  const root = openSchematic(file);
+  const colors = new Map();
+  const colorOf = name => {
+    let color = colors.get(name);
+    if (color === undefined) {
+      const match = /^(?:minecraft:)?(\w+)_carpet(?:\[|$)/.exec(name || '');
+      colors.set(name, color = match ? COLORS.indexOf(match[1]) : -1);
+    }
+    return color;
+  };
+  // Read twice, for the size and then for the colours: a list of the millions
+  // of carpets in a big map art would take hundreds of megabytes
+  let carpets = 0;
   let height = null;
   const min = { x: Infinity, z: Infinity };
   const max = { x: -Infinity, z: -Infinity };
-  for (const [x, y, z, name] of readBlocks(openSchematic(file))) {
-    const match = /^(?:minecraft:)?(\w+)_carpet(?:\[|$)/.exec(name || '');
-    const color = match ? COLORS.indexOf(match[1]) : -1;
-    if (color < 0) continue;
+  for (const [x, y, z, name] of readBlocks(root)) {
+    if (colorOf(name) < 0) continue;
     if (height !== null && y !== height) throw invalid('Only flat map arts are supported: the carpets lie at different heights.');
     height = y;
-    carpets.push([x, z, color]);
+    carpets += 1;
     min.x = Math.min(min.x, x);
     min.z = Math.min(min.z, z);
     max.x = Math.max(max.x, x);
     max.z = Math.max(max.z, z);
-    if (carpets.length > MAP_SIZE * MAP_SIZE * MAX_TILES + MAP_SIZE * MAX_TILES) throw invalid(`At most ${MAX_TILES} maps in one schematic.`);
+    if (carpets > MAP_SIZE * MAP_SIZE * MAX_TILES + MAP_SIZE * MAX_TILES) throw invalid(`At most ${MAX_TILES} maps in one schematic.`);
   }
-  if (!carpets.length) throw invalid('There are no carpets in this schematic.');
+  if (!carpets) throw invalid('There are no carpets in this schematic.');
   const width = max.x - min.x + 1;
   let length = max.z - min.z + 1;
   // Map art generators add a row north of the map, which only sets its shading
@@ -212,9 +224,12 @@ function parseMapartSchematic(file) {
   }
   const [tilesX, tilesZ] = [width / MAP_SIZE, length / MAP_SIZE];
   if (tilesX * tilesZ > MAX_TILES) throw invalid(`At most ${MAX_TILES} maps in one schematic.`);
+  if (Math.max(tilesX, tilesZ) > MAX_SIDE) throw invalid(`At most ${MAX_SIDE} maps in a row.`);
   const tiles = Array.from({ length: tilesX * tilesZ }, () => Buffer.alloc(MAP_SIZE * MAP_SIZE, '.'));
   const counts = new Array(16).fill(0);
-  for (const [x, z, color] of carpets) {
+  for (const [x, , z, name] of readBlocks(root)) {
+    const color = colorOf(name);
+    if (color < 0) continue;
     const [column, row] = [x - min.x, z - min.z];
     if (row < 0) continue;
     const tile = Math.floor(row / MAP_SIZE) * tilesX + Math.floor(column / MAP_SIZE);

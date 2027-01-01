@@ -16,7 +16,7 @@ function fromStatus(status) {
   const { enabled, stage, tile, totalMaps, totalCarpets, schematicId, config } = status;
   return {
     savedAt: 0, config, schematicId,
-    job: { enabled, stage: ['lock', 'store'].includes(stage) ? 'draw' : stage, tile, totalMaps, totalCarpets }
+    job: { enabled, stage: ['lock', 'name', 'store'].includes(stage) ? 'draw' : stage, tile, totalMaps, totalCarpets }
   };
 }
 

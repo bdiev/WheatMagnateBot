@@ -93,6 +93,22 @@ assert.throws(() => parseMapartSchematic(structure([[0, 0, 0, 17]])), /no carpet
 assert.throws(() => parseMapartSchematic(Buffer.from('not a schematic')));
 assert.throws(() => parseMapartSchematic(Buffer.alloc(0)), /empty/);
 
+// A big map art: 12x20 maps are taken, more than 400 are not
+{
+  const big = (wide, high) => pack(compound({
+    Version: int(2), Width: short(wide * 128), Height: short(1), Length: short(high * 128),
+    Palette: compound({ 'minecraft:red_carpet': int(0) }), BlockData: bytes(Buffer.alloc(wide * high * 128 * 128))
+  }));
+  const { tilesX, tilesZ, tiles, counts } = parseMapartSchematic(big(12, 20));
+  assert.deepEqual([tilesX, tilesZ, tiles.length, counts[14]], [12, 20, 240, 240 * 128 * 128]);
+  assert.throws(() => parseMapartSchematic(big(20, 21)), /At most 400 maps/);
+  assert.throws(() => parseMapartSchematic(big(101, 1)), /At most 100 maps in a row/);
+  const limit = (source, name) => source.match(new RegExp(`const ${name} = (\\d+);`))[1];
+  const parser = read('mapart-schematic.js');
+  assert.equal(limit(app, 'MAPART_MAX_MAPS'), limit(parser, 'MAX_TILES'));
+  assert.equal(limit(app, 'MAPART_MAX_SIDE'), limit(parser, 'MAX_SIDE'));
+}
+
 // ---------- The tab
 for (const id of app.match(/#mapartist[A-Z]\w+/g)) assert.ok(html.includes(`id="${id.slice(1)}"`), `the Mapartist tab has ${id}`);
 for (const command of ['mapartist_toggle', 'mapartist_configure', 'mapartist_reset']) {
@@ -227,7 +243,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 const corner = (x, y, z) => ({ x, y, z });
 context.state.mapartistDraft = { start: corner('-64', '70', '-64'), end: corner('', '', ''), carpetChests: [corner('1', '2', '3'), corner('', '', '')], blocksPerSecond: '12' };
 assert.deepEqual(plain(context.form.mapartistConfigurePayload()), {
-  start: corner(-64, 70, -64), end: null, dropPoint: null, mapChest: null, paneChest: null, table: null, outputChest: null,
+  start: corner(-64, 70, -64), end: null, dropPoint: null, mapChest: null, paneChest: null, table: null, anvil: null, outputChest: null,
   duperPlate: null, foodChest: null, carpetChests: [corner(1, 2, 3)], blocksPerSecond: 12, duperMinutes: 3
 });
 // Copied from the game with decimals: the block the player stands in
@@ -248,6 +264,7 @@ context.state.mapartistData.found = { table: corner(1, 2, 3) };
 assert.deepEqual(plain(context.form.mapartistFoundPlace('table', {})), corner(1, 2, 3));
 assert.equal(context.form.mapartistFoundPlace('mapChest', {}), null);
 assert.equal(context.form.mapartistFoundPlace('dropPoint', {}), undefined);
+assert.equal(context.form.mapartistFoundPlace('anvil', {}), undefined, 'an anvil is never looked for');
 assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(10, 70, -100) })), corner(63, 70, -65));
 
 // ---------- Managing the archive
