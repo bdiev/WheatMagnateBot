@@ -163,10 +163,10 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   const drawn = Uint8Array.from({ length: wide * high }, (_, index) => ((index % wide >> 4) + (Math.floor(index / wide) >> 4)) % 16);
   const pixels = new Uint8ClampedArray(wide * high * 4);
   drawn.forEach((color, index) => pixels.set([...palette[color], 255], index * 4));
-  for (const dither of ['none', 'smooth']) assert.deepEqual([...matchCarpets(pixels, wide, high, { palette, allowed: all, dither })], [...drawn], dither);
+  for (const dither of ['none', 'smooth', 'best']) assert.deepEqual([...matchCarpets(pixels, wide, high, { palette, allowed: all, dither })], [...drawn], dither);
   // Only allowed colours are used, and dithering keeps the average
   const grey = new Uint8ClampedArray(128 * 128 * 4).fill(120);
-  for (const dither of ['none', 'smooth', 'pattern']) assert.ok(matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither }).every(color => color === 0 || color === 15));
+  for (const dither of ['none', 'smooth', 'pattern', 'best']) assert.ok(matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither }).every(color => color === 0 || color === 15));
   const cells = matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither: 'smooth' });
   // Black and white: colours become the grey that looks as bright, and only greys are used
   const greys = [0, 7, 8, 15];
@@ -178,6 +178,30 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   };
   for (const dither of ['none', 'smooth', 'pattern']) assert.ok(shade([255, 255, 0], dither) > shade([255, 0, 0], dither) && shade([255, 0, 0], dither) > shade([0, 0, 90], dither), dither);
   for (const own of [100, 180]) assert.ok(Math.abs(shade([own, own, own], 'smooth') - own) < 3, 'a grey keeps its brightness');
+  // The best way adds dots up as light does, and comes closer to the picture than the smooth one
+  const light = value => { const share = value / 255; return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4; };
+  const seen = (color, dither) => {
+    const own = matchCarpets(flat(color), 64, 64, { palette, allowed: all, dither });
+    return [0, 1, 2].map(part => own.reduce((sum, cell) => sum + light(palette[cell][part]), 0) / own.length);
+  };
+  for (const color of [[120, 120, 120], [150, 120, 110], [100, 130, 150]]) {
+    const off = dither => Math.hypot(...seen(color, dither).map((value, part) => value - light(color[part])));
+    assert.ok(off('best') < 0.03 && off('best') < off('smooth'), `${color}: ${off('best')}, smooth ${off('smooth')}`);
+  }
+  const blue = matchCarpets(flat([10, 60, 255]), 64, 64, { palette, allowed: all, dither: 'best' });
+  assert.ok(blue.every(cell => [3, 11].includes(cell)), 'a blue no carpet has stays blue');
+  // As a worker the same file answers with the same carpets
+  {
+    const answers = [];
+    const worker = { importScripts() {}, postMessage: answer => answers.push(answer) };
+    vm.createContext(worker);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8').replace("const text = new TextEncoder();", ''), worker);
+    worker.onmessage({ data: { pixels: grey, width: 128, height: 128, options: { palette, allowed: [0, 15], dither: 'best' } } });
+    assert.deepEqual([...answers[0].cells], [...matchCarpets(grey, 128, 128, { palette, allowed: [0, 15], dither: 'best' })]);
+    worker.onmessage({ data: { pixels: grey, width: 128, height: 128, options: { palette, allowed: [] } } });
+    assert.match(answers[1].error, /at least one/);
+    assert.equal(app.match(/\/mapart-image\.js\?v=\d+/g).filter((address, _, [first]) => address === first).length, 2, 'page and worker use the same version');
+  }
   // What hides in the shadows of a dark picture is still there in carpets
   const night = new Uint8ClampedArray(128 * 128 * 4);
   for (let index = 0; index < 128 * 128; index += 1) {

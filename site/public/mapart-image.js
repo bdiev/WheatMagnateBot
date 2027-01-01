@@ -116,18 +116,251 @@
     }
   }
 
+  // ---------- The best carpets for a picture
+
+  // Lightness and the two colour axes of OKLab, but straight in linear light: dots
+  // next to each other add up in the eye like this, not in the values of a file
+  const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(part => {
+    const l = 0.4122214708 * part[0] + 0.5363325363 * part[1] + 0.0514459929 * part[2];
+    const m = 0.2119034982 * part[0] + 0.6806995451 * part[1] + 0.1073969566 * part[2];
+    const s = 0.0883024619 * part[0] + 0.2817188376 * part[1] + 0.6299787005 * part[2];
+    return [
+      0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
+    ];
+  });
+  const onAxis = (axis, r, g, b) => axes[0][axis] * r + axes[1][axis] * g + axes[2][axis] * b;
+
+  /**
+   * Every colour as the nearest one that carpets side by side can give, in linear
+   * light: how far away that one is, on a grid of GRID + 1 steps of red, green and
+   * blue, so nothing changes where the carpets reach. The hue counts most, so a
+   * bright blue turns into a duller blue and not into purple.
+   */
+  const GRID = 32;
+  let reachable = null;
+  function reachableColors(colors) {
+    const name = colors.join();
+    if (reachable?.name === name) return reachable;
+    const minus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // The outer sides of the body that the colours span
+    const points = [];
+    const sides = [];
+    const PARTS = 16;
+    for (let i = 0; i < colors.length; i += 1) for (let j = i + 1; j < colors.length; j += 1) for (let k = j + 1; k < colors.length; k += 1) {
+      const [a, b] = [minus(colors[j], colors[i]), minus(colors[k], colors[i])];
+      let normal = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const long = Math.hypot(...normal);
+      if (long < 1e-7) continue;
+      normal = normal.map(value => value / long);
+      const heights = colors.map(color => dot(normal, minus(color, colors[i])));
+      const [above, below] = [heights.some(height => height > 1e-7), heights.some(height => height < -1e-7)];
+      // Inside the body, or all colours in one plane, as greys are
+      if (above === below) continue;
+      if (above) normal = normal.map(value => -value);
+      sides.push([...normal, dot(normal, colors[i])]);
+      for (let p = 0; p <= PARTS; p += 1) for (let q = 0; p + q <= PARTS; q += 1) {
+        const color = [0, 1, 2].map(part => (colors[i][part] * p + colors[j][part] * q + colors[k][part] * (PARTS - p - q)) / PARTS);
+        const own = lab(...color);
+        points.push([...color, ...own, Math.hypot(own[1], own[2])]);
+      }
+    }
+    const edge = GRID + 1;
+    const table = new Float32Array(edge ** 3 * 3);
+    for (let r = 0, at = 0; r < edge; r += 1) for (let g = 0; g < edge; g += 1) for (let b = 0; b < edge; b += 1, at += 3) {
+      const asked = [open(r / GRID), open(g / GRID), open(b / GRID)];
+      let color = asked;
+      if (sides.some(side => dot(side, color) > side[3] + 1e-6)) {
+        const [l, m, n] = lab(...color);
+        const tint = Math.hypot(m, n);
+        let least = Infinity;
+        for (const point of points) {
+          const hue = Math.max(0, point[6] * tint - point[4] * m - point[5] * n);
+          const far = (point[3] - l) ** 2 + 0.6 * (point[6] - tint) ** 2 + 8 * hue;
+          if (far < least) [least, color] = [far, point];
+        }
+      }
+      for (let part = 0; part < 3; part += 1) table[at + part] = color[part] - asked[part];
+    }
+    reachable = { name, table, sides };
+    return reachable;
+  }
+
+  // How far the eye mixes dots, in carpets: colours run together sooner than light and dark
+  const MIX_LIGHT = 1;
+  const MIX_TINT = 1.5;
+  const MIX_REACH = 4;
+  const MIX_WIDE = 2 * MIX_REACH + 1;
+  // How much a carpet has to suit its own cell: keeps dots of odd colours out, and on edges lines whole
+  const ALONE = 0.08;
+  const ALONE_ON_EDGE = 0.3;
+  const BEST_PASSES = 7;
+
+  /**
+   * Goes over a finished map art again and again and changes every carpet that
+   * brings the whole closer to the picture as it is seen from some way off.
+   *   cells    colour numbers, changed in place
+   *   wanted   red, green and blue of every cell, 0 to 1
+   */
+  function improveCarpets(cells, wanted, width, height, palette, allowed) {
+    const count = width * height;
+    const lights = palette.map(color => color.map(value => linear[value]));
+    const labs = lights.map(color => lab(...color));
+    const spots = lights.map(color => [0, 1, 2].map(axis => onAxis(axis, ...color)));
+    const { table, sides } = reachableColors(allowed.map(color => lights[color]));
+    // The colour to reach in each cell, in OKLab, and how much an error is seen there
+    const [light, tintA, tintB, weight, alone] = Array.from({ length: 5 }, () => new Float32Array(count));
+    // The error around each cell, as the eye mixes it, on the three axes
+    const errors = [0, 1, 2].map(() => new Float32Array(count));
+    const edge = GRID + 1;
+    const color = [0, 0, 0];
+    for (let index = 0; index < count; index += 1) {
+      // Between two steps of the table: a rounded colour would already count as an error
+      for (let part = 0; part < 3; part += 1) {
+        const place = Math.max(0, Math.min(STEPS, wanted[index * 3 + part] * STEPS));
+        const step = Math.min(STEPS - 1, Math.floor(place));
+        color[part] = opened[step] + (opened[step + 1] - opened[step]) * (place - step);
+      }
+      let outside = false;
+      for (let at = 0; at < sides.length && !outside; at += 1) {
+        const side = sides[at];
+        outside = side[0] * color[0] + side[1] * color[1] + side[2] * color[2] > side[3] + 1e-5;
+      }
+      if (outside) {
+        const red = Math.max(0, Math.min(GRID - 0.0001, wanted[index * 3] * GRID));
+        const green = Math.max(0, Math.min(GRID - 0.0001, wanted[index * 3 + 1] * GRID));
+        const blue = Math.max(0, Math.min(GRID - 0.0001, wanted[index * 3 + 2] * GRID));
+        const x = red % 1;
+        const y = green % 1;
+        const z = blue % 1;
+        const start = ((Math.floor(red) * edge + Math.floor(green)) * edge + Math.floor(blue)) * 3;
+        const down = edge * 3;
+        const over = edge * down;
+        for (let part = 0, at = start; part < 3; part += 1, at += 1) color[part] += ((table[at] * (1 - z) + table[at + 3] * z) * (1 - y) + (table[at + down] * (1 - z) + table[at + down + 3] * z) * y) * (1 - x)
+            + ((table[at + over] * (1 - z) + table[at + over + 3] * z) * (1 - y) + (table[at + over + down] * (1 - z) + table[at + over + down + 3] * z) * y) * x;
+      }
+      const goal = lab(color[0], color[1], color[2]);
+      light[index] = goal[0];
+      tintA[index] = goal[1];
+      tintB[index] = goal[2];
+      weight[index] = 1 / (9 * Math.max(0.15, light[index]) ** 4);
+      const own = spots[cells[index]];
+      for (let axis = 0; axis < 3; axis += 1) errors[axis][index] = own[axis] - onAxis(axis, color[0], color[1], color[2]);
+    }
+    for (let y = 0, index = 0; y < height; y += 1) for (let x = 0; x < width; x += 1, index += 1) {
+      const across = Math.abs(light[x ? index - 1 : index] - light[x + 1 < width ? index + 1 : index]);
+      const down = Math.abs(light[y ? index - width : index] - light[y + 1 < height ? index + width : index]);
+      alone[index] = ALONE + ALONE_ON_EDGE * Math.max(0, Math.min(1, (Math.max(across, down) - 0.25) / 0.2));
+    }
+    // What one dot adds to the cells around it
+    const mixing = wide => {
+      const line = Array.from({ length: MIX_WIDE }, (_, at) => Math.exp(-((at - MIX_REACH) ** 2) / (4 * wide * wide)));
+      const sum = line.reduce((a, b) => a + b);
+      return line.map(value => value / sum);
+    };
+    const lines = [mixing(MIX_LIGHT), mixing(MIX_TINT)];
+    const [lightMix, tintMix] = lines.map(line => Float32Array.from({ length: MIX_WIDE ** 2 }, (_, at) => line[Math.floor(at / MIX_WIDE)] * line[at % MIX_WIDE]));
+    const passed = new Float32Array(count);
+    errors.forEach((values, axis) => {
+      const line = lines[axis ? 1 : 0];
+      for (let y = 0, index = 0; y < height; y += 1) for (let x = 0; x < width; x += 1, index += 1) {
+        let sum = 0;
+        for (let at = Math.max(-MIX_REACH, -x); at <= MIX_REACH && x + at < width; at += 1) sum += values[index + at] * line[at + MIX_REACH];
+        passed[index] = sum;
+      }
+      for (let y = 0, index = 0; y < height; y += 1) for (let x = 0; x < width; x += 1, index += 1) {
+        let sum = 0;
+        for (let at = Math.max(-MIX_REACH, -y); at <= MIX_REACH && y + at < height; at += 1) sum += passed[index + at * width] * line[at + MIX_REACH];
+        values[index] = sum;
+      }
+    });
+    const [errorL, errorA, errorB] = errors;
+    const middle = (MIX_WIDE ** 2 - 1) / 2;
+    const [ownLight, ownTint] = [lightMix[middle], tintMix[middle]];
+    // From each carpet to each other one: the step on the three axes, and what it does to its own cell
+    const size = palette.length;
+    const [stepL, stepA, stepB, alike] = Array.from({ length: 4 }, () => new Float64Array(size * size));
+    for (const from of allowed) for (const other of allowed) {
+      const at = from * size + other;
+      const [a, b, c] = [0, 1, 2].map(axis => spots[other][axis] - spots[from][axis]);
+      [stepL[at], stepA[at], stepB[at]] = [a, b, c];
+      alike[at] = a * a * ownLight + HUE * (b * b + c * c) * ownTint;
+    }
+    const numbers = Uint8Array.from(allowed);
+
+    // Only cells near a change are looked at again
+    let near = new Uint8Array(count).fill(1);
+    for (let pass = 0; pass < BEST_PASSES; pass += 1) {
+      const next = new Uint8Array(count);
+      let changed = 0;
+      // From another corner each time, so that the pattern does not lean
+      for (let row = 0; row < height; row += 1) for (let column = 0; column < width; column += 1) {
+        const x = pass & 1 ? width - 1 - column : column;
+        const y = pass & 2 ? height - 1 - row : row;
+        const index = y * width + x;
+        if (!near[index]) continue;
+        const before = cells[index];
+        const l = light[index];
+        const m = tintA[index];
+        const n = tintB[index];
+        const pullL = 2 * errorL[index];
+        const pullA = 2 * HUE * errorA[index];
+        const pullB = 2 * HUE * errorB[index];
+        const seen = weight[index];
+        const own = alone[index];
+        const here = apart(l, m, n, labs[before]);
+        let chosen = before;
+        let least = -1e-7;
+        for (let number = 0; number < numbers.length; number += 1) {
+          const other = numbers[number];
+          if (other === before) continue;
+          const at = before * size + other;
+          const gain = seen * (alike[at] + stepL[at] * pullL + stepA[at] * pullA + stepB[at] * pullB) + own * (apart(l, m, n, labs[other]) - here);
+          if (gain < least) { least = gain; chosen = other; }
+        }
+        if (chosen === before) continue;
+        cells[index] = chosen;
+        changed += 1;
+        const a = stepL[before * size + chosen];
+        const b = stepA[before * size + chosen];
+        const c = stepB[before * size + chosen];
+        const left = Math.max(-MIX_REACH, -x);
+        const right = Math.min(MIX_REACH, width - 1 - x);
+        for (let v = Math.max(-MIX_REACH, -y); v <= MIX_REACH && y + v < height; v += 1) {
+          const line = index + v * width;
+          const from = (v + MIX_REACH) * MIX_WIDE + MIX_REACH;
+          for (let u = left; u <= right; u += 1) {
+            const at = line + u;
+            errorL[at] += a * lightMix[from + u];
+            errorA[at] += b * tintMix[from + u];
+            errorB[at] += c * tintMix[from + u];
+            next[at] = 1;
+          }
+        }
+      }
+      if (changed < count * 0.002) break;
+      near = next;
+    }
+    return cells;
+  }
+
   const BAYER = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
     3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21];
   /**
    * The colour number of every cell.
    *   pixels      RGBA, width by height, without transparency
    *   palette     [r, g, b] of every colour; allowed: the numbers that may be used
-   *   dither      'none', 'smooth' (errors are passed on) or 'pattern' (Bayer)
+   *   dither      'none', 'smooth' (errors are passed on), 'pattern' (Bayer) or 'best'
+   *               (smooth, then every carpet is looked at again)
    *   fit         whether brightness and colours are fitted to the carpets first
    *   grey        drops the colours first, keeping how bright they look
    *   brightness, contrast, saturation   -100 to 100
    */
   function matchCarpets(pixels, width, height, { palette, allowed, dither = 'smooth', fit = false, grey: colourless = false, brightness = 0, contrast = 0, saturation = 0 }) {
+    const best = dither === 'best';
+    if (best) dither = 'smooth';
     if (!allowed.length) throw new Error('Choose at least one carpet colour.');
     const labs = palette.map(color => lab(...color.map(value => linear[value])));
     const usable = allowed.map(color => [color, labs[color]]);
@@ -206,7 +439,7 @@
         }
       }
     }
-    return cells;
+    return best ? improveCarpets(cells, wanted, width, height, palette, allowed) : cells;
   }
 
   /** Draws the picture at the size of the map art: each carpet is one pixel. */
@@ -418,4 +651,16 @@
   }
 
   globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, suggestSizes, writeText };
+
+  // The same file as a worker: matches carpets beside the page, which stays usable
+  if (typeof importScripts === 'function') {
+    globalThis.onmessage = ({ data: { pixels, width, height, options } }) => {
+      try {
+        const cells = matchCarpets(pixels, width, height, options);
+        postMessage({ cells }, [cells.buffer]);
+      } catch (error) {
+        postMessage({ error: error.message });
+      }
+    };
+  }
 })();

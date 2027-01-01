@@ -17176,7 +17176,7 @@ function loadMapartScript(source) {
 }
 
 async function loadMapartImageTools() {
-  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=6');
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=7');
 }
 
 function saveFile(blob, name) {
@@ -17588,7 +17588,7 @@ function resetMapartImage() {
   $('#mapartImageWide').value = image.wide;
   $('#mapartImageHigh').value = image.high;
   $('#mapartImageFit').value = 'crop';
-  $('#mapartImageDither').value = 'smooth';
+  $('#mapartImageDither').value = 'best';
   $('#mapartImageTones').value = 'fit';
   $('#mapartImageBackground').value = '#ffffff';
   $('#mapartImageZoom').value = 1;
@@ -17649,17 +17649,63 @@ function handleMapartSizeClick(event) {
   queueMapartImage();
 }
 
+// Carpets are matched in a worker, one picture at a time: of those asked for
+// meanwhile only the last one counts, the others resolve to null
+let mapartWorker = null;
+let mapartWorkerFails = false;
+let mapartMatch = null;
+let mapartMatchNext = null;
+
+function matchMapart(job) {
+  if (mapartWorkerFails || typeof Worker !== 'function') {
+    return new Promise(resolve => setTimeout(resolve)).then(() => globalThis.mapartImage.matchCarpets(job.pixels, job.width, job.height, job.options));
+  }
+  return new Promise((resolve, reject) => {
+    mapartMatchNext?.resolve(null);
+    mapartMatchNext = { job, resolve, reject };
+    // Nobody waits for a big one that is out of date
+    if (mapartMatch && mapartMatch.job.width * mapartMatch.job.height > 4 * 128 * 128) stopMapartWorker();
+    startMapartMatch();
+  });
+}
+
+function startMapartMatch() {
+  if (mapartMatch || !mapartMatchNext) return;
+  [mapartMatch, mapartMatchNext] = [mapartMatchNext, null];
+  if (!mapartWorker) {
+    mapartWorker = new Worker('/mapart-image.js?v=7');
+    mapartWorker.onmessage = ({ data }) => {
+      const { resolve, reject } = mapartMatch;
+      mapartMatch = null;
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.cells);
+      startMapartMatch();
+    };
+    // It could not be loaded: the page does the work itself
+    mapartWorker.onerror = () => {
+      mapartWorkerFails = true;
+      const waiting = [mapartMatch, mapartMatchNext];
+      mapartMatch = mapartMatchNext = null;
+      stopMapartWorker();
+      for (const entry of waiting) if (entry) matchMapart(entry.job).then(entry.resolve, entry.reject);
+    };
+  }
+  mapartWorker.postMessage(mapartMatch.job);
+}
+
+function stopMapartWorker() {
+  mapartWorker?.terminate();
+  mapartWorker = null;
+  mapartMatch?.resolve(null);
+  mapartMatch = null;
+}
+
 let mapartImageTimer = null;
 function queueMapartImage() {
   syncMapartSizes();
   clearTimeout(mapartImageTimer);
   const maps = Number($('#mapartImageWide').value) * Number($('#mapartImageHigh').value);
   const slow = maps > MAPART_QUICK_MAPS && maps <= MAPART_MAX_MAPS;
-  if (slow) {
-    const status = $('#mapartImageStatus');
-    status.textContent = `Drawing ${maps} maps, this takes a few seconds...`;
-    status.classList.remove('is-bad');
-  }
   mapartImageTimer = setTimeout(renderMapartImage, slow ? 500 : 60);
 }
 
@@ -17674,7 +17720,6 @@ function renderMapartImage() {
   const fit = $('#mapartImageFit').value;
   $('#mapartImageZoomRow').hidden = fit !== 'crop';
   $('#mapartImageFrame').classList.toggle('can-move', fit === 'crop');
-  image.cells = image.bare = null;
   try {
     if (![wide, high].every(value => Number.isInteger(value) && value >= 1 && value <= MAPART_MAX_SIDE) || wide * high > MAPART_MAX_MAPS) {
       throw new Error(`Give whole numbers up to ${MAPART_MAX_SIDE}, at most ${MAPART_MAX_MAPS} maps in all.`);
@@ -17684,20 +17729,40 @@ function renderMapartImage() {
     const pixels = globalThis.mapartImage.samplePicture(image.picture, width, height, {
       fit, background: $('#mapartImageBackground').value, zoom: Number($('#mapartImageZoom').value), moveX: image.moveX, moveY: image.moveY
     });
-    const cells = globalThis.mapartImage.matchCarpets(pixels, width, height, {
+    const options = {
       palette, allowed: [...image.colors].sort((a, b) => a - b), dither: $('#mapartImageDither').value, fit: $('#mapartImageTones').value !== 'own', grey: $('#mapartImageTones').value === 'grey',
       ...Object.fromEntries(['Brightness', 'Contrast', 'Saturation'].map(name => [name.toLowerCase(), Number($(`#mapartImage${name}`).value)]))
-    });
+    };
     const frame = $('#mapartImageFrame');
     frame.style.setProperty('--mapart-ratio', wide / high);
     frame.style.setProperty('--mapart-columns', wide);
     frame.style.setProperty('--mapart-rows', high);
-    Object.assign(image, { bare: cells, palette, width, height });
+    const fail = error => {
+      if (state.mapartImage !== image) return;
+      image.bare = null;
+      renderMapartText();
+      status.textContent = error.message;
+      status.classList.add('is-bad');
+    };
+    const drawing = matchMapart({ pixels, width, height, options }).then(cells => {
+      if (image.drawing === drawing) image.drawing = null;
+      if (!cells || state.mapartImage !== image) return;
+      Object.assign(image, { bare: cells, palette, width, height });
+      renderMapartText();
+    }).catch(error => {
+      if (image.drawing === drawing) image.drawing = null;
+      fail(error);
+    });
+    image.drawing = drawing;
+    status.textContent = wide * high > MAPART_QUICK_MAPS ? `Drawing ${wide * high} maps, this takes up to half a minute...` : 'Drawing...';
+    status.classList.remove('is-bad');
   } catch (error) {
+    image.drawing = null;
+    image.bare = null;
+    renderMapartText();
     status.textContent = error.message;
     status.classList.add('is-bad');
   }
-  renderMapartText();
 }
 
 /** Puts the text over the carpets of the picture, which stay as they are, and shows the result. */
@@ -17807,7 +17872,12 @@ async function useMapartImage({ download = false, queue = false } = {}) {
   // What was changed a moment ago belongs to it
   if (mapartImageTimer) renderMapartImage();
   const image = state.mapartImage;
-  if (!image?.cells) return;
+  if (!image || image.asked) return;
+  // The preview may still show what was chosen before
+  image.asked = true;
+  while (image.drawing && state.mapartImage === image) await image.drawing;
+  image.asked = false;
+  if (!image.cells || state.mapartImage !== image) return;
   const name = $('#mapartImageName').value.trim() || 'Map art';
   const status = $('#mapartImageStatus');
   try {
@@ -20158,7 +20228,10 @@ $('#mapartImageQueue')?.addEventListener('click', () => useMapartImage({ queue: 
 $('#mapartImageDownload')?.addEventListener('click', () => useMapartImage({ download: true }));
 $('#mapartImageReset')?.addEventListener('click', resetMapartImage);
 $('#mapartImageClose')?.addEventListener('click', () => $('#mapartImageDialog').close());
-$('#mapartImageDialog')?.addEventListener('close', () => { state.mapartImage = null; });
+$('#mapartImageDialog')?.addEventListener('close', () => {
+  state.mapartImage = null;
+  stopMapartWorker();
+});
 $('#mapartDialogRender')?.addEventListener('click', downloadMapartScene);
 {
   const picker = $('#mapartDialogScene');
