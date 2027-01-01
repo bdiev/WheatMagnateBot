@@ -86,7 +86,7 @@ function lastVisit(events, { isOnline, onlineSince }) {
   return { endedAt: events[end].occurred_at, seconds: start?.event_type === 'player_joined' ? Math.floor((at(events[end]) - at(start)) / 1000) : null };
 }
 
-const playerHead = player => thumbnail(`https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username);
+const playerHead = player => thumbnail(player.headUrl || `https://minotar.net/helm/${encodeURIComponent(player.uuid || player.username)}/128.png`, player.username);
 
 const linkButton = (label, url) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(url).toJSON();
 const cardButton = (label, command, username, emoji) => {
@@ -225,7 +225,7 @@ async function buildSkinsCard(player, { skins, capes }, { profileUrl, renderShee
 }
 
 /** /player, /skins and /names: open to everyone, so they show only what the public profile on the site does. */
-function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet }) {
+function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet, loadHeadUrl = async () => null }) {
   const loadCape = hash => loadNameMcCapeTexture(pool, hash);
   renderSheet ??= sheet => renderSkinSheet(sheet, { load: item => loadTexture(item, { loadCape }) });
 
@@ -390,7 +390,8 @@ function createPlayerCards({ pool, profileUrl, formatPlaytime, renderSheet }) {
       if (!PLAYER_NAME.test(name)) return buildUnknownPlayerCard(name || '?', [], command);
       if (!pool) throw new Error('Database not configured.');
       const player = await load(name);
-      return player ? show(player) : buildUnknownPlayerCard(name, await findSimilar(name), command);
+      if (!player) return buildUnknownPlayerCard(name, await findSimilar(name), command);
+      return show({ ...player, headUrl: await loadHeadUrl(player) });
     }
   });
 

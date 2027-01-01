@@ -134,6 +134,10 @@ async function testCards(cards) {
 
 async function testSkins(db) {
   const sheets = [];
+  const heads = createPlayerCards({ pool: db, profileUrl, formatPlaytime, renderSheet: async () => Buffer.from('png'), loadHeadUrl: async player => `https://heads.example/${player.username}` });
+  for (const command of ['player', 'skins', 'names']) {
+    assert.match(JSON.stringify((await buildWith(heads)('OakRunner', command)).components), /https:\/\/heads\.example\/OakRunner/, `${command} shows the current head`);
+  }
   const cards = createPlayerCards({ pool: db, profileUrl, formatPlaytime, renderSheet: async sheet => { sheets.push(sheet); return Buffer.from('png'); } });
   const card = await buildWith(cards)('OakRunner', 'skins');
   assert.deepEqual(sheets[0].skins.map(skin => skin.hash), ['skin10', 'skin9', 'skin8', 'skin7', 'skin6', 'skin5', 'skin4', 'skin3'], 'the latest eight');

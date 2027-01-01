@@ -53,3 +53,31 @@ assert.match(source, /channel\.send\(getServerStatusMessage\(\)\)/);
 assert.equal((source.match(/statusMessage\.edit\(getServerStatusMessage\(/g) || []).length, 2, 'a card can never be edited back into an embed');
 assert.doesNotMatch(source, /statusMessage\.edit\(\{/);
 console.log('Server Status card tests passed.');
+
+// The address of the head changes with the skin, or Discord would keep the old picture
+(async () => {
+  const { createHeadUrl } = require('../discord/head-url');
+  let [time, hash, asked] = [0, 'aaa', 0];
+  const headUrl = createHeadUrl({ now: () => time, ttlMs: 100, retryMs: 10, resolveSkin: async () => { asked += 1; if (!hash) throw new Error('offline'); return { textureHash: hash }; } });
+  const settled = async () => { headUrl('Magnate'); await new Promise(setImmediate); return headUrl('magnate'); };
+  assert.equal(headUrl('Magnate'), 'https://minotar.net/helm/Magnate/128.png', 'until the skin is known');
+  assert.equal(await settled(), 'https://mc-heads.net/avatar/aaa/128.png');
+  hash = 'bbb';
+  time = 99;
+  assert.equal(await settled(), 'https://mc-heads.net/avatar/aaa/128.png');
+  assert.equal(asked, 1);
+  time = 100;
+  assert.equal(await settled(), 'https://mc-heads.net/avatar/bbb/128.png');
+  hash = null;
+  time = 200;
+  assert.equal(await settled(), 'https://mc-heads.net/avatar/bbb/128.png', 'the last known skin stays');
+  hash = 'ccc';
+  time = 210;
+  assert.equal(await settled(), 'https://mc-heads.net/avatar/ccc/128.png', 'asked again soon after a failure');
+  // A card that is sent once waits for the skin, though not for an answer that does not come
+  const player = { username: 'Oak', uuid: 'u-1' };
+  const once = createHeadUrl({ resolveSkin: async ({ uuid }) => ({ textureHash: `of-${uuid}` }) });
+  assert.equal(await once.load(player), 'https://mc-heads.net/avatar/of-u-1/128.png');
+  const silent = createHeadUrl({ waitMs: 5, resolveSkin: () => new Promise(() => {}) });
+  assert.equal(await silent.load(player), 'https://minotar.net/helm/u-1/128.png');
+})().catch(error => { console.error(error); process.exitCode = 1; });

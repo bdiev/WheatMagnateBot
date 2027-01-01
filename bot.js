@@ -31,6 +31,8 @@ const { MAX_KEYWORD_LENGTH, buildMentionKeywordsCard, plate } = require('./disco
 const { createPlayerCards, playerCardCommands } = require('./discord/player-card');
 const { createServerCard, serverCardCommand } = require('./discord/server-card');
 const { createChatAvatarLoader, createSquareAvatarLoader } = require('./discord/chat-avatar');
+const { createHeadUrl } = require('./discord/head-url');
+const headUrl = createHeadUrl();
 const loadChatAvatar = createChatAvatarLoader();
 const loadSquareAvatar = createSquareAvatarLoader();
 const { NEW_PLAYER_WINDOW_DAYS } = require('./site/player-new-status');
@@ -3108,7 +3110,7 @@ const {
 });
 const cardCommands = createCardCommands({
   views: [
-    ...createPlayerCards({ pool, profileUrl: playerProfileUrl, formatPlaytime }).views,
+    ...createPlayerCards({ pool, profileUrl: playerProfileUrl, formatPlaytime, loadHeadUrl: headUrl.load }).views,
     createServerCard({ pool, getStatus: () => getServerStatusView() })
   ],
   startTemporary: startTemporaryInteractionMessage,
@@ -8575,7 +8577,7 @@ function getServerStatusMessage({ notice = null } = {}) {
   return buildServerStatusMessage({
     ...view,
     busy: Boolean(notice),
-    headUrl: `https://minotar.net/helm/${encodeURIComponent(ADMIN_PANEL_BOT_NAME)}/128.png`,
+    headUrl: headUrl(bot?.username || ADMIN_PANEL_BOT_NAME),
     buttons: createStatusButtons().map(row => row.toJSON().components)
   });
 }
@@ -9250,7 +9252,7 @@ async function getAdminPanelMessage({ notice = null } = {}) {
     accountRow: createAccountSelectRow(),
     bot: {
       name: escapeStatusDescriptionText(account?.displayName || ADMIN_PANEL_BOT_NAME),
-      headUrl: `https://minotar.net/helm/${encodeURIComponent(account?.username || ADMIN_PANEL_BOT_NAME)}/128.png`,
+      headUrl: headUrl(account?.username || ADMIN_PANEL_BOT_NAME),
       inGame: managed ? Boolean(runtime?.connected) : status.inGame,
       uptime: managed ? (runtime?.startedAt ? formatStatusSpan(runtime.uptimeMs) : null) : status.uptime,
       notice: managed ? runtime?.lastError || (runtime ? null : 'Not running') : status.notice,
