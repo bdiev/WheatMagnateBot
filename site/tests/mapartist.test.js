@@ -145,7 +145,7 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
   const converter = vm.compileFunction(fs.readFileSync(path.join(__dirname, '..', 'public', 'mapart-image.js'), 'utf8'), ['globalThis', 'importScripts', 'postMessage', 'document']);
   const page = {};
   converter(page, undefined, undefined, { createElement: () => page.document.createElement() });
-  const { buildLitematic, matchCarpets, suggestLooks, suggestSizes } = page.mapartImage;
+  const { buildLitematic, matchCarpets, drawFromAfar, suggestLooks, suggestSizes } = page.mapartImage;
   // Sizes for the shape of the picture, and the smallest good one is the best
   const sizes = (...shape) => suggestSizes(...shape).map(size => `${size.wide}x${size.high}${size.best ? '*' : ''}`);
   assert.equal(sizes(1000, 1000)[0], '1x1*');
@@ -189,6 +189,12 @@ assert.match(server, /account\.isDefault && changes\.role === 'mapartist'/);
     const off = dither => Math.hypot(...seen(color, dither).map((value, part) => value - light(color[part])));
     assert.ok(off('best') < 0.03 && off('best') < off('smooth'), `${color}: ${off('best')}, smooth ${off('smooth')}`);
   }
+  // From afar black and white dots are the grey of half the light, and a big part keeps its colour
+  const dots = Uint8Array.from({ length: 128 * 128 }, (_, index) => index % 128 < 64 ? (index + (index >> 7)) % 2 * 15 : 14);
+  const afar = drawFromAfar(dots, 128, 128, [[255, 255, 255], ...palette.slice(1, 15), [0, 0, 0]], 26, 26);
+  assert.equal(afar.length, 26 * 26 * 4);
+  assert.ok(Math.abs(afar[0] - 188) < 12, `half the light is ${afar[0]}`);
+  assert.deepEqual([...afar.slice(25 * 4, 26 * 4)], [...palette[14], 255]);
   const blue = matchCarpets(flat([10, 60, 255]), 64, 64, { palette, allowed: all, dither: 'best' });
   assert.ok(blue.every(cell => [3, 11].includes(cell)), 'a blue no carpet has stays blue');
   // As a worker the same file answers with the same carpets
@@ -325,11 +331,33 @@ assert.equal(context.form.mapartistFoundPlace('dropPoint', {}), undefined);
 assert.equal(context.form.mapartistFoundPlace('anvil', {}), undefined, 'an anvil is never looked for');
 assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(10, 70, -100) })), corner(63, 70, -65));
 
+// ---------- The part of a map without carpets, in the order the bot lays them
+{
+  const { PATCHES } = require('../../features/mapartist/plan');
+  const at = app.indexOf('function mapartistLeft');
+  const left = vm.runInNewContext(`(${app.slice(at, app.indexOf('\n}\n', at) + 2)})`);
+  const cells = Array.from({ length: 128 * 128 }, (_, index) => index % 5 ? '3' : '.').join('');
+  const inside = (points, x, y) => points.reduce((odd, [x1, y1], index) => {
+    const [x2, y2] = points[(index + 1) % points.length];
+    return (y1 > y) !== (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1 ? !odd : odd;
+  }, false);
+  for (const patches of [0, 1, 7, 18, 19, 25, 200, 360]) {
+    const done = new Set(PATCHES.slice(0, patches).flatMap(patch => patch.cells));
+    const shape = left(cells, [...done].filter(index => cells[index] !== '.').length);
+    const points = [...shape.matchAll(/([\d.]+)% ([\d.]+)%/g)].map(match => [match[1] * 1.28, match[2] * 1.28]);
+    for (let index = 0; index < cells.length; index += 1) {
+      if (inside(points, index % 128 + 0.5, (index >> 7) + 0.5) === done.has(index)) assert.fail(`${patches} patches: cell ${index} in ${shape}`);
+    }
+  }
+  assert.equal(left(cells, cells.replaceAll('.', '').length), '');
+  assert.match(left(undefined, 0), /^polygon\(0% 0%/);
+}
+
 // ---------- Time left
 {
-  const at = app.indexOf('function mapartistTimeNote');
+  const at = app.indexOf('function mapartistDuration');
   const page = vm.createContext({ formatDate: () => 'Jan 02, 09:00' });
-  vm.runInContext(app.slice(at, app.indexOf('\n}\n', at) + 2) + '\nglobalThis.note = mapartistTimeNote;', page);
+  vm.runInContext(app.slice(at, app.indexOf('\n}\n', app.indexOf('function mapartistTimeNote')) + 2) + '\nglobalThis.note = mapartistTimeNote;', page);
   const on = { tileCount: 20, stage: 'build', enabled: true, running: true, connected: true };
   const minutes = count => ({ ...on, remainingMs: count * 60_000 });
   assert.equal(page.note(minutes(45)), 'about 45 min left, done around Jan 02, 09:00');
@@ -396,12 +424,34 @@ assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(1
   assert.deepEqual(plain(await ask('POST', 'queue')), { id: '6', name: 'Old', tilesX: 1, tilesZ: 1 });
   full = true;
   await fails(ask('POST', 'queue'), 409, /at most 50/);
-  const line = (method, action, { account = mine, role = 'operator' } = {}) =>
-    page.queued({ role, username: 'u' }, { method }, new URL(`http://x/?accountId=${account}`), '3', action);
+  const line = (method, action, { account = mine, role = 'operator', body = {} } = {}) =>
+    page.queued({ role, username: 'u' }, { method, body }, new URL(`http://x/?accountId=${account}`), '3', action);
   await fails(line('DELETE', undefined, { role: 'viewer' }), 403, /Operator/);
   await fails(line('DELETE', undefined, { account: other }), 404, /not in the queue/);
   await fails(line('GET'), 405, /not allowed/);
-  assert.deepEqual([(await line('DELETE')).deleted, (await line('POST', 'up')).moved], [true, true]);
+  assert.deepEqual([(await line('DELETE')).deleted, (await line('POST', 'move')).moved], [true, true]);
+  await fails(line('POST', 'move', { account: other }), 409, /has changed/);
+  await fails(line('POST', 'move', { body: { before: '1; DROP' } }), 400, /a place/);
+  // The same in a real database: any place, and only in the bot's own queue
+  {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const database = new PGlite();
+    await database.exec(`CREATE TABLE mapartist_queue (id BIGINT PRIMARY KEY, account_id UUID, position BIGINT);
+      INSERT INTO mapartist_queue VALUES (1,'${mine}',10),(2,'${mine}',20),(3,'${mine}',25),(4,'${mine}',40),(9,'${other}',15)`);
+    const stub = page.pool;
+    page.pool = { query: async (sql, params) => { const { rows, affectedRows } = await database.query(sql, params); return { rows, rowCount: affectedRows }; } };
+    const order = async () => (await database.query(`SELECT id FROM mapartist_queue WHERE account_id='${mine}' ORDER BY position`)).rows.map(row => Number(row.id)).join('');
+    for (const [before, expected] of [['1', '3124'], [null, '1243'], ['2', '1324'], ['3', '1324'], ['4', '1234']]) {
+      await line('POST', 'move', { body: { before } });
+      assert.equal(await order(), expected, `3 before ${before}`);
+    }
+    for (const before of ['9', '77']) await fails(line('POST', 'move', { body: { before } }), 409, /has changed/);
+    await fails(line('POST', 'move', { account: other }), 409, /has changed/);
+    assert.equal(await order(), '1234');
+    assert.equal(Number((await database.query('SELECT position FROM mapartist_queue WHERE id=9')).rows[0].position), 15);
+    await database.close();
+    page.pool = stub;
+  }
   assert.match(server, /'\/api\/mapartist\/queue' && req\.method === 'POST'\) \{\s*assertBotOperator\(currentUser\);/);
   // A bot that tells nothing: the form shows the saved setup instead of an empty one
   const at = server.indexOf('async function getMapartistState');

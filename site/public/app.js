@@ -16951,10 +16951,90 @@ function showMapartistSaveProblem(message) {
 }
 
 /** The maps of the picture: what is made, what is being built, what is still to come. */
+/**
+ * The part of a map without carpets yet, as a CSS shape: the bot goes through
+ * the patches of PATCHES in plan.js, column by column, down one and up the next.
+ */
+function mapartistLeft(cells, placed) {
+  const edge = index => Math.floor(index * 128 / 19);
+  const shape = points => `polygon(${points.map(([x, y]) => `${+(x / 1.28).toFixed(2)}% ${+(y / 1.28).toFixed(2)}%`).join(', ')})`;
+  if (!cells) return shape([[0, 0], [128, 0], [128, 128], [0, 128]]);
+  let over = placed;
+  for (let column = 0; column < 19; column += 1) {
+    const [left, right] = [edge(column), edge(column + 1)];
+    for (let step = 0; step < 19; step += 1) {
+      const row = column % 2 ? 18 - step : step;
+      const [top, bottom] = [edge(row), edge(row + 1)];
+      let count = 0;
+      for (let z = top; z < bottom; z += 1) for (let x = left; x < right; x += 1) if (cells[z * 128 + x] !== '.') count += 1;
+      if (over >= count) {
+        over -= count;
+        continue;
+      }
+      const done = over / count * (bottom - top);
+      return column % 2
+        ? shape([[left, 0], [128, 0], [128, 128], [right, 128], [right, bottom - done], [left, bottom - done]])
+        : shape([[right, 0], [128, 0], [128, 128], [left, 128], [left, top + done], [right, top + done]]);
+    }
+  }
+  return '';
+}
+
+/** With nothing to build: the last finished map art, hung in a place of its own. */
+function renderMapartistScene(mapartist) {
+  const schematic = state.mapartistSchematic;
+  const resting = !schematic || ['rest', 'done'].includes(mapartist.stage) && mapartist.schematicId === schematic.id;
+  const last = mapartist.available && resting ? (state.mapartArchive?.maparts || []).filter(mapart => mapart.finishedAt)
+    .sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt))[0] : null;
+  const scene = $('#mapartistScene');
+  scene.hidden = !last;
+  $('#mapartistPicture').hidden = !schematic || Boolean(last);
+  $('#mapartistNoPicture').hidden = Boolean(schematic || last);
+  if (!last) return;
+  scene.dataset.mapart = last.id;
+  $('#mapartistSceneName').textContent = `Last finished: ${last.name}`;
+  const image = $('#mapartistSceneImage');
+  if (image.dataset.shown === last.id) return;
+  image.dataset.shown = last.id;
+  // The picture alone until its scene is drawn
+  scene.classList.add('is-plain');
+  image.src = mapartPicture(last);
+  drawMapartistScene(last).then(drawn => {
+    if (image.dataset.shown !== last.id) return;
+    image.src = drawn;
+    scene.classList.remove('is-plain');
+  }).catch(() => { /* no WebGL: the picture alone stays */ });
+}
+
+const MAPART_SCENE_KEY = 'wm-mapart-scene';
+
+// Drawing takes the graphics card a few seconds, so this browser keeps the last one
+async function drawMapartistScene(mapart) {
+  try {
+    const kept = JSON.parse(localStorage.getItem(MAPART_SCENE_KEY));
+    if (kept?.id === mapart.id) return kept.url;
+  } catch { /* private mode */ }
+  await loadMapartSceneTools({ places: true });
+  const picture = new Image();
+  picture.src = mapartPicture(mapart);
+  await picture.decode();
+  const blob = await globalThis.renderMapartScene(picture, mapart.tilesX, mapart.tilesZ, {
+    scene: globalThis.mapartScenes.makePlace(Number(mapart.id)), width: 960, height: 720, time: 4000
+  });
+  const drawn = new Image();
+  drawn.src = await readAsDataUrl(blob);
+  await drawn.decode();
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [drawn.naturalWidth, drawn.naturalHeight];
+  canvas.getContext('2d').drawImage(drawn, 0, 0);
+  const url = canvas.toDataURL('image/jpeg', 0.86);
+  try { localStorage.setItem(MAPART_SCENE_KEY, JSON.stringify({ id: mapart.id, url })); } catch { /* private mode or full */ }
+  return url;
+}
+
 function renderMapartistTiles(mapartist) {
   const schematic = state.mapartistSchematic;
-  $('#mapartistPicture').hidden = !schematic;
-  $('#mapartistNoPicture').hidden = Boolean(schematic);
+  renderMapartistScene(mapartist);
   const name = $('#mapartistName');
   name.hidden = !schematic;
   name.textContent = schematic?.name || '';
@@ -16966,11 +17046,19 @@ function renderMapartistTiles(mapartist) {
   const same = mapartist.schematicId === schematic.id;
   const started = same && mapartist.stage !== 'done' && (mapartist.enabled || mapartist.tile > 0 || mapartist.stage !== 'build' || mapartist.placed > 0);
   const percent = mapartistPercent(mapartist);
+  const left = started && mapartist.stage === 'build' ? mapartistLeft(schematic.tiles?.[mapartist.tile], mapartist.total ? mapartist.placed : 0) : '';
   renderStable('#mapartistTiles', !started ? '' : Array.from({ length: count }, (_, tile) => {
     const kind = tile < mapartist.tile ? 'done' : tile === mapartist.tile ? 'current' : 'later';
     const label = kind === 'current' && percent !== null && count <= 36 ? `<b>${percent}%</b>` : '';
-    return `<span data-state="${kind}">${label}</span>`;
-  }).join(''), [schematic.id, started, mapartist.tile, percent]);
+    return `<span data-state="${kind}">${kind === 'current' && left ? `<i style="clip-path: ${left}"></i>` : ''}${label}</span>`;
+  }).join(''), [schematic.id, started, mapartist.tile, percent, left]);
+}
+
+function mapartistDuration(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const hours = Math.round(minutes / 60);
+  return minutes < 60 ? `${minutes} min` : minutes < 600 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    : hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} d ${hours % 24} h`;
 }
 
 /** How long the map art still takes, and when it is done if the bot goes on like this. */
@@ -16978,12 +17066,8 @@ function mapartistTimeNote(mapartist) {
   const left = mapartist.remainingMs;
   if (!mapartist.tileCount || ['next', 'rest', 'done'].includes(mapartist.stage)) return '';
   if (!Number.isFinite(left)) return mapartist.enabled ? 'time left: known after a whole map' : '';
-  const minutes = Math.max(1, Math.round(left / 60_000));
-  const hours = Math.round(minutes / 60);
-  const long = minutes < 60 ? `${minutes} min` : minutes < 600 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
-    : hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} d ${hours % 24} h`;
   const going = mapartist.running && mapartist.connected && !mapartist.lastErrorMessage;
-  return `about ${long} left${going ? `, done around ${formatDate(Date.now() + left)}` : ''}`;
+  return `about ${mapartistDuration(left)} left${going ? `, done around ${formatDate(Date.now() + left)}` : ''}`;
 }
 
 function mapartistPercent(mapartist) {
@@ -17006,8 +17090,13 @@ function mapartState(mapart) {
   };
 }
 
-// A phone shows this many at first (styles.css hides the others)
-const MAPART_FIRST_CARDS = 6;
+// A phone shows this many at first, the large one among them (styles.css hides the others)
+const MAPART_FIRST_CARDS = 7;
+const MAPART_SORTS = {
+  new: maparts => maparts,
+  old: maparts => [...maparts].reverse(),
+  size: maparts => [...maparts].sort((a, b) => b.tilesX * b.tilesZ - a.tilesX * a.tilesZ)
+};
 
 function renderMapartArchive() {
   const maparts = state.mapartArchive?.maparts;
@@ -17016,7 +17105,9 @@ function renderMapartArchive() {
   $('#mapartArchiveSummary').textContent = maparts.length
     ? `${formatNumber(finished)} finished · ${formatNumber(maparts.reduce((sum, mapart) => sum + mapart.maps.length, 0))} maps`
     : 'Every map art this bot has built.';
-  renderStable('#mapartArchive', maparts.length ? maparts.map(mapart => {
+  const sort = $('#mapartArchiveSort');
+  sort.hidden = maparts.length < 2;
+  renderStable('#mapartArchive', maparts.length ? MAPART_SORTS[sort.value](maparts).map(mapart => {
     const { building, count, when } = mapartState(mapart);
     return `<button class="mapart-card" type="button" data-mapart="${escapeHtml(mapart.id)}">
       <span class="mapart-card-image"><img src="${mapartPicture(mapart)}" alt="" loading="lazy" decoding="async"></span>
@@ -17026,7 +17117,8 @@ function renderMapartArchive() {
   }).join('') + (maparts.length > MAPART_FIRST_CARDS
     ? `<button data-mapart-more class="ghost-button mapart-archive-more" type="button">Show all ${formatNumber(maparts.length)}</button>` : '')
     : '<p class="trader-empty">Nothing here yet. A map art appears once its first map is locked.</p>',
-  [maparts, maparts.map(mapart => mapartState(mapart).when)]);
+  [maparts, sort.value, maparts.map(mapart => mapartState(mapart).when)]);
+  if (state.mapartistData) renderMapartistScene(state.mapartistData);
 }
 
 function openMapart(id) {
@@ -17176,7 +17268,13 @@ function loadMapartScript(source) {
 }
 
 async function loadMapartImageTools() {
-  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=8');
+  if (!globalThis.mapartImage) await loadMapartScript('/mapart-image.js?v=9');
+}
+
+async function loadMapartSceneTools({ places = false } = {}) {
+  if (!globalThis.mapartScenes) await loadMapartScript('/mapart-scenes.js?v=2');
+  if (!globalThis.renderMapartScene) await loadMapartScript('/mapart-render.js?v=4');
+  if (places && !globalThis.mapartScenes.makePlace) await loadMapartScript('/mapart-places.js?v=1');
 }
 
 function saveFile(blob, name) {
@@ -17201,11 +17299,9 @@ async function downloadMapartScene() {
   button.disabled = true;
   status.textContent = 'Hanging it on the wall...';
   try {
-    if (!globalThis.mapartScenes) await loadMapartScript('/mapart-scenes.js?v=2');
-    if (!globalThis.renderMapartScene) await loadMapartScript('/mapart-render.js?v=3');
+    await loadMapartSceneTools({ places: scene === 'own' || scene === 'new' });
     // Every map art has a place of its own, always the same one, made up from its number
     if (scene === 'own' || scene === 'new') {
-      if (!globalThis.mapartScenes.makePlace) await loadMapartScript('/mapart-places.js?v=1');
       scene = globalThis.mapartScenes.makePlace(scene === 'own' ? Number(mapart.id) : Math.floor(Math.random() * 2 ** 31));
       sceneName = scene.title;
     }
@@ -17292,12 +17388,76 @@ function renderMapartistQueue() {
     : 'Built one after another when the current map art is done.');
   for (const id of ['#mapartistQueueImageButton', '#mapartistQueueFileButton']) $(id).disabled = Boolean(busy);
   $('#mapartistQueue').hidden = !queue.length;
-  renderStable('#mapartistQueue', queue.map(({ id, name, tilesX, tilesZ }, index) => `<li>
+  // Not under the finger that drags one of them
+  if (mapartistQueueDrag) return;
+  renderStable('#mapartistQueue', queue.map(({ id, name, tilesX, tilesZ }) => `<li data-mapartist-queued="${escapeHtml(id)}">
+      ${queue.length > 1 ? `<button class="mapartist-queue-handle" type="button" data-mapartist-queue-handle title="Drag to change the order" aria-label="Move ${escapeHtml(name)}: drag, or press the up and down arrow keys"></button>` : '<span></span>'}
       <img src="/api/mapartist/queue/${encodeURIComponent(id)}.png" alt="" loading="lazy" decoding="async">
       <div><strong>${escapeHtml(name)}</strong><small>${tilesX * tilesZ === 1 ? '1 map' : `${tilesX}x${tilesZ}, ${tilesX * tilesZ} maps`}</small></div>
-      ${index ? `<button class="ghost-button" type="button" data-mapartist-queue-up="${escapeHtml(id)}" title="Build it earlier" aria-label="Move ${escapeHtml(name)} up">&uarr;</button>` : '<span></span>'}
       <button class="ghost-button" type="button" data-mapartist-queue-remove="${escapeHtml(id)}" title="Remove from the queue" aria-label="Remove ${escapeHtml(name)} from the queue">&times;</button>
     </li>`).join(''), [queue]);
+}
+
+/** Puts a map art of the queue before another one, or last; shown at once, then saved. */
+async function moveMapartistQueued(id, before) {
+  const queue = state.mapartistQueue.filter(mapart => mapart.id !== id);
+  const moved = state.mapartistQueue.find(mapart => mapart.id === id);
+  const place = before === null ? queue.length : queue.findIndex(mapart => mapart.id === before);
+  if (!moved || place < 0) return;
+  queue.splice(place, 0, moved);
+  state.mapartistQueue = queue;
+  await changeMapartistQueue('Moving...', () =>
+    postJson(`/api/mapartist/queue/${encodeURIComponent(id)}/move?accountId=${encodeURIComponent(state.activeAccountId)}`, { before })).catch(() => {});
+}
+
+// The row that is dragged and the one that followed it
+let mapartistQueueDrag = null;
+const mapartistQueuedAfter = item => item.nextElementSibling?.dataset.mapartistQueued ?? null;
+
+function handleMapartistQueueDrag(event) {
+  const list = event.currentTarget;
+  if (event.type === 'pointerdown') {
+    const item = event.target.closest('[data-mapartist-queue-handle]')?.closest('li');
+    if (!item || event.button || mapartistQueueDrag || state.mapartistQueueWork?.busy) return;
+    mapartistQueueDrag = { item, after: mapartistQueuedAfter(item), pointer: event.pointerId };
+    item.classList.add('is-dragged');
+    // Held by the list: a row that changes its place would lose the pointer
+    list.setPointerCapture(event.pointerId);
+    return;
+  }
+  if (mapartistQueueDrag?.pointer !== event.pointerId) return;
+  const { item, after } = mapartistQueueDrag;
+  if (event.type === 'pointermove') {
+    const following = [...list.children].find(other => {
+      if (other === item) return false;
+      const { top, height } = other.getBoundingClientRect();
+      return event.clientY < top + height / 2;
+    }) || null;
+    if (following !== item.nextElementSibling) {
+      list.insertBefore(item, following);
+      item.scrollIntoView({ block: 'nearest' });
+    }
+    return;
+  }
+  mapartistQueueDrag = null;
+  item.classList.remove('is-dragged');
+  const before = mapartistQueuedAfter(item);
+  // The rows are no longer where they were drawn
+  delete state.renderSignatures['#mapartistQueue'];
+  if (event.type === 'pointerup' && before !== after) moveMapartistQueued(item.dataset.mapartistQueued, before);
+  else renderMapartistQueue();
+}
+
+async function handleMapartistQueueKey(event) {
+  const item = event.target.closest('[data-mapartist-queue-handle]')?.closest('li');
+  if (!item || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  if (state.mapartistQueueWork?.busy || mapartistQueueDrag) return;
+  const other = event.key === 'ArrowUp' ? item.previousElementSibling : item.nextElementSibling;
+  if (!other) return;
+  const id = item.dataset.mapartistQueued;
+  await moveMapartistQueued(id, event.key === 'ArrowUp' ? other.dataset.mapartistQueued : mapartistQueuedAfter(other));
+  document.querySelector(`[data-mapartist-queued="${CSS.escape(id)}"] [data-mapartist-queue-handle]`)?.focus();
 }
 
 /** Changes the queue, one change at a time; what went wrong stays above the list until the next one. */
@@ -17490,13 +17650,12 @@ function handleMapartistClick(event) {
     $(input).click();
     return;
   }
-  const moved = event.target.closest('[data-mapartist-queue-up], [data-mapartist-queue-remove]');
-  if (moved) {
-    const { mapartistQueueUp: up, mapartistQueueRemove: gone } = moved.dataset;
-    const name = state.mapartistQueue.find(mapart => mapart.id === (up || gone))?.name;
-    if (gone && !confirm(`Remove "${name}" from the queue?`)) return;
-    const address = `/api/mapartist/queue/${encodeURIComponent(up || gone)}${up ? '/up' : ''}?accountId=${encodeURIComponent(state.activeAccountId)}`;
-    changeMapartistQueue(up ? 'Moving...' : 'Removing...', () => up ? postJson(address) : deleteJson(address)).catch(() => {});
+  const gone = event.target.closest('[data-mapartist-queue-remove]')?.dataset.mapartistQueueRemove;
+  if (gone) {
+    const name = state.mapartistQueue.find(mapart => mapart.id === gone)?.name;
+    if (!confirm(`Remove "${name}" from the queue?`)) return;
+    changeMapartistQueue('Removing...', () =>
+      deleteJson(`/api/mapartist/queue/${encodeURIComponent(gone)}?accountId=${encodeURIComponent(state.activeAccountId)}`)).catch(() => {});
     return;
   }
   if (event.target.closest('#mapartistImageButton')) {
@@ -17556,6 +17715,8 @@ async function openMapartImage(file, { waiting = null, number = 1 } = {}) {
     $('#mapartImageQueue').classList.toggle('trader-primary-button', Boolean(waiting));
     $('#mapartImageQueue').classList.toggle('ghost-button', !waiting);
     $('#mapartImageName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Map art';
+    showMapartDistance(0);
+    showMapartCompare(false);
     resetMapartImage();
     if (!$('#mapartImageDialog').open) $('#mapartImageDialog').showModal();
   } catch (error) {
@@ -17651,7 +17812,7 @@ function handleMapartSizeClick(event) {
 
 // Carpets are matched in a worker, one picture at a time: of those asked for
 // meanwhile only the last one counts, the others resolve to null
-const MAPART_WORKER = '/mapart-image.js?v=8';
+const MAPART_WORKER = '/mapart-image.js?v=9';
 let mapartWorker = null;
 let mapartWorkerFails = false;
 let mapartMatch = null;
@@ -17828,10 +17989,10 @@ function renderMapartImage() {
       ...Object.fromEntries(['Brightness', 'Contrast', 'Saturation'].map(name => [name.toLowerCase(), Number($(`#mapartImage${name}`).value)]))
     };
     queueMapartLooks(wide, high, sample, options);
-    const frame = $('#mapartImageFrame');
-    frame.style.setProperty('--mapart-ratio', wide / high);
-    frame.style.setProperty('--mapart-columns', wide);
-    frame.style.setProperty('--mapart-rows', high);
+    const stage = $('#mapartImageStage');
+    stage.style.setProperty('--mapart-ratio', wide / high);
+    stage.style.setProperty('--mapart-columns', wide);
+    stage.style.setProperty('--mapart-rows', high);
     const fail = error => {
       if (state.mapartImage !== image) return;
       image.bare = null;
@@ -17842,7 +18003,7 @@ function renderMapartImage() {
     const drawing = matchMapart({ pixels, width, height, options }).then(cells => {
       if (image.drawing === drawing) image.drawing = null;
       if (!cells || state.mapartImage !== image) return;
-      Object.assign(image, { bare: cells, palette, width, height });
+      Object.assign(image, { bare: cells, palette, width, height, pixels });
       renderMapartText();
     }).catch(error => {
       if (image.drawing === drawing) image.drawing = null;
@@ -17897,16 +18058,117 @@ function renderMapartText() {
     const dots = new Uint32Array(drawn.data.buffer);
     for (let index = 0; index < cells.length; index += 1) dots[index] = shades[cells[index]];
     canvas.getContext('2d').putImageData(drawn, 0, 0);
+    renderMapartViews();
+    const colours = renderMapartNeeds(cells, width * height / 128 / 128);
     const count = width * height / 128 / 128;
     const crop = $('#mapartImageFit').value === 'crop';
     const move = box ? ` · drag the text${crop ? ' or the picture' : ''} to move it` : crop ? ' · drag to move' : '';
     const status = $('#mapartImageStatus');
-    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${new Set(cells).size} colours${move}${enabled ? ' · the bot is building: add it to the queue' : ''}`;
+    status.textContent = `${count === 1 ? '1 map (more maps show finer detail)' : `${count} maps`} · ${formatNumber(cells.length)} carpets · ${colours} colours${move}${enabled ? ' · the bot is building: add it to the queue' : ''}`;
     status.classList.remove('is-bad');
   }
   $('#mapartImageUse').disabled = !image.cells || enabled || state.mapartistUploading;
   $('#mapartImageDownload').disabled = !image.cells;
   $('#mapartImageQueue').disabled = !image.cells || Boolean(state.mapartistQueueWork?.busy);
+}
+
+// How many pixels one map is high in the game on a 1080p screen (field of view
+// 70), times the blocks it is away
+const MAPART_BLOCK_PIXELS = 770;
+
+/** The carpets from afar and the original, laid over the preview when asked for. */
+function renderMapartViews() {
+  const image = state.mapartImage;
+  if (!image?.cells) return;
+  const { cells, pixels, palette, width, height, distance, compare } = image;
+  const stage = $('#mapartImageStage');
+  const frame = $('#mapartImageFrame');
+  const size = distance ? width / 128 * MAPART_BLOCK_PIXELS / distance : 0;
+  frame.style.width = size ? `min(100%, ${Math.round(size)}px)` : '';
+  stage.classList.toggle('is-far', Boolean(size));
+  // Too small for the knob to lie on it
+  frame.classList.toggle('is-tiny', Boolean(size) && Math.min(size, size * height / width) < 120);
+  const far = $('#mapartImageFar');
+  far.hidden = !size;
+  if (size) {
+    const wide = Math.max(1, Math.min(width, Math.round(Math.min(size, stage.clientWidth || size) * (devicePixelRatio || 1))));
+    const high = Math.max(1, Math.round(wide * height / width));
+    [far.width, far.height] = [wide, high];
+    far.getContext('2d').putImageData(new ImageData(globalThis.mapartImage.drawFromAfar(cells, width, height, palette, wide, high), wide, high), 0, 0);
+  }
+  const original = $('#mapartImageOriginal');
+  original.hidden = !compare;
+  $('#mapartImageDivider').hidden = !compare;
+  if (compare && image.originalShown !== pixels) {
+    image.originalShown = pixels;
+    [original.width, original.height] = [width, height];
+    original.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0);
+  }
+}
+
+function showMapartDistance(distance) {
+  state.mapartImage.distance = distance;
+  for (const button of document.querySelectorAll('#mapartImageDistance button')) button.setAttribute('aria-pressed', String(Number(button.dataset.mapartDistance) === distance));
+  renderMapartViews();
+}
+
+function showMapartCompare(on) {
+  state.mapartImage.compare = on;
+  $('#mapartImageCompare').setAttribute('aria-pressed', String(on));
+  if (on) splitMapartCompare(50);
+  renderMapartViews();
+}
+
+/** The original up to so many percent of the width, the carpets from there on. */
+function splitMapartCompare(percent) {
+  const split = Math.max(0, Math.min(100, percent));
+  $('#mapartImageFrame').style.setProperty('--mapart-split', `${split}%`);
+  $('#mapartImageDivider').setAttribute('aria-valuenow', String(Math.round(split)));
+}
+
+function handleMapartDivider(event) {
+  const divider = event.currentTarget;
+  if (event.type === 'keydown') {
+    const now = Number(divider.getAttribute('aria-valuenow'));
+    const next = { ArrowLeft: now - 5, ArrowRight: now + 5, Home: 0, End: 100 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    splitMapartCompare(next);
+    return;
+  }
+  if (event.type === 'pointerdown') divider.setPointerCapture(event.pointerId);
+  else if (!divider.hasPointerCapture(event.pointerId)) return;
+  const { left, width } = $('#mapartImageFrame').getBoundingClientRect();
+  splitMapartCompare((event.clientX - left) / width * 100);
+}
+
+const MAPART_SHULKER = 27 * 64;
+
+/** What to have ready for the map art, and how long it takes; returns how many colours it has. */
+function renderMapartNeeds(cells, maps) {
+  const counts = new Array(MAPARTIST_COLORS.length).fill(0);
+  for (let index = 0; index < cells.length; index += 1) counts[cells[index]] += 1;
+  const used = counts.map((count, color) => ({ count, color })).filter(item => item.count).sort((a, b) => b.count - a.count);
+  const { pace, config } = state.mapartistData || {};
+  // By the maps this bot has made, or else by its speed alone
+  const ms = pace ? cells.length * pace.build + maps * pace.rest : config?.blocksPerSecond ? cells.length / config.blocksPerSecond * 1000 : null;
+  const time = ms ? ` · ${pace ? 'about' : 'at least'} ${mapartistDuration(ms)} to build` : '';
+  const amount = count => {
+    if (count >= MAPART_SHULKER) {
+      const boxes = Math.ceil(count / MAPART_SHULKER * 10) / 10;
+      return `${boxes} shulker${boxes === 1 ? '' : 's'}`;
+    }
+    const stacks = Math.ceil(count / 64);
+    return `${stacks} stack${stacks === 1 ? '' : 's'}`;
+  };
+  const needs = $('#mapartImageNeeds');
+  needs.hidden = false;
+  needs.innerHTML = `<h3>Carpets it takes</h3><p>${amount(cells.length)}${time}</p><ul>${used.map(({ count, color }) => {
+    const [name, hex] = MAPARTIST_COLORS[color];
+    const label = name[0].toUpperCase() + name.slice(1).replaceAll('_', ' ');
+    return `<li title="${label}: ${formatNumber(count)} carpets"><i style="background: ${hex}"></i><span><b>${label}</b><small>${amount(count)}</small></span></li>`;
+  }).join('')}</ul>`;
+  return used.length;
 }
 
 function handleMapartImageClick(event) {
@@ -20319,6 +20581,15 @@ $('#mapartImageSizes')?.addEventListener('click', handleMapartSizeClick);
 $('#mapartImageLooks')?.addEventListener('click', handleMapartLookClick);
 for (const type of ['pointerdown', 'pointermove']) $('#mapartImagePreview')?.addEventListener(type, handleMapartImageDrag);
 $('#mapartImagePreview')?.addEventListener('keydown', handleMapartImageKey);
+$('#mapartImageCompare')?.addEventListener('click', () => showMapartCompare(!state.mapartImage.compare));
+$('#mapartImageDistance')?.addEventListener('click', event => {
+  const button = event.target.closest('[data-mapart-distance]');
+  if (button) showMapartDistance(Number(button.dataset.mapartDistance));
+});
+for (const type of ['pointerdown', 'pointermove', 'keydown']) $('#mapartImageDivider')?.addEventListener(type, handleMapartDivider);
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) $('#mapartistQueue')?.addEventListener(type, handleMapartistQueueDrag);
+$('#mapartistQueue')?.addEventListener('keydown', handleMapartistQueueKey);
+$('#mapartArchiveSort')?.addEventListener('change', renderMapartArchive);
 $('#mapartImageUse')?.addEventListener('click', () => useMapartImage());
 $('#mapartImageQueue')?.addEventListener('click', () => useMapartImage({ queue: true }));
 $('#mapartImageDownload')?.addEventListener('click', () => useMapartImage({ download: true }));

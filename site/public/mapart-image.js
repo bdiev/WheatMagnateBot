@@ -580,6 +580,32 @@
     return context.getImageData(0, 0, width, height).data;
   }
 
+  /**
+   * The carpets as the eye sees them from afar: dots too small to tell apart
+   * add up as light does. Returns RGBA pixels of the smaller size.
+   */
+  function drawFromAfar(cells, width, height, palette, wide, high) {
+    const lights = palette.map(color => color.map(value => linear[value]));
+    const sums = new Float32Array(wide * high * 4);
+    for (let y = 0; y < height; y += 1) {
+      const row = Math.floor(y * high / height) * wide;
+      for (let x = 0; x < width; x += 1) {
+        const light = lights[cells[y * width + x]];
+        const at = (row + Math.floor(x * wide / width)) * 4;
+        sums[at] += light[0];
+        sums[at + 1] += light[1];
+        sums[at + 2] += light[2];
+        sums[at + 3] += 1;
+      }
+    }
+    const pixels = new Uint8ClampedArray(sums.length);
+    for (let at = 0; at < sums.length; at += 4) {
+      for (let part = 0; part < 3; part += 1) pixels[at + part] = close(sums[at + part] / sums[at + 3]) * 255;
+      pixels[at + 3] = 255;
+    }
+    return pixels;
+  }
+
   // ---------- .litematic
 
   const text = new TextEncoder();
@@ -752,7 +778,7 @@
     return sizes.map(size => ({ ...size, best: size === best }));
   }
 
-  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, matchCarpets, samplePicture, suggestLooks, suggestSizes, writeText };
+  globalThis.mapartImage = { MAP, buildLitematic, litematicFile, drawFromAfar, matchCarpets, samplePicture, suggestLooks, suggestSizes, writeText };
 
   // The same file as a worker: works beside the page, which stays usable
   if (typeof importScripts === 'function') {

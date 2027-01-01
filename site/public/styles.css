@@ -19201,10 +19201,17 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapartist-picture[hidden], .mapartist-no-picture[hidden] { display: none; }
 .mapartist-preview { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
 .mapartist-tiles { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--mapart-columns, 1), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
-.mapartist-tiles span { display: grid; place-items: center; min-width: 0; min-height: 0; transition: background 400ms ease; }
+.mapartist-tiles span { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; transition: background 400ms ease; }
 .mapartist-tiles [data-state="later"] { background: color-mix(in srgb, var(--panel-soft) 72%, transparent); }
-.mapartist-tiles [data-state="current"] { outline: 3px solid var(--accent); outline-offset: -3px; background: color-mix(in srgb, var(--panel-soft) 30%, transparent); }
-.mapartist-tiles b { padding: 2px 6px; border-radius: 3px; color: #fff; background: rgb(0 0 0 / .68); font-size: 13px; font-variant-numeric: tabular-nums; }
+.mapartist-tiles [data-state="current"] { outline: 3px solid var(--accent); outline-offset: -3px; }
+.mapartist-tiles i { position: absolute; inset: 0; background: color-mix(in srgb, var(--panel-soft) 72%, transparent); }
+.mapartist-tiles b { position: relative; padding: 2px 6px; border-radius: 3px; color: #fff; background: rgb(0 0 0 / .68); font-size: 13px; font-variant-numeric: tabular-nums; }
+.mapartist-scene { position: relative; display: block; width: 100%; height: auto; min-height: 0; padding: 0; overflow: hidden; border: 0; border-radius: 3px; background: none; box-shadow: none; cursor: pointer; }
+.mapartist-scene[hidden] { display: none; }
+.mapartist-scene img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.mapartist-scene.is-plain img { object-fit: contain; image-rendering: pixelated; }
+.mapartist-scene span { position: absolute; right: 0; bottom: 0; left: 0; overflow: hidden; padding: 20px 10px 8px; color: #fff; background: linear-gradient(transparent, rgb(0 0 0 / .72)); font-size: 13px; font-weight: 700; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.mapartist-scene:focus-visible { outline: 3px solid var(--gold); }
 .mapartist-no-picture { display: grid; justify-items: center; gap: 10px; padding: 48px 12px; color: var(--muted); font-size: 14px; }
 .mapartist-no-picture img { width: 64px; height: 64px; opacity: .7; image-rendering: pixelated; }
 .mapartist-name { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
@@ -19221,8 +19228,12 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 #tab-mapartist .mapartist-setup .collapsible-content { display: grid; gap: 16px; }
 .mapartist-queue { display: grid; margin: 0; padding: 4px 18px 14px; list-style: none; }
 .mapartist-queue[hidden] { display: none; }
-.mapartist-queue li { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+.mapartist-queue li { display: grid; grid-template-columns: auto 52px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
 .mapartist-queue li:last-child { border-bottom: 0; }
+.mapartist-queue li.is-dragged { border-radius: 3px; background: var(--panel-soft); box-shadow: 0 0 0 2px var(--accent); }
+.mapartist-queue .mapartist-queue-handle { width: 32px; min-width: 32px; height: 44px; min-height: 44px; padding: 9px 7px; border: 0; background: radial-gradient(circle, var(--muted) 2px, transparent 2.5px) 0 0 / 9px 9px content-box content-box; box-shadow: none; cursor: grab; touch-action: none; }
+.mapartist-queue .mapartist-queue-handle:focus-visible { outline: 3px solid var(--gold); }
+.mapartist-queue:has(.is-dragged), .mapartist-queue:has(.is-dragged) * { cursor: grabbing; user-select: none; }
 .mapartist-queue img { display: block; width: 52px; height: 52px; object-fit: contain; border-radius: 3px; background: var(--panel-soft); image-rendering: pixelated; }
 .mapartist-queue strong { display: block; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .mapartist-queue small { color: var(--muted); font-size: 12px; }
@@ -19230,9 +19241,18 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapart-archive { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; padding: 16px 18px 18px; }
 .mapart-archive > .trader-empty { grid-column: 1 / -1; }
 .mapart-card { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr); gap: 4px; min-width: 0; height: auto; padding: 8px 8px 10px; border: 2px solid var(--line-soft); border-radius: var(--card-radius); color: var(--text); background: var(--panel); box-shadow: none; text-align: left; justify-content: stretch; justify-items: stretch; align-items: start; cursor: pointer; }
-.mapart-card:hover, .mapart-card:focus-visible { border-color: var(--accent); }
+#tab-mapartist .mapart-card:is(:hover, :focus-visible, :active) { border-color: var(--accent); color: var(--text); background: var(--panel); }
+#tab-mapartist .mapartist-scene:is(:hover, :active) { background: none; }
 .mapart-card-image { display: grid; place-items: center; aspect-ratio: 1; margin-bottom: 4px; padding: 6px; border-radius: 3px; background: var(--panel-soft); }
-.mapart-card-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; image-rendering: pixelated; }
+/* Hung on the wall in a wooden frame, in its own shape */
+.mapart-card-image { position: relative; box-shadow: var(--shadow-inset); }
+.mapart-card-image img { position: absolute; inset: 0; display: block; width: auto; height: auto; max-width: calc(100% - 20px); max-height: calc(100% - 20px); margin: auto; border: 5px solid; border-color: #a57c49 #7c5a31 #6a4b27 #94703f; box-shadow: 0 5px 9px rgb(0 0 0 / .38); }
+.mapart-card:first-child { grid-row: span 2; grid-column: span 2; grid-template-rows: 1fr auto auto; }
+.mapart-card:first-child .mapart-card-image { align-self: stretch; aspect-ratio: auto; min-height: 280px; }
+.mapart-card:first-child img { border-width: 8px; }
+.mapart-card:first-child strong { font-size: 17px; }
+.mapart-archive-sort { width: auto; min-height: 44px; }
+.mapart-archive-sort[hidden] { display: none; }
 .mapart-card strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .mapart-card small { color: var(--muted); font-size: 12px; font-weight: 500; white-space: normal; }
 .mapart-card .is-building { color: var(--accent-strong); font-weight: 700; }
@@ -19243,9 +19263,38 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapart-image-dialog .trader-primary-button:disabled { border-color: var(--line); color: var(--muted); background: var(--panel-soft); cursor: not-allowed; }
 .mapart-image-dialog { width: min(980px, calc(100% - 24px)); }
 .mapart-image-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); gap: 18px; align-items: start; }
-.mapart-image-view { position: sticky; top: 0; min-width: 0; }
-.mapart-image-frame { position: relative; width: min(100%, calc(58svh * var(--mapart-ratio, 1))); aspect-ratio: var(--mapart-ratio, 1); margin: 0 auto; border: 2px solid var(--line); background: var(--panel-soft); }
+.mapart-image-left { position: sticky; top: 0; min-width: 0; }
+.mapart-image-view { min-width: 0; }
+/* As large as the preview up close; from afar the frame inside it shrinks */
+.mapart-image-stage { display: grid; place-items: center; width: min(100%, calc(58svh * var(--mapart-ratio, 1))); aspect-ratio: var(--mapart-ratio, 1); margin: 0 auto; }
+.mapart-image-stage.is-far { background: var(--panel-soft); }
+.mapart-image-stage.is-far .mapart-image-frame { border: 0; }
+.mapart-image-stage.is-far .mapart-image-grid { display: none; }
+.mapart-image-frame { position: relative; width: 100%; aspect-ratio: var(--mapart-ratio, 1); border: 2px solid var(--line); background: var(--panel-soft); }
 .mapart-image-frame canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+.mapart-image-frame .mapart-image-over { position: absolute; inset: 0; pointer-events: none; image-rendering: auto; }
+.mapart-image-frame [hidden] { display: none; }
+#mapartImageOriginal { clip-path: inset(0 calc(100% - var(--mapart-split, 50%)) 0 0); }
+.mapart-image-divider { position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--mapart-split, 50%); width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; }
+.mapart-image-divider::before { position: absolute; top: 0; bottom: 0; left: 50%; width: 3px; margin-left: -1.5px; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / .55); content: ''; }
+.mapart-image-divider::after { position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 30px; height: 30px; margin: -15px; border: 2px solid #2b2313; border-radius: 3px; color: #2b2313; background: #fff; font-size: 15px; font-weight: 700; line-height: 1; content: '\2194'; }
+.is-tiny .mapart-image-divider { bottom: -38px; }
+.is-tiny .mapart-image-divider::after { top: auto; bottom: 0; margin: 0 -15px; }
+.mapart-image-divider:focus-visible { outline: 0; }
+.mapart-image-divider:focus-visible::after { outline: 3px solid var(--gold); }
+.mapart-image-tools { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.mapart-image-tools > div { display: flex; gap: 6px; }
+.mapart-image-tools button { min-width: 0; min-height: 36px; padding: 4px 12px; font-size: 13px; }
+.mapart-image-tools button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.mapart-image-needs { margin-top: 14px; padding-top: 12px; border-top: 2px solid var(--line-soft); }
+.mapart-image-needs[hidden] { display: none; }
+.mapart-image-needs h3 { margin: 0; font-size: 15px; }
+.mapart-image-needs p { margin: 2px 0 10px; color: var(--muted); font-size: 13px; }
+.mapart-image-needs ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px 12px; margin: 0; padding: 0; list-style: none; }
+.mapart-image-needs li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mapart-image-needs i { flex: none; width: 26px; height: 26px; border: 2px solid var(--line); border-radius: 3px; }
+.mapart-image-needs li span { display: grid; min-width: 0; font-size: 12px; line-height: 1.3; }
+.mapart-image-needs small { color: var(--muted); font-size: 12px; }
 .mapart-image-frame canvas:focus-visible { outline: 3px solid var(--gold); }
 .mapart-image-frame.can-move canvas { cursor: grab; touch-action: none; }
 .mapart-image-frame.can-move canvas:active { cursor: grabbing; }
@@ -19342,7 +19391,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
   .mapartist-queue button { min-width: 44px; min-height: 44px; padding-inline: 10px; }
 
   .mapart-archive { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 14px 14px; }
-  .mapart-archive:not(.is-open) .mapart-card:nth-of-type(n+7) { display: none; }
+  .mapart-archive:not(.is-open) .mapart-card:nth-of-type(n+8) { display: none; }
   .mapart-archive:not(.is-open) .mapart-archive-more { display: block; grid-column: 1 / -1; min-height: 44px; }
 
   .mapartist-places { gap: 18px; padding: 14px; }
@@ -19376,9 +19425,15 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 
   /* The picture stays in sight while the sliders below it are moved */
   .mapart-image-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .mapart-image-view { z-index: 2; top: calc(60px + env(safe-area-inset-top, 0px)); margin: -12px -14px 0; padding: 10px 14px; border-bottom: 2px solid var(--line-soft); background: var(--panel); }
+  .mapart-image-left { display: contents; }
+  .mapart-image-needs { order: 1; margin-top: 0; }
+  .mapart-image-tools { flex-wrap: nowrap; gap: 6px; margin-top: 8px; }
+  .mapart-image-tools button { min-height: 44px; padding: 4px 9px; white-space: nowrap; }
+  .mapart-card:first-child .mapart-card-image { min-height: 240px; }
+  .mapart-archive-sort { width: 100%; font-size: 16px; }
+  .mapart-image-view { position: sticky; z-index: 2; top: calc(60px + env(safe-area-inset-top, 0px)); margin: -12px -14px 0; padding: 10px 14px; border-bottom: 2px solid var(--line-soft); background: var(--panel); }
   .mapart-image-view .mapart-dialog-meta { margin-top: 6px; font-size: 12px; text-align: center; }
-  .mapart-image-frame { width: min(100%, calc(34svh * var(--mapart-ratio, 1))); }
+  .mapart-image-stage { width: min(100%, calc(34svh * var(--mapart-ratio, 1))); }
   .mapart-slider { min-height: 44px; }
   .mapart-slider input { height: 44px; }
   .mapart-image-actions.mapart-dialog-actions { position: sticky; z-index: 3; bottom: calc(-14px - env(safe-area-inset-bottom, 0px)); grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px -14px calc(-14px - env(safe-area-inset-bottom, 0px)); padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 2px solid var(--line-soft); background: var(--panel); }

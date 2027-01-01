@@ -3980,7 +3980,7 @@ async function queueMapart(currentUser, accountId, { name, tilesX, tilesZ, tiles
   return { id: String(rows[0].id), name, tilesX, tilesZ };
 }
 
-/** DELETE takes a map art out of the queue, POST .../up puts it one place forward. */
+/** DELETE takes a map art out of the queue, POST .../move puts it before another one, or last. */
 async function manageQueuedMapart(currentUser, req, url, id, action) {
   assertDatabase();
   assertBotOperator(currentUser);
@@ -3991,16 +3991,22 @@ async function manageQueuedMapart(currentUser, req, url, id, action) {
     if (!rowCount) throw Object.assign(new Error('This map art is not in the queue any more.'), { statusCode:404 });
     return { id, deleted: true };
   }
-  if (action === 'up' && req.method === 'POST') {
-    const { rowCount } = await pool.query(`WITH own AS (
-        SELECT id,position FROM mapartist_queue WHERE id=$1::bigint AND account_id=$2::uuid
-      ), other AS (
-        SELECT queue.id,queue.position FROM mapartist_queue queue JOIN own ON queue.position<own.position
-        WHERE queue.account_id=$2::uuid ORDER BY queue.position DESC LIMIT 1
+  if (action === 'move' && req.method === 'POST') {
+    const before = (await readJsonBody(req)).before ?? null;
+    if (before !== null && !/^\d{1,18}$/.test(String(before))) throw Object.assign(new Error('Choose a place in the queue.'), { statusCode:400 });
+    // The places stay the same, only who has them changes
+    const { rowCount } = await pool.query(`WITH line AS (
+        SELECT id,position,ROW_NUMBER() OVER (ORDER BY position,id) AS place FROM mapartist_queue WHERE account_id=$2::uuid
+      ), target AS (
+        SELECT CASE WHEN $3::bigint IS NULL THEN (SELECT COUNT(*) FROM line)+1 ELSE (SELECT place FROM line WHERE id=$3::bigint)-0.5 END AS place
+      ), moved AS (
+        SELECT line.id,ROW_NUMBER() OVER (ORDER BY CASE WHEN line.id=$1::bigint THEN target.place ELSE line.place END) AS place
+        FROM line CROSS JOIN target WHERE target.place IS NOT NULL
       )
-      UPDATE mapartist_queue queue SET position=CASE WHEN queue.id=own.id THEN other.position ELSE own.position END
-      FROM own,other WHERE queue.id IN (own.id,other.id)`, own);
-    return { id, moved: rowCount > 0 };
+      UPDATE mapartist_queue queue SET position=line.position FROM moved JOIN line ON line.place=moved.place
+      WHERE queue.id=moved.id AND EXISTS(SELECT 1 FROM line WHERE id=$1::bigint)`, [...own, before === null ? null : String(before)]);
+    if (!rowCount) throw Object.assign(new Error('The queue has changed meanwhile. Try again.'), { statusCode:409 });
+    return { id, moved: true };
   }
   throw Object.assign(new Error('Method not allowed.'), { statusCode:405 });
 }
@@ -7733,7 +7739,7 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, await manageArchivedMapart(currentUser, req, url, mapartAction[1], mapartAction[2]));
       return;
     }
-    const queuedMapart = /^\/api\/mapartist\/queue\/(\d{1,18})(?:\/(up))?$/.exec(url.pathname);
+    const queuedMapart = /^\/api\/mapartist\/queue\/(\d{1,18})(?:\/(move))?$/.exec(url.pathname);
     if (queuedMapart) {
       sendJson(res, 200, await manageQueuedMapart(currentUser, req, url, queuedMapart[1], queuedMapart[2]));
       return;

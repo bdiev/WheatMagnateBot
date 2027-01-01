@@ -548,9 +548,10 @@ async function until(check, what, logs, timeoutMs = 60_000) {
       den.anvil = 'damaged_anvil';
       await until(() => naming.getStatus().stage === 'wash', 'the first named map', denLogs);
       assert.equal(den.level, 1);
-      assert.equal(naming.getStatus().remainingMs, null, 'no map is done yet');
+      assert.deepEqual([naming.getStatus().remainingMs, naming.getStatus().pace], [null, null], 'no map is done yet');
       await until(() => den.renames === 2, 'the second name', denLogs);
       assert.ok(naming.getStatus().remainingMs >= 0);
+      assert.ok(naming.getStatus().pace.build >= 0 && naming.getStatus().pace.rest >= 0);
       // A restart before it was noted: the name is there already, and no level is left
       naming.detachBot();
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));

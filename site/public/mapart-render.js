@@ -934,7 +934,7 @@
    *             place of mapart-places.js
    *   random    chooses the view, another one each time
    */
-  async function renderMapartScene(picture, tilesX, tilesZ, { scene = 'coast', width = WIDTH, height = HEIGHT, random = Math.random, onProgress = () => {} } = {}) {
+  async function renderMapartScene(picture, tilesX, tilesZ, { scene = 'coast', width = WIDTH, height = HEIGHT, time = TIME, random = Math.random, onProgress = () => {} } = {}) {
     const place = typeof scene === 'string' ? scenes[scene] : scene;
     if (!place) throw new Error('There is no such scene.');
     const canvas = document.createElement('canvas');
@@ -1114,12 +1114,12 @@
       const most = fine ? MOST_PASSES : 8;
       for (let number = 0; number < most; number += 1) {
         const spent = performance.now() - began;
-        if (number >= LEAST_PASSES && spent * (number + 1) / number > TIME) break;
+        if (number >= LEAST_PASSES && spent * (number + 1) / number > time) break;
         // Each pass is averaged with those before it
         gl.blendColor(0, 0, 0, 1 / (number + 1));
         await inPieces((y, high) => lookOnce(number, y, high), false, part => {
           const share = (number + part) / most;
-          onProgress(0.95 * Math.max(share, number >= LEAST_PASSES ? Math.min(1, (performance.now() - began) / TIME) : 0));
+          onProgress(0.95 * Math.max(share, number >= LEAST_PASSES ? Math.min(1, (performance.now() - began) / time) : 0));
         });
       }
 

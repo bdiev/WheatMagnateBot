@@ -335,6 +335,13 @@ function createMapartist({
     });
   }
 
+  /** What one carpet, and all that follows the last one of a map, took so far in ms. */
+  function pace() {
+    if (!job.times.length) return null;
+    const mean = name => job.times.reduce((sum, time) => sum + time[name], 0) / job.times.length;
+    return { build: mean('build'), rest: mean('rest') };
+  }
+
   // ---------- State
 
   function loadState() {
@@ -399,7 +406,7 @@ function createMapartist({
     return {
       enabled: job.enabled, desiredEnabled: job.enabled, running, phase, stage: job.stage,
       run: job.run, tile: job.tile, tileCount: schematic?.tiles.length || 0, schematicName: schematic?.name || null, schematicId: schematic?.id || null,
-      placed: progress.placed, total: progress.total, remainingMs: remainingMs(),
+      placed: progress.placed, total: progress.total, remainingMs: remainingMs(), pace: pace(),
       missing: [...missingColors.keys()].map(carpetName),
       totalMaps: job.totalMaps, totalCarpets: job.totalCarpets, sessionCarpets, sessionStartedAt,
       unstoredMaps: job.toStore.length, setupProblem: setupProblem(), lastErrorMessage, foodProblem,
