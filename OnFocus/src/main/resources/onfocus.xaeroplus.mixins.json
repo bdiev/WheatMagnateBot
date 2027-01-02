@@ -3,6 +3,7 @@
   "package": "dev.onfocus.addon.mixin.xaeroplus",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "ChunkHighlightCacheDimensionHandlerMixin",
     "ChunkHighlightSavingCacheMixin"
   ],
   "injectors": {
