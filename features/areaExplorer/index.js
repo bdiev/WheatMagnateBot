@@ -61,9 +61,24 @@ const EDGE_WAIT_MS = 4000;
 const SETTLE_TICKS = 60;
 // Over chunks that did not load it waits longer, and has them sent anew on the way
 const RETRY_SETTLE_TICKS = 160;
-const LOOK_AWAY_TICK = 30;
+const LOOK_AWAY_TICK = 8;
 const ASIDE = 5;
 const MIN_SWEEP_SPEED = 25;
+// This near to a turning point, in blocks, the bot turns: no need to stop right at it
+const TURN_AT = 20;
+// Held up this long by a chunk ahead that is not there, in ticks, the bot flies round it; and after this long it joins anew
+const JAM_TICKS = 15;
+const DETOUR_TICKS = 40;
+const JAM_LEAVE_TICKS = 30 * 20;
+const JAM_NEAR = 48;
+// Without the very chunk it is in the bot does not move at all: in again after this long
+const FROZEN_MS = 15_000;
+// What keeps a run already under way from going on is tried again this often, each time after leaving for longer
+const MAX_STUMBLES = 12;
+// How long the right world may take to come: a server that restarts may put the bot in a waiting room first
+const WORLD_WAIT_MS = 60_000;
+// An area whose run ended early is taken up where it was left for this long
+const TAKE_UP_MS = 3 * 24 * 60 * 60_000;
 // Limits the site may set, in blocks a second
 const SPEED_LIMITS = Object.freeze({ min: 20, max: 78 });
 const HAZARD = /lava|water|fire|magma|cactus|campfire|powder_snow|sweet_berry|wither_rose|cobweb|pointed_dripstone|portal|bubble|farmland|turtle_egg|sculk|pressure_plate|tripwire|slime|honey|dragon_egg/;
@@ -86,6 +101,19 @@ function createAreaExplorer({
   let finds = null;
   let planner = null;
   let run = null;
+  // The area last left unfinished, and what was seen of it
+  let unfinished = null;
+  // Loaded, not begun here: another process may still be flying it
+  let restored = false;
+  // The process is about to end: the bot holds still, so that all it saw can be saved
+  let parked = false;
+  // The health the bot had when it was last well, or came in
+  let healthBefore = 20;
+  let narrow = 0;
+  // Ticks the bot has wanted to go on and could not, and the way round it is trying
+  let jam = 0;
+  let detour = null;
+  let steeredAt = 0;
   // One per flight: work begun for an earlier one must not go on
   let session = 0;
   let mode = 'idle';
@@ -141,8 +169,7 @@ function createAreaExplorer({
   let lastSave = 0;
   let pace = [];
 
-  const ready = Promise.resolve().then(() => link.loadRun()).then(state => { if (!run && state?.area) restore(state); })
-    .catch(error => log(`[AreaExplorer] Could not load the saved run: ${error.message}`, 'warn'));
+  const ready = loadSaved();
   const timer = setInterval(() => { void heartbeat(); }, 500);
   timer.unref?.();
 
@@ -151,30 +178,75 @@ function createAreaExplorer({
 
   // ---------- The run
 
-  function restore(state) {
-    const { cells, ...rest } = state;
-    run = rest;
+  /** Until the database answers: a run must not be lost because it starts up more slowly than the bot. */
+  async function loadSaved() {
+    for (let tries = 0; !disposed; tries += 1) {
+      try {
+        const state = await link.loadRun();
+        unfinished = state?.unfinished || null;
+        if (!run && state?.area) {
+          restore(state);
+          if (tries) onChange(getStatus());
+        }
+        return;
+      } catch (error) {
+        if (!tries) log(`[AreaExplorer] Could not load the saved run, trying again: ${error.message}`, 'warn');
+        await wait(Math.min(30_000, 1_000 * 2 ** tries));
+      }
+    }
+  }
+
+  /** In a redeploy the process before this one may have flown on after the run was loaded here. */
+  async function catchUp() {
+    if (!restored) return;
     try {
-      planner = new CoveragePlanner(run.area, zlib.inflateSync(Buffer.from(cells, 'base64')));
+      await link.flush?.();
+      const state = await link.loadRun();
+      if (!restored) return;
+      if (state?.area) restore(state);
+      else { run = planner = null; onChange(getStatus()); }
+      unfinished = state?.unfinished || null;
+    } catch (error) { log(`[AreaExplorer] Going on from what was loaded at first: ${error.message}`, 'warn'); }
+    restored = false;
+  }
+
+  function restore(state) {
+    const { cells, unfinished: _, ...rest } = state;
+    run = rest;
+    restored = true;
+    try {
+      planner = new CoveragePlanner(run.area, unpack(cells));
       planner.known = run.known || 0;
       if (run.sections) planner.useSections(run.sections);
     } catch { planner = null; }
   }
 
+  const pack = cells => zlib.deflateSync(cells).toString('base64');
+  const unpack = text => zlib.inflateSync(Buffer.from(text, 'base64'));
+  const placeOf = ({ server, dimension, area, kind }) => JSON.stringify([server, dimension, area.minCX, area.minCZ, area.maxCX, area.maxCZ, kind]);
+
+  /** The run ends, or makes way for another, with chunks still missing: sent there again, the bot takes it up from here. */
+  function leaveUnfinished(ended, its = planner) {
+    if (!its) return;
+    if (its.finished) { if (unfinished?.place === placeOf(ended)) unfinished = null; return; }
+    if (its.done > its.known) unfinished = { place: placeOf(ended), at: Date.now(), cells: pack(seenForGood(its)) };
+  }
+
   /** What is seen but not on the site's map yet is to be seen again after a crash. */
-  function seenForGood() {
-    const cells = Uint8Array.from(planner.cells);
-    for (const { cx, cz } of unsent.values()) if (planner.contains(cx, cz)) cells[(cz - planner.minCZ) * planner.cols + cx - planner.minCX] = 0;
+  function seenForGood({ cells: all, minCX, minCZ, maxCX, maxCZ, cols } = planner) {
+    const cells = Uint8Array.from(all);
+    for (const { cx, cz } of unsent.values()) if (inside({ minCX, minCZ, maxCX, maxCZ }, cx, cz)) cells[(cz - minCZ) * cols + cx - minCX] = 0;
     return cells;
   }
 
   function save() {
     lastSave = Date.now();
-    if (!run) return link.saveRun(null);
+    const kept = unfinished ? { unfinished } : {};
+    if (!run) return link.saveRun(unfinished ? kept : null);
     if (finds) run.finds = finds.memory();
     return link.saveRun({
-      ...run, known: planner?.known || 0,
-      ...(planner ? { cells: zlib.deflateSync(seenForGood()).toString('base64') } : {})
+      ...run, ...kept, known: planner?.known || 0,
+      ...(planner ? { cells: pack(seenForGood()) } : {})
     });
   }
 
@@ -234,6 +306,8 @@ function createAreaExplorer({
   async function begin(wanted) {
     tally();
     const before = run;
+    if (before) leaveUnfinished(before);
+    restored = false;
     const { area } = wanted;
     run = {
       ...wanted, startedAt: Date.now(), home: before?.home || null, start: before?.start || null, startedFlying: Boolean(before?.startedFlying && flight?.isFlying()),
@@ -278,9 +352,11 @@ function createAreaExplorer({
     note(state === 'completed' ? 'finish' : 'stop', message, level || (state === 'completed' ? 'success' : 'warn'));
     await drainScans();
     if (ended.private) scanEnd = { id: ended.scanId, state, message, progress: { percent: planner ? planner.percent : 0, phase: null, paused: false, flight: flightFacts() } };
+    const its = planner;
     run = null;
     planner = null;
     await sendMap(true).catch(() => {});
+    leaveUnfinished(ended, its);
     await save();
     await report({ force: true });
     await keepScan({ force: true });
@@ -317,6 +393,32 @@ function createAreaExplorer({
     reconnectLater(seconds * 1000, message);
   }
 
+  /** Something is in the way of a run. One under way is not given up for it: it tries again later, for some hours. */
+  async function stumble(state, message, level) {
+    if (!run) return;
+    if (!run.startedFlying || (run.stumbles || 0) >= MAX_STUMBLES) { await end(state, message, level); return; }
+    run.stumbles = (run.stumbles || 0) + 1;
+    escape('warning', `${message} Trying again later.`);
+  }
+
+  /** Why this cannot be the world the run is in; empty when it can. */
+  function elsewhere(current) {
+    if (current.game.dimension !== run.dimension) return `The bot is in ${current.game.dimension}, the area in ${run.dimension}.`;
+    // Nothing on it at all, though it came by elytra: the waiting room of a server that restarts
+    const bare = run.startedFlying && !flight.elytraRemaining() && !(current.inventory?.items?.() || []).length;
+    return bare ? 'The bot has nothing on it: this is not where it was flying.' : '';
+  }
+
+  /** As far to the sides as chunks are there round a bot that stands still. */
+  function reachAround(current) {
+    const cx = Math.floor(current.entity.position.x / 16);
+    const cz = Math.floor(current.entity.position.z / 16);
+    const there = (dx, dz) => Boolean(current.world.getColumn(cx + dx, cz + dz));
+    let far = 0;
+    while (far <= VIEW_DISTANCE && there(far + 1, 0) && there(-far - 1, 0) && there(0, far + 1) && there(0, -far - 1)) far += 1;
+    return far;
+  }
+
   // ---------- Getting off the ground
 
   async function fly() {
@@ -328,21 +430,28 @@ function createAreaExplorer({
       await Promise.race([current.waitForChunksToLoad?.(), wait(10_000)]);
       await wait(1_500); // the inventory comes a little after
       if (stale()) return;
-      if (current.game.dimension !== run.dimension) {
-        await end(planner ? 'stopped' : 'rejected', `The bot is in ${current.game.dimension}, the area in ${run.dimension}.`);
-        return;
+      for (const since = Date.now(); run.startedFlying && elsewhere(current) && Date.now() - since < WORLD_WAIT_MS;) {
+        await wait(1_000);
+        if (stale()) return;
       }
+      const wrong = elsewhere(current);
+      if (wrong) { await stumble(planner ? 'stopped' : 'rejected', wrong); return; }
+      healthBefore = Number(current.health) || 20;
       try { current.setSettings?.({ viewDistance: VIEW_DISTANCE }); } catch {}
-      fullReach = Math.max(MIN_REACH, Math.min(VIEW_DISTANCE, Number(current.game.serverViewDistance) || DEFAULT_REACH + 1) - 1);
-      reach = fullReach;
+      // The server sends one chunk more to each side than its view distance says; what is there already shows if this one does
+      const view = Math.min(VIEW_DISTANCE, Number(current.game.serverViewDistance) || DEFAULT_REACH + 1);
+      fullReach = reach = Math.max(MIN_REACH, view - 1, Math.min(view + 1, reachAround(current)));
+      narrow = 0;
       if (!planner) {
-        const fresh = new CoveragePlanner(run.area);
+        const left = unfinished?.place === placeOf(run) && Date.now() - unfinished.at < TAKE_UP_MS ? unpack(unfinished.cells).map(cell => (cell === 255 ? 255 : 0)) : null;
+        const fresh = new CoveragePlanner(run.area, left);
         if (run.kind === 'EXPLORE') await link.knownChunks(run.server, run.dimension, run.area, (cx, cz) => fresh.markKnown(cx, cz));
         if (stale()) return;
         planner = fresh;
         unsent.clear();
         run.sections = null;
-        if (planner.known) note('phase', `${planner.known} of ${planner.total} chunks are on the map already: skipping them.`);
+        if (left) note('phase', `Going on where the last run left off: ${planner.done} of ${planner.total} chunks are seen.`);
+        else if (planner.known) note('phase', `${planner.known} of ${planner.total} chunks are on the map already: skipping them.`);
       }
       // From the corner it comes to first; a run from before a restart keeps to its way
       if (!run.sections) run.sections = planner.split(Math.floor(current.entity.position.x / 16), Math.floor(current.entity.position.z / 16), reach);
@@ -388,7 +497,7 @@ function createAreaExplorer({
           if (stale()) return;
         }
         if (!(await underOpenSky(current, stale))) {
-          if (!stale()) await end('rejected', 'There is no open sky to take off into nearby: put the bot outside.');
+          if (!stale()) await stumble('rejected', 'There is no open sky to take off into nearby: put the bot outside.');
           return;
         }
         run.home ||= spot(current.entity.position);
@@ -396,10 +505,11 @@ function createAreaExplorer({
       if (run.startedFlying) note('rejoin', 'Carrying on with the run.');
       run.startedFlying = true;
       run.landed = false;
-      for (const { chunkX, chunkZ, column } of current.world.getColumns()) loaded(Number(chunkX), Number(chunkZ), column);
       setMode(run.ending ? 'return' : 'sweep');
+      for (const { chunkX, chunkZ, column } of current.world.getColumns()) loaded(Number(chunkX), Number(chunkZ), column);
       groundedSince = Date.now();
       commandState(run.commandId, 'running');
+      steeredAt = Date.now();
       flight.start(pilot);
       void save();
       onChange(getStatus());
@@ -523,7 +633,8 @@ function createAreaExplorer({
     if (mode === next) return;
     mode = next;
     blocked = 0;
-    settle = 0;
+    settle = jam = 0;
+    detour = null;
     target = null;
     if (next === 'return') note('phase', 'Flying home to land.');
   }
@@ -532,15 +643,16 @@ function createAreaExplorer({
   const cruiseY = () => flight.collision.maxY() + CRUISE_OVER_TOP;
 
   /** Straight to a place at the cruising height, slowing down in front of it. */
-  function towards(position, x, z, { maxSpeed = Infinity, precise = false } = {}) {
+  function towards(position, x, z, { maxSpeed = Infinity, precise = false, through = false } = {}) {
     const dx = x - position.x;
     const dz = z - position.z;
     const distance = Math.hypot(dx, dz);
-    const slow = Math.max(precise ? 1 : 8, distance * 2.5);
+    const slow = through ? Infinity : Math.max(precise ? 1 : 8, distance * 2.5);
     return { distance, wish: { x: dx, z: dz, climb: 0, maxSpeed: Math.min(maxSpeed, slow, distance * 20) } };
   }
 
   function pilot({ position, flying: inAir, tick }) {
+    steeredAt = Date.now();
     if (!run) return {};
     if (!inAir) {
       // Came down on its own ground: landed
@@ -548,8 +660,38 @@ function createAreaExplorer({
       return { climb: mode === 'landed' ? 0 : 1 };
     }
     if (mode === 'land') return landing(position);
-    const wish = flyOn({ position, tick });
+    const wish = wayRound(position, flyOn({ position, tick }));
     return run.maxSpeed ? { ...wish, maxSpeed: Math.min(run.maxSpeed, wish.maxSpeed ?? Infinity) } : wish;
+  }
+
+  /** The flight never goes into a chunk that is not there. One that never came, right in the way, is flown round. */
+  function wayRound(position, wish) {
+    const wants = Math.hypot(wish.x || 0, wish.z || 0) > 1 && !wish.climb && (wish.maxSpeed ?? Infinity) > 4;
+    if (!wants) { if (!settle) jam = 0; return wish; }
+    if (detour) {
+      detour.left -= 1;
+      if (detour.left > 0) return { ...detour.wish };
+      detour = null;
+    }
+    if (flight.getStats().speed > 2) { jam = Math.max(0, jam - 1); return wish; }
+    jam += 1;
+    if (jam >= JAM_LEAVE_TICKS) { jam = 0; setImmediate(escape, 'warning', 'The world ahead does not load.'); return {}; }
+    if (jam % JAM_TICKS) return wish;
+    const ahead = Math.atan2(wish.z, wish.x);
+    // The least turn that leads anywhere; when it got nowhere before, a wider one
+    for (let turn = 1; turn <= 5; turn += 1) {
+      for (const side of [1, -1]) {
+        const angle = ahead + side * turn * Math.PI / 6;
+        const x = Math.cos(angle);
+        const z = Math.sin(angle);
+        let free = true;
+        for (let d = 8; d <= 64 && free; d += 8) free = flight.collision.isLoaded(position.x + x * d, position.z + z * d);
+        if (!free) continue;
+        detour = { left: DETOUR_TICKS, wish: { x, z, climb: 0, maxSpeed: MIN_SWEEP_SPEED } };
+        return { ...detour.wish };
+      }
+    }
+    return wish;
   }
 
   function flyOn({ position, tick }) {
@@ -562,6 +704,7 @@ function createAreaExplorer({
       }
       return { climb: 1 };
     }
+    if (parked) return {};
     if (mode === 'return') return returning(position);
     if (run.paused || !planner || mode !== 'sweep') return {};
     return sweeping(position, tick);
@@ -585,9 +728,14 @@ function createAreaExplorer({
     }
     const aim = leg[leg.stage];
     const along = planner.along(leg, cx, cz);
-    const { distance, wish } = towards(position, center(aim.cx), center(aim.cz), { maxSpeed: leg.stage === 'start' ? Infinity : leg.retry ? MIN_SWEEP_SPEED : sweepSpeed });
+    // Nothing to wait for any more: on to the next, wherever along the strip the bot is
+    if (!leg.retry && !planner.missingIn(leg, leg.from, leg.to).missing) { nextLeg(); return keepOn(); }
+    const { distance, wish } = towards(position, center(aim.cx), center(aim.cz), { through: leg.stage === 'start' && !leg.retry, maxSpeed: leg.stage === 'start' ? Infinity : leg.retry ? MIN_SWEEP_SPEED : sweepSpeed });
+    // The place itself may lie in a chunk that is not there: as near as it gets will do
+    const there = jam >= JAM_TICKS - 1 && distance < JAM_NEAR;
     if (leg.stage === 'start') {
-      if (distance < 6) leg.stage = 'end';
+      if (there || distance < (leg.retry ? 6 : TURN_AT)) leg.stage = 'end';
+      steady = wish;
       return wish;
     }
     // The strip's sides fall behind when the server sends slower than the bot flies
@@ -597,7 +745,8 @@ function createAreaExplorer({
       if (looked && missing > looked * 0.15) sweepSpeed = Math.max(MIN_SWEEP_SPEED, Math.min(sweepSpeed, flight.getStats().speed || Infinity) * 0.9);
       else if (Number.isFinite(sweepSpeed)) sweepSpeed = sweepSpeed > flight.settings.speed ? Infinity : sweepSpeed + 2;
     }
-    if (distance > 6) return wish;
+    steady = wish;
+    if (distance > 6 && !there && !settle) return wish;
     // The last chunks are still on their way
     settle += 1;
     const { missing } = planner.missingIn(leg, along - reach, along + reach);
@@ -608,13 +757,30 @@ function createAreaExplorer({
       return {};
     }
     if (lookingAway) lookAround(VIEW_DISTANCE);
+    nextLeg();
+    return wish;
+  }
+
+  /** The way it was going, for the tick in which the next strip is chosen. */
+  let steady = {};
+  function keepOn() { return steady; }
+
+  function nextLeg() {
     const width = Math.max(leg.middle - leg.lo, leg.hi - leg.middle);
+    const { retry } = leg;
     const seen = planner.finish(leg);
     // Learns what really loads to the sides, and tries a little more now and then
-    if (planner.pass === 0 && seen < width) reach = Math.max(MIN_REACH, seen);
-    else if (reach < fullReach) reach += 1;
+    if (!retry && seen < width) {
+      reach = Math.max(MIN_REACH, seen);
+      // Time and again: the server does not send that far
+      narrow += 1;
+      if (narrow >= 3) { narrow = 0; fullReach = Math.max(MIN_REACH, fullReach - 1); }
+    } else {
+      if (!retry && width >= reach) narrow = 0;
+      if (reach < fullReach) reach += 1;
+    }
     leg = null;
-    return wish;
+    settle = jam = 0;
   }
 
   function lookAround(viewDistance) {
@@ -696,10 +862,11 @@ function createAreaExplorer({
   // ---------- What the bot sees
 
   function loaded(cx, cz, column) {
-    if (!run || !planner || !column) return;
+    // Before the flight it may not be the right world yet; once it is, all that is there comes here
+    if (!run || !planner || !column || mode === 'prepare' || parked) return;
     // On the way to a place far off: of no interest to whoever asked for the place
     if (run.private && !inside(run.area, cx, cz)) return;
-    if (planner.mark(cx, cz)) unsent.set(`${cx},${cz}`, { cx, cz });
+    if (planner.mark(cx, cz)) { unsent.set(`${cx},${cz}`, { cx, cz }); run.stumbles = 0; }
     queue.push({ cx, cz, column, look: true });
     waiting.set(`${cx},${cz}`, { cx, cz, column, since: Date.now() });
     for (let dz = -1; dz <= 1; dz += 1) {
@@ -936,13 +1103,22 @@ function createAreaExplorer({
       if (now - lastMap > MAP_MS && !mapping) sendMap().catch(error => { lastError = `Map: ${error.message}`; });
       if (now - lastSave > SAVE_MS) void save();
       checkElytra();
+      if (run && now - steeredAt > FROZEN_MS) { steeredAt = now; escape('warning', 'The world round the bot did not load.'); }
       if (flight?.isFlying() || mode !== 'sweep') groundedSince = now;
-      else if (run && now - groundedSince > TAKEOFF_MS) await end('stopped', 'The bot cannot take off from where it stands.', 'error');
+      else if (run && now - groundedSince > TAKEOFF_MS) { groundedSince = now; await stumble('stopped', 'The bot cannot take off from where it stands.', 'error'); }
     }
     if (now - lastReport >= (run ? REPORT_MS : IDLE_REPORT_MS) - 50) {
       await report();
       await keepScan();
     }
+  }
+
+  /** Elytra points to go home with: what the way takes at the rate they went so far, and some over. */
+  function pointsHome() {
+    const { worn = 0, blocks = 0 } = run.took || {};
+    const at = bot.entity.position;
+    const way = run.home ? Math.hypot(at.x - run.home.x, at.z - run.home.z) : 0;
+    return WORN_OUT + (blocks > 1_000 ? Math.ceil(way * worn / blocks * 1.5) : 0);
   }
 
   function checkElytra() {
@@ -954,7 +1130,7 @@ function createAreaExplorer({
       // Falls with the next point: out, and not back in
       run.leaveAfter = true;
       void end('stopped', 'The elytra is worn out in the air: the bot left the server. Repair it before it joins again.', 'error');
-    } else if (left <= WORN_OUT && !run.ending) wrapUp('stopped', `The elytra is nearly worn out (${left} left) and there is no spare.`, 'warn');
+    } else if (left <= pointsHome() && !run.ending) wrapUp('stopped', `The elytra is nearly worn out (${left} left) and there is no spare.`, 'warn');
   }
 
   // ---------- The bot
@@ -966,10 +1142,22 @@ function createAreaExplorer({
     loaded(cx, cz, bot.world.getColumn(cx, cz));
   }
 
-  function onWorld(packet) { seed = seedOf(packet) ?? seed; }
+  function onWorld(packet) {
+    seed = seedOf(packet) ?? seed;
+    // Put into another world in the middle of the flight: it goes on when it is back in its own
+    if (!run || !flight?.isActive() || bot.health <= 0) return;
+    flight.stop();
+    leg = target = null;
+    mode = 'prepare';
+    keepSeen();
+    void fly();
+  }
 
   function onHealth() {
-    if (run && flight?.isActive() && bot.health > 0 && bot.health <= LEAVE_HEALTH) escape('warning', `Health is down to ${Math.round(bot.health)}.`);
+    const { health } = bot;
+    // Off the server nothing heals: only one that is being hurt leaves, not one that came in like that
+    if (run && flight?.isActive() && health > 0 && health <= LEAVE_HEALTH && health < healthBefore) escape('warning', `Health is down to ${Math.round(health)}.`);
+    healthBefore = health;
   }
 
   function onDeath() {
@@ -1014,7 +1202,7 @@ function createAreaExplorer({
     current.on('health', onHealth);
     current.on('death', onDeath);
     current._client.on('entity_status', onEntityStatus);
-    void ready.then(() => {
+    void ready.then(catchUp).then(() => {
       if (bot !== current || disposed) return;
       if (run) void fly(); else rescue();
     });
@@ -1151,7 +1339,15 @@ function createAreaExplorer({
     isBusy: () => Boolean(run || flight?.isActive()),
     /** Players near, and the like: what would lock an idle bot out only sends a run off for a while. */
     escape: message => { if (!run || !flight?.isActive()) return false; escape('warning', message); return true; },
-    async flush() { keepSeen(); await keeping; if (run) await save(); await report({ force: true }); await keepScan({ force: true }); link.flushMap?.(); await link.flush?.(); },
+    /** The process is about to end: the bot holds still, and all there is gets saved, the run itself first. */
+    async flush() {
+      parked = true;
+      if (run && !restored) await save();
+      keepSeen();
+      await keeping;
+      if (run && !restored) await save();
+      await report({ force: true }); await keepScan({ force: true }); link.flushMap?.(); await link.flush?.();
+    },
     dispose() {
       if (disposed) return;
       detachBot();

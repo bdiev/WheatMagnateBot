@@ -18,16 +18,22 @@
 const MAX_TRIES = 5;
 // Of them, on the spot
 const SECTION_TRIES = 4;
-// About this many chunks to a side of a section, in whole strips
-const SECTION_SIDE = 24;
+// A section is as wide as a strip, so that one flight over it does: the strips then follow each other
+// in a row. It is not to be smaller than this, though
+const SECTION_SIDE = 12;
 // A huge area gets bigger ones, for no more than this many to its longer side
-const MAX_SECTIONS = 40;
+const MAX_SECTIONS = 64;
 const SKIPPED = 200;
 const DONE = 255;
 // An empty stretch of a strip longer than this many chunks splits it
 const SPLIT_GAP = 48;
 // and when it is flown to again for what did not load
 const RETRY_GAP = 4;
+// What a turn costs, in chunks flown
+const TURN = 2;
+// The end of a strip is set this much further on: what comes into sight there takes a moment to arrive,
+// and the bot is not to slow down for it. All seen, it turns to the next strip before it gets there
+const RUN_ON = 4;
 const MAX_COVERAGE_CELLS = 40_000;
 
 class CoveragePlanner {
@@ -48,12 +54,40 @@ class CoveragePlanner {
 
   // ---------- Sections
 
-  /** Splits the area, beginning at the corner next to chunk (cx, cz). Returns what to save and give to useSections(). */
+  /**
+   * Splits the area. Of the ways through its sections, from either corner and
+   * along either side, the one that is shortest there from chunk (cx, cz) and
+   * back. Returns what to save and give to useSections().
+   */
   split(cx, cz, reach) {
     const width = 2 * reach + 1;
-    const size = Math.max(1, Math.round(Math.max(SECTION_SIDE, Math.max(this.cols, this.rows) / MAX_SECTIONS) / width)) * width;
-    this.useSections({ size, flipX: cx > (this.minCX + this.maxCX) / 2, flipZ: cz > (this.minCZ + this.maxCZ) / 2, current: -1 });
+    const size = Math.ceil(Math.max(SECTION_SIDE, Math.max(this.cols, this.rows) / MAX_SECTIONS) / width) * width;
+    let best = null;
+    for (const byRows of [true, false]) {
+      for (const flipX of [false, true]) {
+        for (const flipZ of [false, true]) {
+          this.sections = { size, flipX, flipZ, current: -1, strips: true, byRows };
+          this.layOut();
+          const length = this.wayLength(cx - this.minCX, cz - this.minCZ);
+          if (!best || length < best.length - 1) best = { length, sections: this.sections };
+        }
+      }
+    }
+    this.useSections(best.sections);
     return this.sections;
+  }
+
+  /** From a chunk through the middles of all sections and back, in chunks. */
+  wayLength(x, z) {
+    let length = 0;
+    let at = { x, z };
+    const to = place => { length += Math.hypot(place.x - at.x, place.z - at.z); at = place; };
+    for (let n = 0; n < this.sectionCount; n += 1) {
+      const { x0, z0, x1, z1 } = this.bounds(this.sectionAt(n));
+      to({ x: (x0 + x1) / 2, z: (z0 + z1) / 2 });
+    }
+    to({ x, z });
+    return length;
   }
 
   useSections(sections) {
@@ -62,11 +96,12 @@ class CoveragePlanner {
     this.recount();
   }
 
-  /** The last section of a row takes what is left over, if that is less than half of one. */
+  /** What is left over at the end of a row is a strip of its own; runs from before that have it in the last section. */
   layOut() {
-    const { size } = this.sections;
-    this.across = Math.max(1, Math.round(this.cols / size));
-    this.down = Math.max(1, Math.round(this.rows / size));
+    const { size, strips } = this.sections;
+    const count = length => Math.max(1, strips ? Math.ceil(length / size) : Math.round(length / size));
+    this.across = count(this.cols);
+    this.down = count(this.rows);
     this.sectionCount = this.across * this.down;
   }
 
@@ -86,10 +121,10 @@ class CoveragePlanner {
     };
   }
 
-  /** The n-th section of the way: to and fro along the shorter side, so that the next one is always beside. */
+  /** The n-th section of the way: to and fro along one side, so that the next one is always beside. */
   sectionAt(n) {
     const { flipX, flipZ } = this.sections;
-    const byRows = this.across <= this.down;
+    const byRows = this.sections.byRows ?? this.across <= this.down;
     const side = byRows ? this.across : this.down;
     const row = Math.floor(n / side);
     const at = row % 2 ? side - 1 - n % side : n % side;
@@ -230,58 +265,148 @@ class CoveragePlanner {
   /**
    * The next strip from chunk (cx, cz), or null when all is flown:
    * { lo, hi } its lines, { from, to } its ends, and as chunks: start, end.
+   * In a section flown for the first time it is the first strip of the shortest
+   * way through the section and on to the next one; to what did not load the
+   * bot flies piece by piece, the nearest first.
    */
   next(cx, cz, reach) {
     const chosen = this.finished ? null : this.choose();
     if (!chosen) return null;
-    const { x0, z0, x1, z1 } = this.bounds(chosen.current);
-    // Across the way on, so that the last strip is flown beside the next section
-    let onX = 0;
-    let onZ = 0;
-    if (chosen.next >= 0) {
-      onX = Math.sign(chosen.next % this.across - chosen.current % this.across);
-      onZ = Math.sign(Math.floor(chosen.next / this.across) - Math.floor(chosen.current / this.across));
-    }
-    const alongX = onX && !onZ ? false : onZ && !onX ? true : x1 - x0 >= z1 - z0;
-    const on = alongX ? onZ : onX;
-    const [line0, line1, at0, at1] = alongX ? [z0, z1, x0, x1] : [x0, x1, z0, z1];
-    const cell = (line, at) => this.cells[alongX ? line * this.cols + at : at * this.cols + line];
     const section = chosen.current * MAX_TRIES;
     this.pass = 0;
     while (!this.left[section + this.pass]) this.pass += 1;
-    const wanted = line => { for (let at = at0; at <= at1; at += 1) if (cell(line, at) === this.pass) return true; return false; };
+    const here = { x: cx - this.minCX, z: cz - this.minCZ };
+    const strip = this.pass ? this.missedPiece(chosen.current, here, reach) : this.shortestWay(chosen, here, reach);
+    const { alongX, lo, hi, middle, from, to, forward, start, end } = strip;
+    const chunk = at => (alongX ? { cx: this.minCX + at, cz: this.minCZ + middle } : { cx: this.minCX + middle, cz: this.minCZ + at });
+    return { alongX, lo, hi, middle, from, to, forward, start: chunk(start), end: chunk(end), retry: this.pass };
+  }
+
+  /** The nearest piece that waits for its next try. */
+  missedPiece(section, here, reach) {
+    const { x0, z0, x1, z1 } = this.bounds(section);
+    const alongX = x1 - x0 >= z1 - z0;
+    const [line0, line1, at0, at1] = alongX ? [z0, z1, x0, x1] : [x0, x1, z0, z1];
+    const [line, place] = alongX ? [here.z, here.x] : [here.x, here.z];
+    const waits = (l, at) => this.cells[alongX ? l * this.cols + at : at * this.cols + l] === this.pass;
+    const wanted = l => { for (let at = at0; at <= at1; at += 1) if (waits(l, at)) return true; return false; };
     let first = line0;
     while (!wanted(first)) first += 1;
     let last = line1;
     while (!wanted(last)) last -= 1;
-
-    const here = alongX ? { line: cz - this.minCZ, at: cx - this.minCX } : { line: cx - this.minCX, at: cz - this.minCZ };
     const width = 2 * reach + 1;
-    const fromStart = this.pass === 0 && on ? on > 0 : Math.abs(here.line - first) <= Math.abs(here.line - last);
-    const lo = fromStart ? first : Math.max(first, last - width + 1);
-    const hi = fromStart ? Math.min(last, first + width - 1) : last;
-
+    const fromFirst = Math.abs(line - first) <= Math.abs(line - last);
+    const lo = fromFirst ? first : Math.max(first, last - width + 1);
+    const hi = fromFirst ? Math.min(last, first + width - 1) : last;
     const pieces = [];
     for (let at = at0; at <= at1; at += 1) {
       let any = false;
-      for (let line = lo; line <= hi && !any; line += 1) any = cell(line, at) === this.pass;
+      for (let l = lo; l <= hi && !any; l += 1) any = waits(l, at);
       if (!any) continue;
       const piece = pieces[pieces.length - 1];
-      if (piece && at - piece.to <= (this.pass ? RETRY_GAP : SPLIT_GAP)) piece.to = at;
+      if (piece && at - piece.to <= RETRY_GAP) piece.to = at;
       else pieces.push({ from: at, to: at });
     }
-    const away = piece => Math.min(Math.abs(piece.from - here.at), Math.abs(piece.to - here.at));
-    const piece = pieces.reduce((best, item) => (away(item) < away(best) ? item : best));
-    const forward = Math.abs(piece.from - here.at) <= Math.abs(piece.to - here.at);
-    const middle = Math.round((lo + hi) / 2);
-    // What loads is round: this far before the strip's ends their corners are in sight as well
-    const short = this.pass > 0 ? 0 : Math.min(Math.floor(Math.sqrt(4 * reach)), Math.floor((piece.to - piece.from) / 2));
-    const chunk = at => (alongX
-      ? { cx: this.minCX + at, cz: this.minCZ + middle }
-      : { cx: this.minCX + middle, cz: this.minCZ + at });
-    const ends = [chunk(piece.from + short), chunk(piece.to - short)];
-    if (!forward) ends.reverse();
-    return { alongX, lo, hi, middle, from: piece.from, to: piece.to, forward, start: ends[0], end: ends[1], retry: this.pass };
+    const away = piece => Math.min(Math.abs(piece.from - place), Math.abs(piece.to - place));
+    const { from, to } = pieces.reduce((best, item) => (away(item) < away(best) ? item : best));
+    const forward = Math.abs(from - place) <= Math.abs(to - place);
+    return { alongX, lo, hi, middle: Math.round((lo + hi) / 2), from, to, forward, start: forward ? from : to, end: forward ? to : from };
+  }
+
+  /**
+   * Flies the section on paper: along either side, beginning at either edge and
+   * either end, with the strips in the way or pushed over to the far side. The
+   * shortest wins, the way on to the next section counted in.
+   */
+  shortestWay({ current, next }, here, reach) {
+    const box = this.bounds(current);
+    const ahead = next >= 0 ? this.bounds(next) : null;
+    const cols = box.x1 - box.x0 + 1;
+    const open = new Uint8Array(cols * (box.z1 - box.z0 + 1));
+    for (let z = box.z0, i = 0; z <= box.z1; z += 1) for (let x = box.x0; x <= box.x1; x += 1, i += 1) if (this.cells[z * this.cols + x] === 0) open[i] = 1;
+    let best = null;
+    for (const alongX of [true, false]) {
+      for (const up of [true, false]) {
+        for (const forward of [true, false]) {
+          for (const beyond of [false, true]) {
+            const way = this.onPaper({ box, cols, open: open.slice(), here, reach, alongX, up, forward, beyond }, ahead, best?.cost ?? Infinity);
+            if (way && way.cost < (best?.cost ?? Infinity)) best = way;
+          }
+        }
+      }
+    }
+    return best.strip;
+  }
+
+  /** One of these ways, with its length in chunks; null as soon as it is longer than most. */
+  onPaper({ box, cols, open, here, reach, alongX, up, forward, beyond }, ahead, most) {
+    const width = 2 * reach + 1;
+    const [line0, line1, at0, at1] = alongX ? [box.z0, box.z1, box.x0, box.x1] : [box.x0, box.x1, box.z0, box.z1];
+    const index = (line, at) => (alongX ? (line - box.z0) * cols + at - box.x0 : (at - box.z0) * cols + line - box.x0);
+    let [line, place] = alongX ? [here.z, here.x] : [here.x, here.z];
+    let cost = 0;
+    let first = null;
+    let edge = up ? line0 : line1;
+    const step = up ? 1 : -1;
+    const inside = l => l >= line0 && l <= line1;
+    for (;;) {
+      const wanted = l => { for (let at = at0; at <= at1; at += 1) if (open[index(l, at)]) return true; return false; };
+      while (inside(edge) && !wanted(edge)) edge += step;
+      if (!inside(edge)) break;
+      let far = Math.min(line1, Math.max(line0, edge + step * (width - 1)));
+      while (far !== edge && !wanted(far)) far -= step;
+      const lo = Math.min(edge, far);
+      const hi = Math.max(edge, far);
+      // Any line between these has the whole strip in sight
+      const low = hi - reach;
+      const high = lo + reach;
+      const middle = beyond ? (up ? high : low) : Math.min(high, Math.max(low, line));
+      let from = at0;
+      while (!this.openAcross(open, index, lo, hi, from)) from += 1;
+      let to = at1;
+      while (!this.openAcross(open, index, lo, hi, to)) to -= 1;
+      // Of a long way over nothing new only the near side is flown
+      let piece = { from, to };
+      if (to - from > SPLIT_GAP) piece = this.nearPiece(open, index, lo, hi, from, to, place);
+      // What loads is round: this far before the strip's ends their corners are in sight as well
+      const side = Math.max(middle - lo, hi - middle);
+      const short = Math.min(Math.floor(Math.sqrt(Math.max(0, (reach - 1) ** 2 - Math.max(0, side - 1) ** 2))), Math.floor((piece.to - piece.from) / 2));
+      const way = first ? Math.abs(place - piece.from) <= Math.abs(place - piece.to) : forward;
+      const [near, last] = way ? [piece.from, piece.to] : [piece.to, piece.from];
+      // From anywhere this near to it the strip's beginning is in sight
+      const start = Math.min(near + short, Math.max(near - short, place));
+      const on = way ? 1 : -1;
+      const end = (last - start) * on > short ? last - on * short : start;
+      cost += Math.hypot(line - middle, place - start) + Math.abs(end - start) + TURN;
+      if (cost > most) return null;
+      first ||= { alongX, lo, hi, middle, from: piece.from, to: piece.to, forward: way, start, end: end + on * Math.min(RUN_ON, short) };
+      for (let l = lo; l <= hi; l += 1) for (let at = piece.from; at <= piece.to; at += 1) open[index(l, at)] = 0;
+      line = middle;
+      place = end;
+    }
+    if (!first) return null;
+    if (ahead) {
+      const [x, z] = alongX ? [place, line] : [line, place];
+      cost += Math.hypot(Math.max(ahead.x0 - x, 0, x - ahead.x1), Math.max(ahead.z0 - z, 0, z - ahead.z1));
+    }
+    return { cost, strip: first };
+  }
+
+  openAcross(open, index, lo, hi, at) {
+    for (let line = lo; line <= hi; line += 1) if (open[index(line, at)]) return true;
+    return false;
+  }
+
+  nearPiece(open, index, lo, hi, from, to, place) {
+    const pieces = [{ from, to: from }];
+    for (let at = from; at <= to; at += 1) {
+      if (!this.openAcross(open, index, lo, hi, at)) continue;
+      const piece = pieces[pieces.length - 1];
+      if (at - piece.to <= SPLIT_GAP) piece.to = at;
+      else pieces.push({ from: at, to: at });
+    }
+    const away = piece => Math.min(Math.abs(piece.from - place), Math.abs(piece.to - place));
+    return pieces.reduce((best, item) => (away(item) < away(best) ? item : best));
   }
 
   /** The place along a strip of a chunk. */
@@ -324,8 +449,10 @@ class CoveragePlanner {
       seen.set(side, count);
     }
     this.version += 1;
-    let reach = -1;
-    for (const [side, { loaded, all }] of [...seen].sort((a, b) => a[0] - b[0])) {
+    const sides = [...seen].sort((a, b) => a[0] - b[0]);
+    // The ones nearer than any of the strip are taken to have loaded
+    let reach = sides[0][0] - 1;
+    for (const [side, { loaded, all }] of sides) {
       if (loaded < all * 0.8) break;
       reach = side;
     }

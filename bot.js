@@ -13053,11 +13053,17 @@ async function shutdownAllAccounts(signal) {
       syncWhitelistPlaytime([], { allowEmptySnapshot: true, final: true }),
       5_000,
       'Final playtime flush timed out'
+    ),
+    // Flights hold still from now on and save all they saw: they go on from there
+    withTimeout(
+      Promise.allSettled([primaryExplorer, ...(multiBotManager?.getAllContexts().map(context => context.areaExplorer) || [])].filter(Boolean).map(explorer => explorer.flush())),
+      8_000,
+      'Saving the flights timed out'
     )
   ]);
   for (const [index, result] of preparationResults.entries()) {
     if (result.status !== 'rejected') continue;
-    const label = index === 2 ? 'Final playtime flush' : 'Farm preparation';
+    const label = index === 3 ? 'Flights' : index === 2 ? 'Final playtime flush' : 'Farm preparation';
     console.error(`[Shutdown] ${label}:`, result.reason?.message || result.reason);
   }
 

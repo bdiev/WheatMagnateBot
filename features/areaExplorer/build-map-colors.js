@@ -18,12 +18,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const TINTS = { '10101': 1, '20202': 2, '30303': 3, ffffffff: 0 };
+// Grass tints their stems only, not the petals one sees from above
+const PLAIN = new Set(['pink_petals', 'wildflowers']);
 const lines = file => fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => line.split('\t'));
 
 const runs = {};
 for (const [name, hex, tintHex, glows, low] of lines(process.argv[2])) {
   let argb = Number.parseInt(hex, 16);
-  let tint = TINTS[tintHex];
+  let tint = PLAIN.has(name) ? 0 : TINTS[tintHex];
   if (tint === undefined) {
     // A tint of its own, the same everywhere
     const fixed = Number.parseInt(tintHex, 16);

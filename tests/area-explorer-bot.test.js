@@ -181,11 +181,12 @@ function testPlanner() {
   // Sections: each is finished before the one beside it
   const big = new CoveragePlanner({ minCX: 10, minCZ: 10, maxCX: 209, maxCZ: 149 });
   const plan = big.split(300, 0, 7);
-  assert.deepEqual([plan.size, big.across, big.down], [30, 7, 5], 'whole strips to a section, about 24 chunks wide');
+  assert.deepEqual([plan.size, big.across, big.down], [15, 14, 10], 'a section is as wide as a strip');
   const huge = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 1999, maxCZ: 99 });
   huge.split(0, 0, 7);
   assert.ok(huge.across <= 45 && huge.across >= 30, 'a huge area gets bigger ones, not ever more');
-  big.useSections({ ...plan, size: 60 });
+  // One laid out before sections had the width of a strip goes on as it was
+  big.useSections({ size: 60, flipX: true, flipZ: false, current: -1 });
   const visited = [];
   let bot = { cx: 300, cz: 0 };
   let restarted = null;
@@ -237,6 +238,30 @@ function testPlanner() {
   }
   assert.ok(held.size > 500);
   assert.deepEqual([slow.finished, slow.skipped], [true, 0]);
+
+  // The way: not much longer than the chunks take at the least, the way home included
+  for (const [side, most] of [[125, 1.45], [300, 1.25]]) {
+    const wide = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: side - 1, maxCZ: side - 1 });
+    wide.split(0, 0, 9);
+    let place = { cx: 0, cz: 0 };
+    let flown = 0;
+    const go = to => {
+      const length = Math.hypot(to.cx - place.cx, to.cz - place.cz);
+      for (let i = 0; i <= length; i += 1) {
+        const cx = Math.round(place.cx + (to.cx - place.cx) * i / (length || 1));
+        const cz = Math.round(place.cz + (to.cz - place.cz) * i / (length || 1));
+        for (let dx = -9; dx <= 9; dx += 1) for (let dz = -9; dz <= 9; dz += 1) {
+          if (Math.hypot(Math.max(0, Math.abs(dx) - 2), Math.max(0, Math.abs(dz) - 2)) < 8) wide.mark(cx + dx, cz + dz);
+        }
+      }
+      flown += length;
+      place = to;
+    };
+    for (let leg; (leg = wide.next(place.cx, place.cz, 9));) { go(leg.start); go(leg.end); wide.finish(leg); }
+    go({ cx: 0, cz: 0 });
+    assert.deepEqual([wide.finished, wide.skipped], [true, 0]);
+    assert.ok(flown < side * side / 19 * most, `${side} chunks wide: ${Math.round(flown)} flown, ${Math.round(side * side / 19)} at the least`);
+  }
 
   assert.equal(new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 40, maxCZ: 40 }).sectionCount, 1, 'a small area is one');
 
@@ -341,6 +366,10 @@ async function testMap() {
   assert.ok(at(3, 3)[0] > at(3, 3)[1] * 2, 'red wool is red');
   assert.deepEqual(at(2, 2), at(7, 7), 'a torch is looked through');
   assert.ok(at(1, 8)[1] > at(1, 8)[2], 'grass is green');
+  const grove = createMap({ registry, dimension: 'overworld' });
+  grove.drawChunk(0, 0, chunkWith([[4, 64, 4, 'pink_petals']]));
+  const petal = grove.pixels(grove.regions.get('0,0')).subarray((4 * 512 + 4) * 4);
+  assert.ok(petal[0] > petal[2] && petal[2] > petal[1], `cherry petals are pink, were ${[...petal.subarray(0, 3)]}`);
   assert.ok(at(6, 6)[1] < at(9, 9)[1], 'the ground behind a block is in its shade');
   assert.equal(pixels[3], 0, 'the rest is left undrawn');
   // The bottom is seen through water, darker the deeper it is, as in Xaero
@@ -454,6 +483,23 @@ async function testLinkAndCommands() {
   await pool.end();
 }
 
+/** The database is away when the process starts: the run is not lost for it. */
+async function testSlowDatabase() {
+  let asked = 0;
+  const changes = [];
+  const area = { minCX: 0, minCZ: 0, maxCX: 9, maxCZ: 9 };
+  const explorer = createAreaExplorer({
+    account: () => ({ username: 'Scout', host: 'oldfrog.org', port: 25565 }), onChange: status => changes.push(status.enabled),
+    link: {
+      loadRun: async () => { asked += 1; if (asked < 2) throw new Error('starting up'); return { area, kind: 'RESCAN', server: 'oldfrog.org', dimension: 'overworld', startedFlying: true }; },
+      saveRun() {}, report: async () => ({})
+    }
+  });
+  await explorer.ready;
+  assert.deepEqual([asked, explorer.getStatus().area, changes], [2, area, [true]]);
+  explorer.dispose();
+}
+
 function testModules() {
   const context = role => ({ accountId: 'area-explorer-test', username: 'Scout', isPrimary: false, account: { id: 'area-explorer-test', role, enabled: true }, emit() {}, getStatus: () => ({}) });
   const link = { loadRun: async () => null, saveRun() {}, report: async () => ({}) };
@@ -472,6 +518,7 @@ function testModules() {
   await testMap();
   testBiomeBorders();
   testModules();
+  await testSlowDatabase();
   await testLinkAndCommands();
   console.log('area explorer bot tests passed');
   process.exit(0);
