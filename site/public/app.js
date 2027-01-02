@@ -1740,6 +1740,7 @@ async function selectAccount(accountId) {
   state.traderDraft = null;
   state.mapartistData = null;
   state.mapartistDraft = null;
+  state.mapartistOpenRows = null;
   state.mapartistSchematic = null;
   state.mapartistQueue = [];
   state.killAuraSelectedMobs = new Set();
@@ -2495,6 +2496,7 @@ function applyCurrentUser(user) {
     state.traderDraft = null;
     state.mapartistData = null;
     state.mapartistDraft = null;
+    state.mapartistOpenRows = null;
     state.mapartistSchematic = null;
     state.mapartistQueue = [];
     state.mapartistQueueWork = null;
@@ -17019,7 +17021,7 @@ function mapartistPlanLayout(config, { found = null, position = null } = {}) {
     for (let index = 0; index < places.length; index += 1) places[index] = Math.max(places[index], index ? places[index - 1] + gap : 5);
     for (let index = places.length - 1; index >= 0; index -= 1) places[index] = Math.min(places[index], index < places.length - 1 ? places[index + 1] - gap : 95);
     const across = side === 'left' || side === 'top' ? 5 : 95;
-    points.forEach((point, index) => { point.icon_at = along === 'top' ? { left: across, top: places[index] } : { left: places[index], top: across }; });
+    points.forEach((point, index) => { point.iconAt = along === 'top' ? { left: across, top: places[index] } : { left: places[index], top: across }; });
   }
   return {
     area: { ...at({ x: area.x - 0.5, z: area.z - 0.5 }), size: 128 * scale }, block: scale,
@@ -17042,9 +17044,15 @@ function renderMapartistPlan(config) {
   renderStable('#mapartistPlan', `
     <span class="mapartist-plan-area" style="${style(plan.area)}; width: ${share(plan.area.size)}; height: ${share(plan.area.size)}"></span>
     ${plan.chests.map(({ spot, color, at }) => `<i class="mapartist-plan-chest" style="${style(at)}; width: ${size}; height: ${size}${color === null ? '' : `; background: ${MAPARTIST_COLORS[color][1]}`}" title="${title(color === null ? 'Carpet chest added by hand' : `${traderItemName(`${MAPARTIST_COLORS[color][0]}_carpet`)} chest`, spot)}"></i>`).join('')}
-    <svg viewBox="0 0 100 100" aria-hidden="true">${plan.points.map(({ at, icon_at: icon }) => `<line x1="${icon.left.toFixed(2)}" y1="${icon.top.toFixed(2)}" x2="${at.left.toFixed(2)}" y2="${at.top.toFixed(2)}"/><circle cx="${at.left.toFixed(2)}" cy="${at.top.toFixed(2)}" r=".8"/>`).join('')}</svg>
-    ${plan.bot ? `<i class="mapartist-plan-bot" style="${style(plan.bot.at)}" title="${title('The bot', plan.bot.spot)}"></i>` : ''}
-    ${plan.points.map(({ key, name, icon, spot, icon_at: at }) => `<button type="button" data-mapartist-show="${key}" style="${style(at)}" title="${title(name, spot)}" aria-label="${title(name, spot)}">${itemIcon({ name: icon })}</button>`).join('')}`, [plan]);
+    <svg viewBox="0 0 100 100" aria-hidden="true">${plan.points.map(({ at, iconAt: icon }) => `<line x1="${icon.left.toFixed(2)}" y1="${icon.top.toFixed(2)}" x2="${at.left.toFixed(2)}" y2="${at.top.toFixed(2)}"/><circle cx="${at.left.toFixed(2)}" cy="${at.top.toFixed(2)}" r=".8"/>`).join('')}</svg>
+    <i class="mapartist-plan-bot" hidden></i>
+    ${plan.points.map(({ key, name, icon, spot, iconAt: at }) => `<button type="button" data-mapartist-show="${key}" style="${style(at)}" title="${title(name, spot)}" aria-label="${title(name, spot)}">${itemIcon({ name: icon })}</button>`).join('')}`, [{ ...plan, bot: null }]);
+  // It walks all the time: only its dot moves, the icons stay as they are
+  const bot = $('#mapartistPlan .mapartist-plan-bot');
+  bot.hidden = !plan.bot;
+  if (!plan.bot) return;
+  bot.style.cssText = style(plan.bot.at);
+  bot.title = `The bot: ${Object.values(plan.bot.spot).join(' ')}`;
 }
 
 /** Every carpet colour, those without a chest marked. */
@@ -17068,7 +17076,8 @@ function showMapartistRow(key) {
   const row = document.querySelector(`#mapartistSetup [data-mapartist-row="${key}"]`);
   if (!row) return;
   row.open = true;
-  row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  row.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
   row.querySelector('summary').focus({ preventScroll: true });
 }
 
@@ -17117,9 +17126,14 @@ function showMapartistSaveProblem(message) {
   const note = $('#mapartistSaveNote');
   note.textContent = message ? `Not saved: ${message}` : 'You have unsaved changes.';
   note.classList.toggle('is-bad', Boolean(message));
+  // The fields that are not filled in may be folded away
+  const row = message && [...document.querySelectorAll('#mapartistSetup .mapartist-row-spot[data-kind="bad"]')]
+    .map(spot => spot.closest('[data-mapartist-row]')).find(place => message.startsWith(place.querySelector('strong').textContent));
+  if (!row) return;
+  if ($('#mapartistByHand').contains(row)) $('#mapartistByHand').open = true;
+  showMapartistRow(row.dataset.mapartistRow);
 }
 
-/** The maps of the picture: what is made, what is being built, what is still to come. */
 /**
  * The part of a map without carpets yet, as a CSS shape: the bot goes through
  * the patches of PATCHES in plan.js, column by column, down one and up the next.
@@ -17201,6 +17215,7 @@ async function drawMapartistScene(mapart) {
   return url;
 }
 
+/** The maps of the picture: what is made, what is being built, what is still to come. */
 function renderMapartistTiles(mapartist) {
   const schematic = state.mapartistSchematic;
   renderMapartistScene(mapartist);
@@ -17572,7 +17587,11 @@ async function moveMapartistQueued(id, before) {
   const queue = state.mapartistQueue.filter(mapart => mapart.id !== id);
   const moved = state.mapartistQueue.find(mapart => mapart.id === id);
   const place = before === null ? queue.length : queue.findIndex(mapart => mapart.id === before);
-  if (!moved || place < 0) return;
+  if (!moved || place < 0) {
+    // Another account was opened during the drag
+    renderMapartistQueue();
+    return;
+  }
   queue.splice(place, 0, moved);
   state.mapartistQueue = queue;
   await changeMapartistQueue('Moving...', () =>
@@ -20779,7 +20798,7 @@ $('#mapartImageDistance')?.addEventListener('click', event => {
   if (button) showMapartDistance(Number(button.dataset.mapartDistance));
 });
 for (const type of ['pointerdown', 'pointermove', 'keydown']) $('#mapartImageDivider')?.addEventListener(type, handleMapartDivider);
-for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) $('#mapartistQueue')?.addEventListener(type, handleMapartistQueueDrag);
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) $('#mapartistQueue')?.addEventListener(type, handleMapartistQueueDrag);
 $('#mapartistQueue')?.addEventListener('keydown', handleMapartistQueueKey);
 $('#mapartArchiveSort')?.addEventListener('change', renderMapartArchive);
 $('#mapartImageUse')?.addEventListener('click', () => useMapartImage());
@@ -20791,6 +20810,8 @@ $('#mapartImageDialog')?.addEventListener('close', () => {
   state.mapartImage = null;
   stopMapartWorker();
   stopMapartLooks();
+  // A big map art takes dozens of megabytes in each of them
+  for (const canvas of document.querySelectorAll('#mapartImageFrame canvas')) canvas.width = canvas.height = 1;
 });
 $('#mapartDialogRender')?.addEventListener('click', downloadMapartScene);
 {

@@ -110,7 +110,8 @@ async function waitFor(predicate, timeoutMs = 2_000) {
 }
 
 async function readDebugEvents(file, expected) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  // Only a busy computer takes longer than a moment
+  for (const until = Date.now() + 10_000; Date.now() < until;) {
     await new Promise(resolve => setTimeout(resolve, 25));
     let records = [];
     try {

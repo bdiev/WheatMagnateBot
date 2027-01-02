@@ -19364,7 +19364,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapartist-row-spot { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mapartist-row-spot[data-kind="none"] { color: var(--muted); font-family: inherit; }
 .mapartist-row-spot[data-kind="bad"] { color: var(--danger); font-family: inherit; font-weight: 700; }
-.mapartist-row-spot[data-kind="found"]::after { margin-left: 8px; padding: 2px 6px; border-radius: 3px; color: var(--accent-strong); background: color-mix(in srgb, var(--accent) 18%, transparent); font-family: var(--font-body, inherit); font-size: 11px; font-weight: 700; content: 'found'; }
+.mapartist-row-spot[data-kind="found"]::after { margin-left: 8px; padding: 2px 6px; border-radius: 3px; color: var(--accent-strong); background: color-mix(in srgb, var(--accent) 18%, transparent); font-family: var(--font-body); font-size: 11px; font-weight: 700; content: 'found'; }
 .mapartist-row > summary > button { width: 32px; min-width: 0; min-height: 32px; padding: 0; }
 .mapartist-row-fields { display: grid; gap: 8px; padding: 6px 8px 14px; }
 .mapartist-row-fields p { margin: 0; color: var(--muted); font-size: 13px; }
@@ -19372,12 +19372,13 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .mapartist-plan { position: relative; overflow: hidden; aspect-ratio: 1; border: 2px solid var(--line); border-radius: var(--card-radius); background: var(--panel-soft); box-shadow: var(--shadow-inset); }
 .mapartist-plan[hidden], .mapartist-plan-note[hidden] { display: none; }
 .mapartist-plan > * { position: absolute; }
+.mapartist-plan [hidden] { display: none; }
 .mapartist-plan-area { border: 2px solid var(--accent); background: repeating-conic-gradient(color-mix(in srgb, var(--accent) 16%, var(--panel)) 0 25%, var(--panel) 0 50%) 0 0 / 12.5% 12.5%; }
 .mapartist-plan svg { inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .mapartist-plan line { stroke: var(--muted); stroke-width: .35; }
 .mapartist-plan circle { fill: var(--text); }
 .mapartist-plan-chest { border: 1px solid rgb(0 0 0 / .6); background: #a5713a; transform: translate(-50%, -50%); }
-.mapartist-plan-bot { z-index: 1; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 1px rgb(0 0 0 / .6); transform: translate(-50%, -50%); }
+.mapartist-plan-bot { z-index: 1; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 1px rgb(0 0 0 / .6); pointer-events: none; transform: translate(-50%, -50%); }
 .mapartist-plan button { display: grid; place-items: center; width: 7.8%; min-width: 0; height: 7.8%; min-height: 0; padding: 0; border: 2px solid var(--line); border-radius: 3px; background: var(--panel); box-shadow: none; transform: translate(-50%, -50%); }
 .mapartist-plan button:is(:hover, :focus-visible) { z-index: 2; border-color: var(--accent); background: var(--panel); box-shadow: 0 0 0 2px var(--accent); }
 .mapartist-plan button .item-icon, .mapartist-plan button .item-icon img { width: 100%; height: 100%; border: 0; background: none; }

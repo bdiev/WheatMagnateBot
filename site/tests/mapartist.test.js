@@ -372,7 +372,7 @@ assert.deepEqual(plain(context.form.mapartistFoundPlace('end', { start: corner(1
   const plan = layout(base, { found, position: corner(2645500.5, 69, -520800.5) });
   assert.deepEqual([plan.points.length, plan.far.length, plan.chests.length], [8, 0, 2], 'a chest listed twice is drawn once');
   assert.equal(plan.chests[0].color, 3);
-  const icons = plan.points.map(point => point.icon_at);
+  const icons = plan.points.map(point => point.iconAt);
   icons.forEach((a, index) => icons.slice(index + 1).forEach(b => assert.ok(Math.hypot(a.left - b.left, a.top - b.top) >= 8.4, 'the icons do not lie on each other')));
   for (const { left, top } of [...icons, ...plan.points.map(point => point.at), plan.bot.at]) assert.ok(left >= 4 && left <= 96 && top >= 4 && top <= 96);
   assert.ok(plan.bot.at.left > plan.area.left && plan.bot.at.left < plan.area.left + plan.area.size);
