@@ -92,6 +92,8 @@ public class ElytraControl extends Module implements Readiness {
     /** Pitch the server is told on Baritone's route. */
     private static final double ROUTE_PITCH = -30;
     private static final ModuleLog LOG = new ModuleLog("elytra-control", "ElytraControl");
+    /** Shorter flights get no report: turning the module on and off for a hop would fill the chat. */
+    private static final int REPORT_MIN_TICKS = 60 * 20;
 
     /** Flight numbers for the log, started over every summary. */
     private static final class Stats {
@@ -363,7 +365,7 @@ public class ElytraControl extends Module implements Readiness {
 
     private final Setting<Boolean> report = sgDurability.add(new BoolSetting.Builder()
         .name("report")
-        .description("When turned off, says how long you flew and how much durability that took.")
+        .description("When turned off after at least a minute of flight, says how long you flew and how much durability that took.")
         .defaultValue(true)
         .build()
     );
@@ -606,7 +608,7 @@ public class ElytraControl extends Module implements Readiness {
         // Switched off in the gap of a durability reset: don't leave the elytra closed on the server
         if (closedFor > 0 && mc.player != null && mc.world != null && canGlideHere()
             && LivingEntity.canGlideWith(mc.player.getEquippedStack(EquipmentSlot.CHEST), EquipmentSlot.CHEST)) open();
-        if (!report.get() || flightTicks < 20) return;
+        if (!report.get() || flightTicks < REPORT_MIN_TICKS) return;
         int seconds = flightTicks / 20;
         info("Flew (highlight)%dm %02ds(default), elytra lost (highlight)%d(default) durability (without the saver: about %d).",
             seconds / 60, seconds % 60, durabilityLost, seconds);
