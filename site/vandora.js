@@ -10,7 +10,7 @@
 
 const { createXaeroRegionMapService } = require('./xaero-region-map');
 const { dedupeKey, normalizeFind } = require('./area-explorer');
-const { serverKey } = require('./xaero-files');
+const { PRIVATE_REGIONS, createXaeroFilesService, serverKey } = require('./xaero-files');
 
 const TABLES = Object.freeze({ tiles: 'vandora_region_tiles', dirty: 'vandora_region_dirty' });
 const DIMENSION = 'overworld';
@@ -26,6 +26,7 @@ const invalid = message => Object.assign(new Error(message), { statusCode: 400 }
 /** Where the bot's side reads what is asked of it and writes what it sees. */
 function createVandoraStore({ pool }) {
   const map = createXaeroRegionMapService({ pool, tables: TABLES, rebuild: false });
+  const files = createXaeroFilesService({ pool });
   return {
     async scanRequest(accountId) {
       const row = (await pool.query(
@@ -43,6 +44,8 @@ function createVandoraStore({ pool }) {
     },
     // By day only: there is no night view here
     async putRegion(server, dimension, x, z, png) { return dimension !== DIMENSION ? null : map.putRegion({ server: serverKey(server), dimension }, x, z, Date.now(), png); },
+    /** The same ground as Xaero keeps it, for the PCs picked on the page. */
+    putXaero(server, dimension, x, z, packed) { return files.putChunks(server, dimension, x, z, packed, { table: PRIVATE_REGIONS }); },
     async putFinds(server, dimension, raw) {
       for (const find of raw.map(item => normalizeFind(item)).filter(Boolean)) {
         await pool.query(
@@ -89,7 +92,7 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
     const server = serverOf(account);
     // A little back: what was still being written at the last look
     const since = Math.max(0, (Number(url.searchParams.get('since')) || 0) - 10_000);
-    const [scan, finds, tiles, clock] = await Promise.all([
+    const [scan, finds, tiles, pcs, clock] = await Promise.all([
       pool.query('SELECT * FROM vandora_scans WHERE account_id = $1::uuid', [account.id]),
       pool.query(
         `SELECT id, kind, name, item_count, label, details, x, y, z, found_at FROM vandora_finds
@@ -97,6 +100,7 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
       pool.query(
         `SELECT level, x, z, (EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS version FROM vandora_region_tiles
          WHERE server = $1 AND dimension = $2 AND updated_at > to_timestamp($3 / 1000.0) ORDER BY level DESC LIMIT $4`, [server, DIMENSION, since, MAX_TILES]),
+      pool.query('SELECT id, name, private_map, last_used_at FROM area_explorer_tokens WHERE account_id IS NULL AND revoked_at IS NULL ORDER BY last_used_at DESC NULLS LAST, id'),
       pool.query('SELECT (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint AS now')
     ]);
     // The bot draws regions in its own process: the zoomed-out ones above them are made while somebody looks
@@ -113,6 +117,7 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
         id: String(find.id), kind: find.kind, name: find.name, count: find.item_count, label: find.label, details: find.details,
         x: find.x, y: find.y, z: find.z, foundAt: find.found_at
       })),
+      pcs: pcs.rows.map(pc => ({ id: String(pc.id), name: pc.name, on: pc.private_map, lastUsedAt: pc.last_used_at })),
       tiles: tiles.rows.map(tile => [tile.level, tile.x, tile.z, Number(tile.version)])
     };
   }
@@ -142,11 +147,22 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
     return { cancelled: rows.length > 0 };
   }
 
+  /** Whether a PC gets the private map into its Xaero too, by the site token its OnFocus has. */
+  async function setPc(currentUser, body) {
+    if (!/^\d{1,18}$/.test(String(body.id)) || typeof body.on !== 'boolean') throw invalid('Which PC, and on or off?');
+    const { rows } = await pool.query(
+      'UPDATE area_explorer_tokens SET private_map = $2 WHERE id = $1 AND account_id IS NULL AND revoked_at IS NULL RETURNING name', [body.id, body.on]
+    );
+    if (!rows.length) throw Object.assign(new Error('There is no such PC.'), { statusCode: 404 });
+    await recordSystemLog({ category: 'vandora', actor: currentUser.username, message: `The private map ${body.on ? 'now goes' : 'no longer goes'} into Xaero on ${rows[0].name}.` });
+    return { ok: true };
+  }
+
   /** Forgets the map and the finds of the bot's server. */
   async function erase(currentUser, accountId) {
     const { account } = await accountOf(accountId);
     const server = serverOf(account);
-    for (const table of ['vandora_region_dirty', 'vandora_region_tiles', 'vandora_finds']) await pool.query(`DELETE FROM ${table} WHERE server = $1`, [server]);
+    for (const table of ['vandora_region_dirty', 'vandora_region_tiles', PRIVATE_REGIONS, 'vandora_finds']) await pool.query(`DELETE FROM ${table} WHERE server = $1`, [server]);
     await recordSystemLog({ category: 'vandora', actor: currentUser.username, message: 'The private map and finds were erased.' });
     return { ok: true };
   }
@@ -157,6 +173,7 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
     if (url.pathname === '/api/vandora/scan' && req.method === 'POST') { sendJson(res, 200, await startScan(currentUser, await readBody(req))); return true; }
     if (url.pathname === '/api/vandora/scan' && req.method === 'DELETE') { sendJson(res, 200, await cancelScan(url.searchParams.get('accountId'))); return true; }
     if (url.pathname === '/api/vandora/data' && req.method === 'DELETE') { sendJson(res, 200, await erase(currentUser, url.searchParams.get('accountId'))); return true; }
+    if (url.pathname === '/api/vandora/pc' && req.method === 'POST') { sendJson(res, 200, await setPc(currentUser, await readBody(req))); return true; }
     const tile = url.pathname.match(/^\/api\/vandora\/tiles\/(\d{1,2})\/(-?\d{1,6})\/(-?\d{1,6})\.webp$/);
     if (tile && ['GET', 'HEAD'].includes(req.method)) {
       const scope = { server: serverKey(url.searchParams.get('server')), dimension: DIMENSION };
@@ -166,7 +183,7 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
     return false;
   }
 
-  return { handleRequest, getState, startScan, cancelScan, erase, map };
+  return { handleRequest, getState, startScan, cancelScan, setPc, erase, map };
 }
 
 module.exports = { createVandoraService, createVandoraStore, MAX_RADIUS, MIN_RADIUS };

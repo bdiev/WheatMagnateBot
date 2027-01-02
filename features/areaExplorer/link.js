@@ -92,7 +92,7 @@ function createExplorerLink({ pool, accountId, name = () => 'Area Explorer', rec
     vandora: {
       scanRequest: () => vandora.scanRequest(accountId),
       saveScan: (id, report) => vandora.saveScan(accountId, id, report),
-      putRegion: vandora.putRegion, putFinds: vandora.putFinds, baseInfo: vandora.baseInfo
+      putRegion: vandora.putRegion, putXaero: vandora.putXaero, putFinds: vandora.putFinds, baseInfo: vandora.baseInfo
     },
 
     async loadRun() {

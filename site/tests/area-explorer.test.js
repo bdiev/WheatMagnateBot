@@ -24,7 +24,8 @@ const {
 
 const migrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '067_area_explorer.sql'), 'utf8');
 const botTokensSql = `CREATE TABLE bot_accounts (id UUID PRIMARY KEY);
-  ${fs.readFileSync(path.join(__dirname, '..', 'migrations', '111_area_explorer_bot_tokens.sql'), 'utf8')}`;
+  ${fs.readFileSync(path.join(__dirname, '..', 'migrations', '111_area_explorer_bot_tokens.sql'), 'utf8')}
+  ALTER TABLE area_explorer_tokens ADD COLUMN IF NOT EXISTS private_map BOOLEAN NOT NULL DEFAULT FALSE;`;
 const markersMigrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '070_area_explorer_markers.sql'), 'utf8');
 const statusYMigrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '071_area_explorer_status_y.sql'), 'utf8');
 const samePetMigrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '078_area_explorer_same_pet.sql'), 'utf8');

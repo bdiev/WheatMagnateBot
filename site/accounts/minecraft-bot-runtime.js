@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { BotContext } = require('./bot-context');
 const { createModulesForBot } = require('./module-registry');
+const { disconnectReasonText } = require('../../minecraft-chat-component');
 const { findSafeFood, foodDisconnectReason, watchFoodDepletion } = require('../../minecraft/food-safety');
 const {
   getServerRestartDateParts,
@@ -439,7 +440,11 @@ class MinecraftBotRuntime extends BotContext {
       });
       // Every bot answers its own private messages
       bot.on?.('whisper',(username,message) => this.emit('whisper',{accountId:this.account.id,username,message}));
-      bot.once?.('end', reason => {
+      // The server's own words; the end of the connection that follows only says it closed
+      let kicked = '';
+      bot.on?.('kicked', reason => { kicked = disconnectReasonText(reason, bot.registry?.language); });
+      bot.once?.('end', closed => {
+        const reason = kicked || closed;
         const securityDisconnect = this.securityDisconnectPending;
         this.securityDisconnectPending = false;
         const connectedForMs = this.startedAt ? Math.max(0, Date.now()-this.startedAt.getTime()) : 0;

@@ -30,6 +30,9 @@ const OVERLAY_NEW_STATE = 1024;
 const KEEP_DAYS = 30;
 const KEEP_BYTES = 2 * 1024 ** 3;
 const DIMENSIONS = ['overworld', 'the_nether', 'the_end'];
+const PUBLIC = 'area_explorer_xaero_regions';
+// Vandora's private scans: only for the PCs an administrator picked
+const PRIVATE = 'vandora_xaero_regions';
 
 /** Records kept one after another, each with its length before it. */
 function packRecords(records) {
@@ -183,17 +186,17 @@ function createXaeroFilesService({ pool, authenticate, enforceRateLimit, sendJso
   let puts = 0;
 
   /** Chunks a bot drew: over the same chunks drawn before, next to the others of their region. */
-  async function putChunks(server, dimension, x, z, packed, modifiedMs = Date.now()) {
+  async function putChunks(server, dimension, x, z, packed, { modifiedMs = Date.now(), table = PUBLIC } = {}) {
     const key = [serverKey(server), dimension, x, z];
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['xaero-file', ...key])]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['xaero-file', table, ...key])]);
       const stored = (await client.query(
-        'SELECT data FROM area_explorer_xaero_regions WHERE server = $1 AND dimension = $2 AND x = $3 AND z = $4', key
+        `SELECT data FROM ${table} WHERE server = $1 AND dimension = $2 AND x = $3 AND z = $4`, key
       )).rows[0];
       await client.query(
-        `INSERT INTO area_explorer_xaero_regions (server, dimension, x, z, data, modified_ms) VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO ${table} (server, dimension, x, z, data, modified_ms) VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (server, dimension, x, z) DO UPDATE SET data = EXCLUDED.data, modified_ms = EXCLUDED.modified_ms`,
         [...key, stored ? mergeRecords(Buffer.from(stored.data), packed) : packed, modifiedMs]
       );
@@ -203,34 +206,37 @@ function createXaeroFilesService({ pool, authenticate, enforceRateLimit, sendJso
       throw error;
     } finally { client.release(); }
     puts += 1;
-    if (puts % 200 === 1) await prune();
+    if (puts % 200 === 1) await prune({ table });
   }
 
   /** Lets go of what the PCs had long enough to fetch, and of the oldest past the size allowed. */
-  async function prune({ now = Date.now(), keepBytes = KEEP_BYTES } = {}) {
+  async function prune({ now = Date.now(), keepBytes = KEEP_BYTES, table = PUBLIC } = {}) {
     await pool.query(
-      `DELETE FROM area_explorer_xaero_regions WHERE modified_ms < $1 OR (server, dimension, x, z) IN (
+      `DELETE FROM ${table} WHERE modified_ms < $1 OR (server, dimension, x, z) IN (
          SELECT server, dimension, x, z FROM (
            SELECT server, dimension, x, z, SUM(octet_length(data)) OVER (ORDER BY modified_ms DESC, server, dimension, x, z) AS total
-           FROM area_explorer_xaero_regions) sized WHERE total > $2)`,
+           FROM ${table}) sized WHERE total > $2)`,
       [now - KEEP_DAYS * 86_400_000, keepBytes]
     );
   }
 
+  const tablesFor = withPrivate => (withPrivate ? [PUBLIC, PRIVATE] : [PUBLIC]);
+
   /** [dimension, x, z, modifiedMs] of each region there is. */
-  async function listRegions(server) {
+  async function listRegions(server, { withPrivate = false } = {}) {
+    const all = tablesFor(withPrivate).map(table => `SELECT dimension, x, z, modified_ms FROM ${table} WHERE server = $1`).join(' UNION ALL ');
+    // One made of two is newer than either, or a PC that has the one would not ask for it again
     const { rows } = await pool.query(
-      'SELECT dimension, x, z, modified_ms FROM area_explorer_xaero_regions WHERE server = $1 ORDER BY modified_ms DESC', [serverKey(server)]
+      `SELECT dimension, x, z, MAX(modified_ms) + COUNT(*) - 1 AS modified_ms FROM (${all}) regions GROUP BY dimension, x, z ORDER BY modified_ms DESC`, [serverKey(server)]
     );
     return rows.map(row => [row.dimension, row.x, row.z, Number(row.modified_ms)]);
   }
 
   /** The region's zip, or null. */
-  async function regionFileOf(server, dimension, x, z) {
-    const row = (await pool.query(
-      'SELECT data FROM area_explorer_xaero_regions WHERE server = $1 AND dimension = $2 AND x = $3 AND z = $4', [serverKey(server), dimension, x, z]
-    )).rows[0];
-    return row ? regionZip(Buffer.from(row.data)) : null;
+  async function regionFileOf(server, dimension, x, z, { withPrivate = false } = {}) {
+    const all = tablesFor(withPrivate).map(table => `SELECT data, modified_ms FROM ${table} WHERE server = $1 AND dimension = $2 AND x = $3 AND z = $4`).join(' UNION ALL ');
+    const parts = (await pool.query(`${all} ORDER BY modified_ms`, [serverKey(server), dimension, x, z])).rows.map(row => Buffer.from(row.data));
+    return parts.length ? regionZip(parts.length > 1 ? mergeRecords(...parts) : parts[0]) : null;
   }
 
   /** The mod's routes, answering as the OnFocus of a second PC does (its ShareServer): true when the request was one of them. */
@@ -243,9 +249,10 @@ function createXaeroFilesService({ pool, authenticate, enforceRateLimit, sendJso
     if (!token) { sendError(res, 401, 'A valid Area Explorer token is required.'); return true; }
     if (!enforceRateLimit(req, res, 'area_explorer_share', `token:${token.id}`, { limit: 1200, windowMs: 60_000 })) return true;
     const server = serverKey(url.searchParams.get('server'));
+    const withPrivate = token.private_map === true;
     if (!server) { sendError(res, 400, 'server is required.'); return true; }
-    if (index) { sendJson(res, 200, { regions: await listRegions(server) }); return true; }
-    const file = DIMENSIONS.includes(region[1]) ? await regionFileOf(server, region[1], Number(region[2]), Number(region[3])) : null;
+    if (index) { sendJson(res, 200, { regions: await listRegions(server, { withPrivate }) }); return true; }
+    const file = DIMENSIONS.includes(region[1]) ? await regionFileOf(server, region[1], Number(region[2]), Number(region[3]), { withPrivate }) : null;
     if (!file) { sendError(res, 404, 'There is no such region.'); return true; }
     res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': file.length, 'Cache-Control': 'no-store' });
     res.end(file);
@@ -255,4 +262,4 @@ function createXaeroFilesService({ pool, authenticate, enforceRateLimit, sendJso
   return { putChunks, prune, listRegions, regionFileOf, handleModRequest };
 }
 
-module.exports = { createXaeroFilesService, serverKey, mergeRecords, packRecords, readRecord, regionFile, regionZip, unpackRecords };
+module.exports = { PRIVATE_REGIONS: PRIVATE, createXaeroFilesService, serverKey, mergeRecords, packRecords, readRecord, regionFile, regionZip, unpackRecords };

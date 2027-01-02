@@ -18,7 +18,9 @@ const MAX_TRIES = 3;
 // Of them, on the spot
 const SECTION_TRIES = 2;
 // About this many chunks to a side of a section, in whole strips
-const SECTION_SIDE = 64;
+const SECTION_SIDE = 24;
+// A huge area gets bigger ones, for no more than this many to its longer side
+const MAX_SECTIONS = 40;
 const SKIPPED = 200;
 const DONE = 255;
 // An empty stretch of a strip longer than this many chunks splits it
@@ -46,7 +48,7 @@ class CoveragePlanner {
   /** Splits the area, beginning at the corner next to chunk (cx, cz). Returns what to save and give to useSections(). */
   split(cx, cz, reach) {
     const width = 2 * reach + 1;
-    const size = Math.max(1, Math.round(SECTION_SIDE / width)) * width;
+    const size = Math.max(1, Math.round(Math.max(SECTION_SIDE, Math.max(this.cols, this.rows) / MAX_SECTIONS) / width)) * width;
     this.useSections({ size, flipX: cx > (this.minCX + this.maxCX) / 2, flipZ: cz > (this.minCZ + this.maxCZ) / 2, current: -1 });
     return this.sections;
   }

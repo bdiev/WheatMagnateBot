@@ -502,7 +502,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     const result = await pool.query(
       `UPDATE area_explorer_tokens SET last_used_at = NOW()
        WHERE token_hash = $1 AND revoked_at IS NULL
-       RETURNING id, name`,
+       RETURNING id, name, private_map`,
       [hashToken(token)]
     );
     return result.rows[0] || null;

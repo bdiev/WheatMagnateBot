@@ -87,6 +87,39 @@ function chatComponentToString(component) {
   return text;
 }
 
+/** NBT as the protocol reads it, { type, value } all the way down, as plain values. */
+function plainNbt(tag, depth = 0) {
+  if (!tag || typeof tag !== 'object' || typeof tag.type !== 'string' || !('value' in tag) || depth > MAX_COMPONENT_DEPTH) return tag;
+  if (tag.type === 'compound') return Object.fromEntries(Object.entries(tag.value || {}).map(([key, value]) => [key, plainNbt(value, depth + 1)]));
+  if (tag.type === 'list') return (tag.value?.value || []).map(value => plainNbt({ type: tag.value.type, value }, depth + 1));
+  return tag.value;
+}
+
+/** Why the server cut the connection: it says so in JSON while joining, in NBT later. With the game's own words, when given. */
+function disconnectReasonText(reason, language = {}) {
+  let component = plainNbt(reason);
+  if (typeof component === 'string' && /^\s*[{["]/.test(component)) {
+    try { component = JSON.parse(component); } catch { /* it just looks like JSON */ }
+  }
+  const say = (node, depth = 0) => {
+    if (node == null || depth > MAX_COMPONENT_DEPTH) return '';
+    if (typeof node !== 'object') return String(node);
+    if (Array.isArray(node)) return node.map(item => say(item, depth + 1)).join('');
+    // Text among others in a list comes under an empty name
+    let text = say(node.text ?? node[''], depth + 1);
+    if (!text && typeof node.translate === 'string') {
+      const args = (Array.isArray(node.with) ? node.with : []).map(item => say(item, depth + 1));
+      const words = language?.[node.translate] ?? node.fallback;
+      let next = 0;
+      text = words ? String(words).replace(/%(?:(\d+)\$)?s/g, (_, at) => args[at ? at - 1 : next++] ?? '') : [node.translate, ...args].join(' ');
+    }
+    return text + say(node.extra, depth + 1);
+  };
+  const text = (typeof component?.toString === 'function' && ![Object.prototype.toString, Array.prototype.toString].includes(component.toString) && typeof component === 'object')
+    ? chatComponentToString(component) : say(component);
+  return text.replace(/\u00a7[0-9a-fk-or]/gi, '').replace(/\s+/g, ' ').trim();
+}
+
 function rawComponent(component) {
   if (!component || typeof component !== 'object') return component;
   return component.json && component.json !== component ? component.json : component;
@@ -354,6 +387,7 @@ module.exports = {
   analyzeMinecraftChatComponent,
   chatComponentToString,
   createChatComponentEventGuard,
+  disconnectReasonText,
   isGreenColor,
   isPrivateMinecraftChatComponent,
   isPrivateMinecraftChatText,

@@ -133,6 +133,7 @@ const { GameTimePushMonitor } = require('./features/gameTimePush');
 const {
   analyzeMinecraftChatComponent,
   chatComponentToString,
+  disconnectReasonText,
   createChatComponentEventGuard,
   isPrivateMinecraftChatComponent,
   isPrivateMinecraftChatText
@@ -9969,8 +9970,8 @@ function createBot() {
   });
 
   bot.on('kicked', (reason) => {
-    recordFarmAnnotation('bot_disconnected', 'Bot kicked', { reason: normalizeStatusReason(reason), kicked: true }).catch(() => {});
-    const reasonText = chatComponentToString(reason);
+    recordFarmAnnotation('bot_disconnected', 'Bot kicked', { reason: disconnectReasonText(reason, createdBot.registry?.language), kicked: true }).catch(() => {});
+    const reasonText = disconnectReasonText(reason, createdBot.registry?.language);
     console.log(`[!] Kicked: ${reasonText}`);
     reportConnectionLoss('bot_kicked', {
       key: 'minecraft', title: 'Bot was kicked',

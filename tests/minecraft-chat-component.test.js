@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   analyzeMinecraftChatComponent,
   chatComponentToString,
+  disconnectReasonText,
   createChatComponentEventGuard,
   isGreenColor,
   isPrivateMinecraftChatComponent,
@@ -283,6 +284,18 @@ function run() {
   assert.equal(isGreenColor('green'), true);
   assert.equal(isGreenColor('#55FF55'), true);
   assert.equal(isGreenColor('yellow'), false);
+
+  const s = value => ({ type: 'string', value });
+  const tag = value => ({ type: 'compound', value });
+  const words = { 'multiplayer.disconnect.flying': 'Flying is not enabled on this server', 'disconnect.loginFailedInfo': 'Failed to log in: %s' };
+  for (const [reason, text] of [
+    [s('Timed out'), 'Timed out'],
+    [tag({ translate: s('multiplayer.disconnect.flying') }), 'Flying is not enabled on this server'],
+    [tag({ translate: s('some.other.key') }), 'some.other.key'],
+    [tag({ text: s(''), extra: { type: 'list', value: { type: 'compound', value: [{ text: s('\u00a7cToo many '), bold: { type: 'byte', value: 1 } }, { '': s('packets') }] } } }), 'Too many packets'],
+    ['{"translate":"disconnect.loginFailedInfo","with":["Invalid session"]}', 'Failed to log in: Invalid session'],
+    ['Server closed', 'Server closed'], ['{not json', '{not json'], [s(''), ''], [undefined, '']
+  ]) assert.equal(disconnectReasonText(reason, words), text);
 
   console.log('Minecraft chat component tests passed.');
 }

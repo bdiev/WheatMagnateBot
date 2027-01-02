@@ -82,6 +82,7 @@ function createElytraFlight(bot, options = {}) {
   let reopenCooldown = 0;
   let airTicks = 0;
   let jumpWait = 0;
+  let swimming = false;
   let joinGrace = 0;
   let tick = 0;
   let pauseTicks = 0;
@@ -313,6 +314,7 @@ function createElytraFlight(bot, options = {}) {
     trackDurability();
 
     if (!flying() && (bot.entity.onGround || inLiquid())) { onGroundTick(); return; }
+    if (swimming) { swimming = false; bot.setControlState('jump', false); }
     if (!pos) pos = bot.entity.position.clone();
     if (inLiquid()) { forgetGlide(); pos = null; return; }
 
@@ -388,6 +390,9 @@ function createElytraFlight(bot, options = {}) {
     pos = null;
     if (serverGliding || closedFor) forgetGlide();
     const wish = pilot?.({ position: bot.entity.position, flying: false, tick }) || {};
+    // Fallen into water, say after a lost connection: up to the surface first, from where it leaps out
+    swimming = wish.climb > 0 && Boolean(bot.entity.isInWater) && elytraWorks();
+    if (swimming) { bot.setControlState('jump', true); jumpWait = 0; return; }
     if (!(wish.climb > 0) || !canTakeOffHere()) { bot.setControlState('jump', false); jumpWait = 0; return; }
     // One jump; the tick after the next opens the elytra
     jumpWait += 1;

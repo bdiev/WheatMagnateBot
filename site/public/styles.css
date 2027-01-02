@@ -19499,40 +19499,69 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 /* Vandora: a private scan round a place (see vandora.js); its map and finds look as Area Explorer's */
 .vandora-layout { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
 .area-explorer-place .chart-range-button { min-width: 120px; }
-.vandora-layout > .panel { min-width: 0; }
+.vandora-layout > *, .vandora-side > * { min-width: 0; }
+.vandora-side { display: grid; gap: 16px; align-content: start; }
+.vandora-side > * { grid-column: 1 / -1; }
+.vandora-map-panel { grid-column: auto; }
 .vandora-scan-panel { grid-column: 1 / -1; }
-.vandora-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px 18px 0; }
+.vandora-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px 18px 18px; }
+.vandora-new { border-top: 2px solid var(--line); }
+.vandora-new > summary, .vandora-pcs > summary { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 0 18px; cursor: pointer; font-weight: 700; list-style: none; }
+.vandora-new > summary::-webkit-details-marker, .vandora-pcs > summary::-webkit-details-marker { display: none; }
+.vandora-new > summary::before, .vandora-pcs > summary::before { content: ''; flex: none; width: 8px; height: 8px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform 140ms ease; }
+.vandora-new[open] > summary::before, .vandora-pcs[open] > summary::before { transform: rotate(45deg); }
+.vandora-new > summary:focus-visible, .vandora-pcs > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.vandora-new[data-folds="false"] > summary { display: none; }
 .vandora-form label { display: grid; gap: 6px; min-width: 0; font-size: 13px; font-weight: 700; }
 .vandora-form input, .vandora-form select { width: 100%; min-width: 0; min-height: 44px; }
 .vandora-form input { border: 2px solid var(--line); border-radius: var(--card-radius); padding: 0 13px; color: var(--text); background: var(--panel); box-shadow: inset 2px 2px 0 var(--bevel-dark); font: inherit; font-size: 16px; }
 .vandora-form input::placeholder { color: var(--muted); opacity: 1; }
 .vandora-form input:focus-visible { border-color: var(--gold); outline: 2px solid var(--gold); outline-offset: 1px; }
 .vandora-form button { min-height: 44px; }
-.vandora-message { margin: 0; padding: 8px 18px 0; color: var(--muted); font-size: 13px; }
+.vandora-message { margin: 0; padding: 0 18px 14px; color: var(--muted); font-size: 13px; }
 .vandora-message:empty { display: none; }
 .vandora-message[data-tone="error"] { color: var(--danger, #c33); }
-.vandora-state { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 14px; align-items: center; margin: 14px 18px 18px; padding: 12px 14px; border: 2px solid var(--line); border-radius: 2px; background: var(--panel-soft); }
+.vandora-state { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 14px; align-items: center; padding: 16px 18px; }
 .vandora-state-main { display: flex; gap: 12px; align-items: center; min-width: 0; }
 .vandora-state-main > div { display: grid; gap: 2px; min-width: 0; }
-.vandora-state-main small { color: var(--muted); overflow-wrap: anywhere; }
+.vandora-state-main strong { font-size: 18px; }
+.vandora-state-main small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.vandora-state-main small:empty { display: none; }
+.vandora-where { font-variant-numeric: tabular-nums; }
 .vandora-state-main i { flex: none; width: 12px; height: 12px; background: var(--muted); }
 .vandora-state[data-state="running"] i, .vandora-state[data-state="completed"] i { background: var(--accent); }
 .vandora-state[data-state="waiting"] i, .vandora-state[data-state="paused"] i { background: var(--area-base); }
 .vandora-state[data-state="rejected"] i { background: var(--area-marker); }
 .vandora-state-actions { display: flex; gap: 8px; }
+.vandora-state-actions:not(:has(> :not([hidden]))) { display: none; }
 .vandora-progress { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; font-size: 13px; font-variant-numeric: tabular-nums; }
 .vandora-progress:has(> [hidden]) { display: none; }
-.vandora-progress progress { flex: 1; min-width: 0; height: 12px; accent-color: var(--accent); }
+.vandora-progress progress { flex: 1; min-width: 0; height: 18px; appearance: none; border: 2px solid var(--line); border-radius: 2px; background: var(--panel-soft); box-shadow: inset 2px 2px 0 var(--bevel-dark); overflow: hidden; }
+.vandora-progress progress::-webkit-progress-bar { background: transparent; }
+.vandora-progress progress::-webkit-progress-value { background: linear-gradient(var(--accent) 55%, color-mix(in srgb, var(--accent) 78%, #000) 55%); transition: width 600ms linear; }
+.vandora-progress progress::-moz-progress-bar { background: var(--accent); }
+.vandora-progress span { min-width: 52px; font-size: 16px; font-weight: 800; text-align: right; }
 .area-explorer-tl-elytra { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 0; font-size: 13px; }
-.vandora-facts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 2px 0 0; }
-.vandora-facts > div { display: grid; gap: 2px; align-content: start; min-width: 0; padding: 10px 12px; border: 2px solid var(--line); border-radius: 2px; background: var(--panel); }
-.vandora-facts dt { color: var(--muted); font-size: 12px; font-weight: 700; }
+.vandora-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+.vandora-facts > div { display: grid; gap: 2px; align-content: start; min-width: 0; padding: 10px 14px; border-bottom: 2px solid var(--line); }
+.vandora-facts > div:nth-child(odd):not(:last-child, .is-wide) { border-right: 2px solid var(--line); }
+/* One left alone in its row has it to itself */
+.vandora-facts > .is-wide, .vandora-facts > div:nth-child(odd):last-child, .vandora-facts > div:nth-child(odd):has(+ .is-wide) { grid-column: 1 / -1; border-right: 0; }
+.vandora-facts dt img { flex: none; image-rendering: pixelated; }
+.vandora-facts dt { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12px; font-weight: 700; }
 .vandora-facts dd { margin: 0; font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .vandora-facts small { color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 .vandora-facts [data-tone="warn"] dd { color: var(--danger, #c33); }
-.vandora-controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 13px; font-weight: 700; }
+.vandora-controls { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 8px 14px; font-size: 13px; font-weight: 700; }
 .vandora-controls label { display: flex; gap: 10px; align-items: center; min-height: 44px; }
-.vandora-controls select { min-height: 44px; min-width: 190px; }
+.vandora-controls label:first-child { flex: 1 1 100%; }
+.vandora-controls select { flex: 1; min-width: 0; min-height: 44px; }
+.vandora-pcs > p { margin: 0; padding: 0 18px 8px; color: var(--muted); font-size: 13px; }
+.vandora-pc-list { display: grid; padding: 0 18px 12px; }
+.vandora-pc-list label { display: flex; gap: 12px; align-items: center; min-height: 44px; }
+.vandora-pc-list input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.vandora-pc-list span { display: grid; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.vandora-pc-list small { color: var(--muted); font-size: 12px; font-weight: 400; }
 .vandora-check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 .vandora-section { position: absolute; z-index: 3; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; align-items: center; width: max-content; max-width: calc(100% - 20px); padding: 8px 12px; border: 2px solid var(--line); border-radius: 2px; background: var(--panel); font-size: 13px; }
 .vandora-section button { min-height: 40px; }
@@ -19544,6 +19573,11 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .vandora-details { white-space: pre-line; overflow-wrap: anywhere; }
 .vandora-empty { padding: 18px 6px; color: var(--muted); text-align: center; }
 .vandora-more { width: calc(100% - 24px); margin: 0 12px 12px; }
+@media (min-width: 901px) {
+  /* As tall as the window leaves it, and in sight while the list beside it goes on */
+  .vandora-layout > .vandora-map-panel { position: sticky; top: 16px; grid-column: 1; }
+  .vandora-map-panel .area-explorer-map { height: clamp(460px, calc(100svh - 120px), 900px); }
+}
 @media (max-width: 900px) {
   .vandora-layout { grid-template-columns: minmax(0, 1fr); }
   .vandora-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -19552,9 +19586,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 @media (max-width: 520px) {
   .vandora-state { grid-template-columns: minmax(0, 1fr); }
   .vandora-state-actions > button { flex: 1; }
-  .vandora-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .vandora-facts dd { font-size: 15px; }
-  .vandora-facts > div { padding: 8px 10px; }
-  .vandora-controls label:first-child { flex: 1 1 100%; }
-  .vandora-controls select { flex: 1; min-width: 0; }
+  .vandora-facts dd { font-size: 16px; }
+  .vandora-facts > div { padding: 10px 12px; }
+  .vandora-state, .vandora-form { padding-inline: 14px; }
 }

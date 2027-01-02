@@ -181,7 +181,11 @@ function testPlanner() {
   // Sections: each is finished before the one beside it
   const big = new CoveragePlanner({ minCX: 10, minCZ: 10, maxCX: 209, maxCZ: 149 });
   const plan = big.split(300, 0, 7);
-  assert.deepEqual([plan.size, big.across, big.down], [60, 3, 2], 'whole strips to a section, about 64 chunks wide');
+  assert.deepEqual([plan.size, big.across, big.down], [30, 7, 5], 'whole strips to a section, about 24 chunks wide');
+  const huge = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 1999, maxCZ: 99 });
+  huge.split(0, 0, 7);
+  assert.ok(huge.across <= 45 && huge.across >= 30, 'a huge area gets bigger ones, not ever more');
+  big.useSections({ ...plan, size: 60 });
   const visited = [];
   let bot = { cx: 300, cz: 0 };
   let restarted = null;
@@ -212,7 +216,7 @@ function testPlanner() {
 
   // Sections picked on the site
   const picked = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 119, maxCZ: 119 });
-  picked.split(0, 0, 7);
+  picked.useSections({ size: 60, flipX: false, flipZ: false, current: -1 });
   picked.next(0, 0, 7);
   picked.flyTo(3);
   assert.ok(picked.next(0, 0, 7).start.cx >= 60, 'on to the one picked');

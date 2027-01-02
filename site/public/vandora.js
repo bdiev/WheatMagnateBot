@@ -99,34 +99,36 @@ function takeVandora(data) {
 
 const ELYTRA_POINTS = 432;
 
-/** [title, value, what goes with it, tone] of each number there is. */
+/** [item, title, value, what goes with it, tone, whole row] of each number there is. */
 function vandoraFacts(scan) {
   const { flight, online, x, z } = scan.progress;
   if (!flight) return [];
   const running = scan.state === 'running';
   const many = (count, one, more) => `${formatNumber(count)} ${count === 1 ? one : more}`;
-  const facts = [['Elytra used', many(flight.worn, 'point', 'points'), `${flight.worn < ELYTRA_POINTS ? `${Math.ceil(flight.worn / ELYTRA_POINTS * 100)}% of one elytra` : `${(flight.worn / ELYTRA_POINTS).toFixed(1)} elytras`}${flight.changed ? `, ${many(flight.changed, 'change', 'changes')}` : ''}`]];
+  const facts = [['Elytra', 'Elytra used', many(flight.worn, 'point', 'points'), `${flight.worn < ELYTRA_POINTS ? `${Math.ceil(flight.worn / ELYTRA_POINTS * 100)}% of one elytra` : `${(flight.worn / ELYTRA_POINTS).toFixed(1)} elytras`}${flight.changed ? `, ${many(flight.changed, 'change', 'changes')}` : ''}`]];
   if (running && online && flight.elytra) {
     const { on, spares, left } = flight.elytra;
     // By what this run took so far; a few points say nothing yet
     const lasts = flight.worn >= 5 ? left / flight.worn * flight.seconds : null;
     const short = lasts !== null && scan.progress.etaSeconds && lasts < scan.progress.etaSeconds;
-    facts.push(['Elytra left', many(left, 'point', 'points'), [`${Math.round(on / ELYTRA_POINTS * 100)}% on, ${many(spares, 'spare', 'spares')}`, lasts === null ? '' : `about ${formatDurationMs(lasts * 1000)} of flight`, short ? 'not enough for the rest' : ''].filter(Boolean).join(', '), left < 60 || short ? 'warn' : '']);
+    facts.push(['Totem_Of_Undying', 'Elytra left', many(left, 'point', 'points'), [`${Math.round(on / ELYTRA_POINTS * 100)}% on, ${many(spares, 'spare', 'spares')}`, lasts === null ? '' : `about ${formatDurationMs(lasts * 1000)} of flight`, short ? 'not enough for the rest' : ''].filter(Boolean).join(', '), left < 60 || short ? 'warn' : '']);
   }
-  if (flight.chunks) facts.push(['Chunks', `${formatNumber(flight.chunks.done)} / ${formatNumber(flight.chunks.total)}`, flight.chunks.skipped ? `${formatNumber(flight.chunks.skipped)} left out` : 'seen']);
-  facts.push(['Flown', flight.blocks >= 10_000 ? `${(flight.blocks / 1000).toFixed(1)}k blocks` : many(flight.blocks, 'block', 'blocks'), `in ${formatDurationMs(flight.seconds * 1000)}`]);
+  if (flight.chunks) facts.push(['Filled_Map', 'Chunks', `${formatNumber(flight.chunks.done)} / ${formatNumber(flight.chunks.total)}`, flight.chunks.skipped ? `${formatNumber(flight.chunks.skipped)} left out` : 'seen']);
+  facts.push(['Feather', 'Flown', flight.blocks >= 10_000 ? `${(flight.blocks / 1000).toFixed(1)}k blocks` : many(flight.blocks, 'block', 'blocks'), `in ${formatDurationMs(flight.seconds * 1000)}`]);
   if (running && online && flight.speed !== undefined) {
-    facts.push(['Speed', `${flight.speed} blocks/s`, flight.seconds ? `${Math.round(flight.blocks / flight.seconds)} on average` : '']);
-    facts.push(['Health', `${flight.health} / 20`, `food ${flight.food} / 20`, flight.health < 14 ? 'warn' : '']);
-    if (x !== undefined) facts.push(['Where', `${x} ${z}`, `${formatNumber(Math.round(Math.hypot(x - scan.x, z - scan.z)))} blocks from the middle`]);
+    facts.push(['Firework_Rocket', 'Speed', `${flight.speed} blocks/s`, flight.seconds ? `${Math.round(flight.blocks / flight.seconds)} on average` : '']);
+    facts.push(['Golden_Apple', 'Health', `${flight.health} / 20`, `food ${flight.food} / 20`, flight.health < 14 ? 'warn' : '']);
+    if (x !== undefined) facts.push(['Compass', 'Where', `${x} ${z}`, `${formatNumber(Math.round(Math.hypot(x - scan.x, z - scan.z)))} blocks from the middle`]);
   }
+  // How often it was cut off, and what the server said the last time
+  if (flight.drops) facts.push(['Redstone_Torch', 'Connection lost', many(flight.drops.count, 'time', 'times'), `${formatDurationMs(Math.max(0, Date.now() - flight.drops.at))} ago: ${flight.drops.reason}`, 'warn', true]);
   return facts;
 }
 
 function renderVandoraFlight(scan) {
   const facts = scan ? vandoraFacts(scan) : [];
-  $('#vandoraFacts').hidden = !facts.length;
-  const html = facts.map(([title, value, more, tone]) => `<div${tone ? ` data-tone="${tone}"` : ''}><dt>${title}</dt><dd>${escapeHtml(value)}</dd>${more ? `<small>${escapeHtml(more)}</small>` : ''}</div>`).join('');
+  $('#vandoraFlight').hidden = !facts.length;
+  const html = facts.map(([item, title, value, more, tone, wide]) => `<div${tone ? ` data-tone="${tone}"` : ''}${wide ? ' class="is-wide"' : ''}><dt><img src="/items/${item}.png" alt="" width="18" height="18">${title}</dt><dd>${escapeHtml(value)}</dd>${more ? `<small>${escapeHtml(more)}</small>` : ''}</div>`).join('');
   if ($('#vandoraFacts').innerHTML !== html) $('#vandoraFacts').innerHTML = html;
 
   const flying = scan?.state === 'running' && scan.progress.phase !== 'HOME' && scan.progress.flight;
@@ -211,11 +213,44 @@ function renderVandora() {
   $('#vandoraStop').hidden = !running || scan.progress.phase === 'HOME';
   $('#vandoraStop').textContent = scan?.state === 'requested' ? 'Cancel' : 'Stop';
   $('#vandoraStart').textContent = running ? 'Scan this instead' : 'Scan';
+  // Out of the way while a scan goes; opened by hand, it stays so
+  if (vandora.wasRunning !== running) { vandora.wasRunning = running; $('#vandoraNew').open = !running; }
+  $('#vandoraNew').dataset.folds = String(running);
+  $('#vandoraStateWhere').textContent = scan ? `X ${formatNumber(scan.x)}  Z ${formatNumber(scan.z)}, ${formatNumber(scan.radius)} blocks around` : '';
+  renderVandoraPcs();
   for (const button of $$('#vandoraView [data-vandora-action]')) button.disabled = vandora.busy;
   $('#vandoraErase').hidden = running || !(data.finds.length || vandora.tiles.size);
   renderVandoraFlight(scan);
   renderVandoraFinds();
   drawVandoraSoon();
+}
+
+function renderVandoraPcs() {
+  const pcs = vandora.data.pcs || [];
+  $('#vandoraPcs').hidden = !pcs.length;
+  if (!vandora.pcsShown && pcs.length) { vandora.pcsShown = true; $('#vandoraPcs').open = !pcs.some(pc => pc.on); }
+  const html = pcs.map(pc => `<label class="vandora-check"><input type="checkbox" data-vandora-pc="${escapeHtml(pc.id)}"${pc.on ? ' checked' : ''}><span>${escapeHtml(pc.name)}<small>${pc.lastUsedAt ? `seen ${formatDurationMs(Math.max(0, Date.now() - Date.parse(pc.lastUsedAt)))} ago` : 'not seen yet'}</small></span></label>`).join('');
+  const list = $('#vandoraPcList');
+  if (list.vandoraHtml !== html && !vandora.pcBusy) { list.vandoraHtml = html; list.innerHTML = html; }
+}
+
+/** Whether a PC gets the private map into its Xaero. */
+async function pickVandoraPc(box) {
+  const message = $('#vandoraMessage');
+  delete message.dataset.tone;
+  vandora.pcBusy = true;
+  try {
+    await postJson('/api/vandora/pc', { id: box.dataset.vandoraPc, on: box.checked });
+    message.textContent = box.checked ? 'On: it goes into Xaero the next time that PC is off the server.' : 'Off for that PC. What its Xaero has already stays there.';
+  } catch (error) {
+    box.checked = !box.checked;
+    message.textContent = error.message;
+    message.dataset.tone = 'error';
+  } finally {
+    vandora.pcBusy = false;
+    await vandora.loading;
+    loadVandora();
+  }
 }
 
 async function vandoraAction(action) {
@@ -474,6 +509,7 @@ function initializeVandora() {
     if (item) selectVandoraFind(item.dataset.vandoraFind, { center: true });
   });
   $('#vandoraMore').addEventListener('click', () => { vandora.shown += VANDORA_LIST_STEP; renderVandoraFinds(); });
+  $('#vandoraPcList').addEventListener('change', event => { if (event.target.dataset.vandoraPc) pickVandoraPc(event.target); });
   $('#vandoraSpeed').addEventListener('change', event => controlVandora('area_explorer_configure', { maxSpeed: event.target.value ? Number(event.target.value) : null }));
   $('#vandoraLeaveAfter').addEventListener('change', event => controlVandora('area_explorer_configure', { leaveAfter: event.target.checked }));
   $('#vandoraSection').addEventListener('click', event => {

@@ -23,6 +23,7 @@ const { createFinds } = require('./finds');
 const { createMap } = require('./map');
 const { createXaeroMap } = require('./xaero');
 const { seedOf } = require('./biome-borders');
+const { disconnectReasonText } = require('../../minecraft-chat-component');
 const { serverKey } = require('../../site/xaero-files');
 
 const AREA_EXPLORER_ROLE = 'area_explorer';
@@ -50,6 +51,8 @@ const SAVE_MS = 20_000;
 // Off the server longer than this in a run, the bot takes commands again
 const SILENT_MS = 30 * 60_000;
 const TAKEOFF_MS = 40_000;
+// How the connection's end is called when it was not the bot's own doing
+const CUT_OFF = new Set(['socketClosed', 'keepAliveError']);
 const SCAN_BUDGET_MS = 6;
 // How long a chunk waits for the ones next to it before it is drawn
 const EDGE_WAIT_MS = 4000;
@@ -83,6 +86,12 @@ function createAreaExplorer({
   let leg = null;
   // The connection's own count of what its flight took, as last added to the run's
   let counted = {};
+  // Why this connection ended, when the server said; since when it lasts; and how late the process ran at worst lately
+  let kicked = '';
+  let endedBy = '';
+  let connectedAt = 0;
+  let beatAt = 0;
+  let late = [];
   let target = null;
   let settle = 0;
   let blocked = 0;
@@ -330,7 +339,7 @@ function createAreaExplorer({
       map = createMap({ ...world, dimension: run.dimension });
       map.scope = { server: run.server, dimension: run.dimension, private: Boolean(run.private) };
       // Xaero draws the nether cave by cave: from above it would be all roof
-      xaero = run.private || run.dimension === 'the_nether' ? null : createXaeroMap(world);
+      xaero = run.dimension === 'the_nether' ? null : createXaeroMap(world);
       // Bound to this run: what comes late must not go where another run's goes
       const mine = run;
       const store = mine.private ? link.vandora : link;
@@ -709,7 +718,7 @@ function createAreaExplorer({
     drawEdges();
     mapping = (async () => {
       await map.flush((layer, x, z, png) => store.putRegion(server, layer, x, z, png));
-      await xaero?.flush((x, z, packed) => link.putXaero(server, dimension, x, z, packed), { force });
+      await xaero?.flush((x, z, packed) => store.putXaero(server, dimension, x, z, packed), { force });
     })();
     try { await mapping; } finally { mapping = null; }
   }
@@ -735,7 +744,7 @@ function createAreaExplorer({
   function flightFacts() {
     tally();
     const { worn = 0, changed = 0, blocks = 0, ticks = 0 } = run?.took || {};
-    const facts = { worn, changed, blocks: Math.round(blocks), seconds: Math.round(ticks / 20), maxSpeed: run?.maxSpeed || null, leaveAfter: Boolean(run?.leaveAfter) };
+    const facts = { worn, changed, blocks: Math.round(blocks), seconds: Math.round(ticks / 20), maxSpeed: run?.maxSpeed || null, leaveAfter: Boolean(run?.leaveAfter), ...(run?.drops ? { drops: run.drops } : {}) };
     if (planner) facts.chunks = { done: planner.done - planner.known, total: planner.total - planner.known, skipped: planner.skipped };
     if (!inGame() || !flight) return facts;
     const on = flight.elytraRemaining();
@@ -873,6 +882,8 @@ function createAreaExplorer({
     if (disposed) return;
     const now = Date.now();
     beat += 1;
+    if (beatAt) late = [...late.slice(-59), now - beatAt - 500];
+    beatAt = now;
     tally();
     if (run && inGame() && flight?.isActive()) {
       if (beat % 2 === 0) {
@@ -946,6 +957,12 @@ function createAreaExplorer({
     detachBot();
     bot = next || null;
     escaping = null;
+    kicked = endedBy = '';
+    connectedAt = Date.now();
+    bot?.on?.('kicked', onKicked);
+    bot?.on?.('error', onError);
+    // Before whoever takes the bot away from here on the same event
+    bot?.prependListener?.('end', onEnd);
     for (const name of ['login', 'respawn']) bot?._client?.on?.(name, onWorld);
   }
 
@@ -964,6 +981,27 @@ function createAreaExplorer({
     });
   }
 
+  function onKicked(reason) { kicked = disconnectReasonText(reason, bot?.registry?.language) || 'the server gave no reason'; }
+  function onError(error) { kicked ||= error?.message || String(error); }
+
+  function onEnd(reason) { endedBy = String(reason || ''); }
+
+  /** Cut off in the middle of a flight, by the server or the network: what is known of it, to find out why. */
+  function dropped() {
+    // Told to leave, by the run itself, the site or a restart of the process
+    const told = escaping === bot || (!kicked && !CUT_OFF.has(endedBy));
+    if (told) { note('disconnect', 'Off the server.', 'warn'); return; }
+    const reason = kicked || 'the connection broke off';
+    const drops = run.drops ||= { count: 0 };
+    drops.count += 1;
+    drops.reason = reason.slice(0, 200);
+    drops.at = Date.now();
+    const behind = Math.max(0, ...late);
+    const facts = [`after ${Math.round((Date.now() - connectedAt) / 1000)} s`, `at ${Math.round(flight?.getStats().speed || 0)} blocks/s`, behind > 1_000 ? `the bot ran up to ${(behind / 1000).toFixed(1)} s late` : ''];
+    note('disconnect', `Off the server: ${drops.reason}`, 'warn');
+    log(`[AreaExplorer] Connection lost ${facts.filter(Boolean).join(', ')}: ${drops.reason}`, 'warn');
+  }
+
   function detachBot() {
     if (!bot) return;
     tally();
@@ -979,9 +1017,12 @@ function createAreaExplorer({
     bot.removeListener?.('chunkColumnLoad', onChunk);
     bot.removeListener?.('health', onHealth);
     bot.removeListener?.('death', onDeath);
+    bot.removeListener?.('kicked', onKicked);
+    bot.removeListener?.('error', onError);
+    bot.removeListener?.('end', onEnd);
     bot._client?.removeListener?.('entity_status', onEntityStatus);
     for (const name of ['login', 'respawn']) bot._client?.removeListener?.(name, onWorld);
-    if (flew) { note('disconnect', 'Off the server.', 'warn'); void save(); void sendMap(true).catch(() => {}); }
+    if (flew) { dropped(); void save(); void sendMap(true).catch(() => {}); }
     bot = null;
     offSince = Date.now();
   }
@@ -1074,7 +1115,7 @@ function createAreaExplorer({
       disposed = true;
       clearInterval(timer);
     },
-    _take: take, _report: report, _scan: keepScan
+    _run: () => run, _take: take, _report: report, _scan: keepScan
   };
 }
 

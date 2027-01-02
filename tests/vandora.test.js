@@ -96,12 +96,12 @@ async function database() {
 async function testFilesForPcs(pool) {
   const answers = [];
   const files = createXaeroFilesService({
-    pool, authenticate: async req => (req.token === 'good' ? { id: 1 } : null), enforceRateLimit: () => true,
+    pool, authenticate: async req => ({ good: { id: 1, private_map: false }, allowed: { id: 2, private_map: true } }[req.token] || null), enforceRateLimit: () => true,
     sendJson: (res, status, body) => answers.push([status, body]), sendError: (res, status) => answers.push([status])
   });
   const writer = createXaeroWriter({ registry });
-  await files.putChunks('oldfag.org', 'overworld', 0, -1, packRecords([writer.encodeChunk(0, -1, chunkWith())]), Date.now());
-  await files.putChunks('play.oldfag.org:25565', 'overworld', 0, -1, packRecords([writer.encodeChunk(1, -1, chunkWith())]), Date.now());
+  await files.putChunks('oldfag.org', 'overworld', 0, -1, packRecords([writer.encodeChunk(0, -1, chunkWith())]));
+  await files.putChunks('play.oldfag.org:25565', 'overworld', 0, -1, packRecords([writer.encodeChunk(1, -1, chunkWith())]));
   const ask = async (pathname, { token = 'good', method = 'GET' } = {}) => {
     const res = { writeHead: (status, headers) => answers.push([status, headers]), end: body => answers.at(-1).push(body) };
     assert.equal(await files.handleModRequest({ method, token }, res, new URL(`http://site${pathname}`)), true);
@@ -114,6 +114,17 @@ async function testFilesForPcs(pool) {
   assert.deepEqual((await ask(`${regions}?server=other.org`))[1].regions, []);
   const [status, headers, zip] = await ask(`${regions}/overworld/0/-1?server=oldfrog.org`);
   assert.deepEqual([status, headers['Content-Type'], zip.readUInt32LE(0)], [200, 'application/zip', 0x04034b50]);
+  // Vandora's own go only to a PC that was picked for them
+  const privately = { table: 'vandora_xaero_regions' };
+  await files.putChunks('oldfag.org', 'overworld', 0, -1, packRecords([writer.encodeChunk(2, -1, chunkWith())]), privately);
+  await files.putChunks('oldfag.org', 'overworld', 50, 60, packRecords([writer.encodeChunk(1600, 1920, chunkWith())]), privately);
+  assert.deepEqual((await ask(`${regions}?server=oldfrog.org`))[1], list, 'nothing of it for the others');
+  assert.equal((await ask(`${regions}/overworld/50/60?server=oldfrog.org`))[0], 404);
+  const both = (await ask(`${regions}?server=oldfrog.org`, { token: 'allowed' }))[1].regions;
+  assert.deepEqual(both.map(row => row.slice(1, 3).join()).sort(), ['0,-1', '50,60']);
+  assert.ok(both.find(row => row[1] === 0)[3] > list.regions[0][3], 'a region of both is newer than what a PC has of the one');
+  assert.equal((await ask(`${regions}/overworld/50/60?server=oldfrog.org`, { token: 'allowed' }))[0], 200);
+  assert.ok((await ask(`${regions}/overworld/0/-1?server=oldfrog.org`, { token: 'allowed' }))[2].length > zip.length, 'the chunks of both in one file');
   assert.equal((await ask(`${regions}/overworld/9/9?server=oldfrog.org`))[0], 404);
   assert.equal((await ask(`${regions}?server=oldfrog.org`, { method: 'POST' }))[0], 405);
   assert.equal(await files.handleModRequest({}, {}, new URL('http://site/api/area-explorer/mod/commands')), false);
@@ -188,7 +199,20 @@ async function testPrivateScan(pool) {
   assert.deepEqual(state.finds.map(find => [find.kind, find.details]), [['SIGN', 'Secret']]);
   assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM area_explorer_finds')).rows[0].n, 0);
   assert.ok(!logs.join('\n').includes('777'), 'no log names the place');
+  // Which PCs get it into their Xaero
+  await pool.query("INSERT INTO area_explorer_tokens (name, token_hash, token_hint) VALUES ('My PC', 'h', 'x')");
+  const [pc, ...others] = (await look()).pcs;
+  assert.deepEqual([pc.name, pc.on, others.length], ['My PC', false, 0], 'off until picked, and no bots among them');
+  await vandora.setPc(admin, { id: pc.id, on: true });
+  assert.equal((await look()).pcs[0].on, true);
+  await assert.rejects(vandora.setPc(admin, { id: '999', on: true }), { statusCode: 404 });
+  await assert.rejects(vandora.setPc(admin, { id: pc.id, on: 'yes' }), { statusCode: 400 });
+  const writer = createXaeroWriter({ registry });
+  await link.vandora.putXaero('oldfag.org', 'overworld', 3, 3, packRecords([writer.encodeChunk(96, 96, chunkWith())]));
+  const kept = async table => (await pool.query(`SELECT COUNT(*)::int AS n FROM ${table}`)).rows[0].n;
+  assert.deepEqual([await kept('vandora_xaero_regions'), await kept('area_explorer_xaero_regions')], [3, 0], 'with the two from before, and apart from the public ones');
   await vandora.erase(admin, ID);
+  assert.equal(await kept('vandora_xaero_regions'), 0);
   assert.deepEqual((await look()).finds, []);
   vandora.map.stop();
 }
@@ -200,9 +224,10 @@ async function testFinishedInTheAir() {
   for (let x = 0; x < 4; x += 1) for (let z = 0; z < 4; z += 1) planner.markKnown(x, z);
   const cells = zlib.deflateSync(planner.cells).toString('base64');
   const saved = { commandId: null, kind: 'EXPLORE', server: 'oldfag.org', dimension: 'overworld', area, cells, known: 16, home: { x: 500, y: 64, z: 500 }, leaveAfter: false, ending: null, troubles: 0 };
+  const said = [];
   const rig = async (run, options) => {
     const link = { loadRun: async () => run, saveRun: async () => {}, report: async () => ({}), flushMap: async () => {}, knownChunks: async () => {}, baseInfo: async () => ({ highest: 0, near: false }) };
-    const explorer = createAreaExplorer({ account: () => ({ username: 'Scout', host: 'oldfag.org', port: 25565 }), link, ...options });
+    const explorer = createAreaExplorer({ account: () => ({ username: 'Scout', host: 'oldfag.org', port: 25565 }), link, log: line => said.push(line), ...options });
     await explorer.ready;
     return explorer;
   };
@@ -217,6 +242,18 @@ async function testFinishedInTheAir() {
   assert.throws(() => flew.control('configure', { maxSpeed: 500 }), /speed/);
   assert.throws(() => flew.control('section', { section: 0, action: 'fly' }), /on its way home/);
   assert.throws(() => flew.control('constructor'), /Unsupported/);
+  // Cut off by the server: its own words are kept
+  bot.emit('kicked', { type: 'compound', value: { translate: { type: 'string', value: 'multiplayer.disconnect.flying' } } });
+  bot.emit('end', 'socketClosed');
+  flew.detachBot();
+  assert.ok(said.some(line => /Connection lost after \d+ s, at \d+ blocks\/s: Flying is not enabled on this server/.test(line)), said.join('\n'));
+  flew.attachBot(bot);
+  flew.onSpawn(bot);
+  await wait(1_900);
+  assert.equal(flew._run().drops.count, 1);
+  bot.emit('end', 'disconnect.quitting');
+  flew.detachBot();
+  assert.equal(flew._run().drops.count, 1, 'leaving by itself is not one');
   flew.dispose();
 
   const fresh = await rig({ ...saved, home: null, startedFlying: false });
