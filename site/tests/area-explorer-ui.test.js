@@ -924,11 +924,12 @@ async function testBotControls() {
     window: { confirm: () => context.sure }, postJson: async (url, body) => { posts.push([url, body.commandType, body.accountId]); }
   });
   for (const name of ['areaExplorerBotAccount', 'renderAreaExplorerBotControls', 'controlAreaExplorerBot']) vm.runInContext(functionSource(name), context);
-  const actions = status => [...context.renderAreaExplorerBotControls({ online: true, player: 'scout', phase: 'SWEEP', ...status }).matchAll(/control="(\w+)"/g)].map(match => match[1]);
+  const actions = status => [...context.renderAreaExplorerBotControls({ online: true, player: 'Scout', botAccountId: 'bot-1', phase: 'SWEEP', ...status }).matchAll(/control="(\w+)"/g)].map(match => match[1]);
   assert.deepEqual(actions({}), ['pause', 'stop']);
   assert.deepEqual(actions({ paused: true }), ['resume', 'stop']);
   assert.deepEqual(actions({ phase: 'HOME' }), [], 'flying home already');
-  assert.deepEqual(actions({ player: 'Farmer' }), [], 'a mod on a computer is not ours to steer');
+  assert.deepEqual(actions({ botAccountId: null }), [], 'a mod on a computer is not ours to steer, under the same name or not');
+  assert.deepEqual(actions({ botAccountId: 'bot-2' }), ['pause', 'stop'], 'the main bot has no role of its own');
   assert.deepEqual(actions({ online: false }), []);
   context.sure = false;
   await context.controlAreaExplorerBot('stop', 'bot-1');

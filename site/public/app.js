@@ -305,6 +305,7 @@ const NAV_SECTION_INFO = Object.freeze({
   server: ['Server Stats', 'TPS and server activity'],
   players: ['Player Stats', 'Profiles and activity'],
   'area-explorer': ['Area Explorer', 'Bases, loot and signs the explorer mod found'],
+  vandora: ['Vandora', 'A private scan around a place of yours'],
   settings: ['Settings', 'Timezone, security and navigation'],
   notifications: ['Notifications', 'Alerts and notification rules'],
   'child-ai': ['Child AI', 'Learning and memory administration'],
@@ -312,7 +313,7 @@ const NAV_SECTION_INFO = Object.freeze({
 });
 // Sections closed to members. Everything else is open to every approved account.
 const RESTRICTED_TAB_ROLES = Object.freeze({
-  admin: 'admin', notifications: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator', mapartist: 'operator'
+  admin: 'admin', notifications: 'admin', vandora: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator', mapartist: 'operator'
 });
 
 // Operators run the bots day to day; people, player data and settings stay with administrators
@@ -330,7 +331,7 @@ function roleAllowsElement(element) {
   return element.dataset.operatorOk != null && canOperateBots();
 }
 
-const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
+const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'vandora', 'settings', 'notifications', 'child-ai', 'admin']);
 let dashboardBrandLastScrollY = Math.max(0, window.scrollY);
 let dashboardBrandScrollFrame = null;
 
@@ -2979,6 +2980,7 @@ function setActiveTab(tab, { history: addressMode = 'replace' } = {}) {
   if (tab === 'mapartist') loadMapartist().catch(error => setBanner(`Could not load Mapartist: ${error.message}`));
   if (tab === 'pearl-loader') loadPearlLoader().catch(error => setBanner(`Could not load Pearl Loader: ${error.message}`));
   if (tab === 'area-explorer') loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
+  if (tab === 'vandora') loadVandora();
   if (tab === 'chat') {
     ensureInitialChatScroll();
     resumeChatView();
@@ -9885,8 +9887,7 @@ function renderAreaExplorerRunCard(status, now, sectorsGrid, openSectors) {
 /** A mod not running: ready in a menu (an area can be sent to it), or offline - one line. */
 /** The bot behind a run, when it is one of ours and not a mod on somebody's computer. */
 function areaExplorerBotAccount(status) {
-  return (state.accounts || []).find(account => account.role === 'area_explorer'
-    && String(account.username).toLowerCase() === String(status.player || '').toLowerCase()) || null;
+  return (status.botAccountId && (state.accounts || []).find(account => account.id === status.botAccountId)) || null;
 }
 
 /** Pause or go on, and stop: a mod has them in the game, a bot only here. */

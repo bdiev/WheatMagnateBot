@@ -17,6 +17,7 @@ const sharp = require('sharp');
 const { decodeTile, encodeRegionTile } = require('./map-tile-compression');
 
 const REGION_PX = 512;
+const TABLES = Object.freeze({ tiles: 'area_explorer_region_tiles', dirty: 'area_explorer_region_dirty' });
 // The map covers at most 250,000 blocks from 0, 0 each way; the dashboard shows ±30k up to all of it
 const MAX_DISTANCE = 250_000;
 // Level 10: a tile is 1024 regions, 524,288 blocks a side - the whole map in four tiles
@@ -216,6 +217,8 @@ async function parentTileFromChildren(children) {
 function createXaeroRegionMapService({
   pool, authenticate, enforceRateLimit, sendJson, sendError,
   publish = () => {}, recordSystemLog = async () => {},
+  // Another map altogether, at any distance: see vandora.js
+  tables = TABLES,
   now = () => Date.now(), rebuild = true
 }) {
   let workerTimer = null;
@@ -252,10 +255,10 @@ function createXaeroRegionMapService({
   async function markDirty(scope, level, x, z, dirtyAt = null, db = pool) {
     if (level > MAX_LEVEL) return;
     await db.query(
-      `INSERT INTO area_explorer_region_dirty (server, dimension, level, x, z, dirty_at)
+      `INSERT INTO ${tables.dirty} (server, dimension, level, x, z, dirty_at)
        VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, NOW()))
        ON CONFLICT (server, dimension, level, x, z)
-       DO UPDATE SET dirty_at = LEAST(area_explorer_region_dirty.dirty_at, EXCLUDED.dirty_at)`,
+       DO UPDATE SET dirty_at = LEAST(${tables.dirty}.dirty_at, EXCLUDED.dirty_at)`,
       [scope.server, scope.dimension, level, x, z, dirtyAt]
     );
   }
@@ -264,7 +267,7 @@ function createXaeroRegionMapService({
   async function regionIndex(scope) {
     const rows = await pool.query(
       `SELECT x, z, (EXTRACT(EPOCH FROM source_modified_at) * 1000)::bigint AS modified
-       FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = 0`,
+       FROM ${tables.tiles} WHERE server = $1 AND dimension = $2 AND level = 0`,
       [scope.server, scope.dimension]
     );
     return { regions: rows.rows.map(row => [row.x, row.z, Number(row.modified)]) };
@@ -280,7 +283,7 @@ function createXaeroRegionMapService({
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['xaero-region', ...coordinates])]);
       const existing = (await client.query(
         `SELECT data, (EXTRACT(EPOCH FROM source_modified_at) * 1000)::bigint AS modified
-         FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
+         FROM ${tables.tiles} WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
         coordinates
       )).rows[0];
       if (existing && Number(existing.modified) >= modifiedMs) {
@@ -304,7 +307,7 @@ function createXaeroRegionMapService({
         }
         if (saved.equals(pixels)) {
           await client.query(
-            `UPDATE area_explorer_region_tiles SET source_modified_at = to_timestamp($5 / 1000.0)
+            `UPDATE ${tables.tiles} SET source_modified_at = to_timestamp($5 / 1000.0)
              WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4`,
             [...coordinates, modifiedMs]
           );
@@ -315,7 +318,7 @@ function createXaeroRegionMapService({
       }
       const tile = await encodeRegionTile(pixels, info);
       await client.query(
-        `INSERT INTO area_explorer_region_tiles (server, dimension, level, x, z, data, chunk_mask, source_modified_at, updated_at)
+        `INSERT INTO ${tables.tiles} (server, dimension, level, x, z, data, chunk_mask, source_modified_at, updated_at)
          VALUES ($1, $2, 0, $3, $4, $5, $6, to_timestamp($7 / 1000.0), NOW())
          ON CONFLICT (server, dimension, level, x, z)
          DO UPDATE SET data = EXCLUDED.data, chunk_mask = EXCLUDED.chunk_mask, source_modified_at = EXCLUDED.source_modified_at, updated_at = NOW()`,
@@ -339,26 +342,26 @@ function createXaeroRegionMapService({
   /** Rebuilds one dirty tile from the four under it, and marks the one above it. */
   async function rebuildTile(scope, level, x, z, dirtyAt) {
     const children = (await pool.query(
-      `SELECT x, z, data FROM area_explorer_region_tiles
+      `SELECT x, z, data FROM ${tables.tiles}
        WHERE server = $1 AND dimension = $2 AND level = $3 AND x BETWEEN $4 AND $5 AND z BETWEEN $6 AND $7`,
       [scope.server, scope.dimension, level - 1, x * 2, x * 2 + 1, z * 2, z * 2 + 1]
     )).rows.map(row => ({ dx: row.x - x * 2, dz: row.z - z * 2, data: Buffer.from(row.data) }));
     const tile = await parentTileFromChildren(children);
     const stored = (await pool.query(
-      'SELECT md5(data) AS hash FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = $3 AND x = $4 AND z = $5',
+      `SELECT md5(data) AS hash FROM ${tables.tiles} WHERE server = $1 AND dimension = $2 AND level = $3 AND x = $4 AND z = $5`,
       [scope.server, scope.dimension, level, x, z]
     )).rows[0];
     // The same picture as before (a change under it too small to show at this level): nothing to write or pass up
     if (tile ? stored?.hash === tileHash(tile) : !stored) return;
     if (tile) {
       await pool.query(
-        `INSERT INTO area_explorer_region_tiles (server, dimension, level, x, z, data, updated_at)
+        `INSERT INTO ${tables.tiles} (server, dimension, level, x, z, data, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, NOW())
          ON CONFLICT (server, dimension, level, x, z) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
         [scope.server, scope.dimension, level, x, z, tile]
       );
     } else {
-      await pool.query('DELETE FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = $3 AND x = $4 AND z = $5', [scope.server, scope.dimension, level, x, z]);
+      await pool.query(`DELETE FROM ${tables.tiles} WHERE server = $1 AND dimension = $2 AND level = $3 AND x = $4 AND z = $5`, [scope.server, scope.dimension, level, x, z]);
     }
     const parent = parentOf(level, x, z);
     await markDirty(scope, parent.level, parent.x, parent.z, dirtyAt);
@@ -376,8 +379,8 @@ function createXaeroRegionMapService({
     const settle = LEVEL_SETTLE_MS.map(ms => (settleMs === null ? ms : settleMs));
     // Taken off the list first: an upload under a tile while it's being rebuilt marks it again
     const rows = (await pool.query(
-      `DELETE FROM area_explorer_region_dirty WHERE (server, dimension, level, x, z) IN (
-         SELECT server, dimension, level, x, z FROM area_explorer_region_dirty
+      `DELETE FROM ${tables.dirty} WHERE (server, dimension, level, x, z) IN (
+         SELECT server, dimension, level, x, z FROM ${tables.dirty}
          WHERE dirty_at <= NOW() - make_interval(secs => COALESCE(($1::int[])[level], $3) / 1000.0)
          ORDER BY dirty_at, level LIMIT $2
        ) RETURNING server, dimension, level, x, z, dirty_at`,
@@ -398,7 +401,7 @@ function createXaeroRegionMapService({
   /** Works out the chunk masks of regions stored before they were kept, a batch at a time. True if there may be more. */
   async function fillChunkMasks({ limit = MASK_BATCH } = {}) {
     const rows = (await pool.query(
-      `SELECT server, dimension, x, z, data FROM area_explorer_region_tiles
+      `SELECT server, dimension, x, z, data FROM ${tables.tiles}
        WHERE level = 0 AND chunk_mask IS NULL LIMIT $1`,
       [limit]
     )).rows;
@@ -406,7 +409,7 @@ function createXaeroRegionMapService({
       const mask = await chunkMaskFromImage(Buffer.from(row.data));
       // Unless an upload replaced the region meanwhile: that one came with its own mask
       await pool.query(
-        `UPDATE area_explorer_region_tiles SET chunk_mask = $6
+        `UPDATE ${tables.tiles} SET chunk_mask = $6
          WHERE server = $1 AND dimension = $2 AND level = 0 AND x = $3 AND z = $4 AND chunk_mask IS NULL AND data = $5`,
         [row.server, row.dimension, row.x, row.z, row.data, mask]
       );
@@ -424,7 +427,7 @@ function createXaeroRegionMapService({
     const cached = exploredCache.get(key);
     if (cached && now() - cached.at < EXPLORED_CACHE_MS) return cached.value;
     const rows = (await pool.query(
-      'SELECT x, z, chunk_mask FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = 0',
+      `SELECT x, z, chunk_mask FROM ${tables.tiles} WHERE server = $1 AND dimension = $2 AND level = 0`,
       [scope.server, scope.dimension]
     )).rows;
     const value = {
@@ -466,7 +469,7 @@ function createXaeroRegionMapService({
       return;
     }
     // Anything still dirty (not settled yet, or from before a restart) gets another look later
-    const left = (await pool.query('SELECT 1 FROM area_explorer_region_dirty LIMIT 1').catch(() => ({ rows: [] }))).rows.length;
+    const left = (await pool.query(`SELECT 1 FROM ${tables.dirty} LIMIT 1`).catch(() => ({ rows: [] }))).rows.length;
     if (left) scheduleWorker(failed ? 60_000 : WORKER_IDLE_MS);
   }
 
@@ -485,7 +488,7 @@ function createXaeroRegionMapService({
   /** The dashboard's index of a scope: the regions there are (flat [x, z, ...]) and the deepest level. */
   async function mapIndex(scope) {
     const rows = await pool.query(
-      'SELECT x, z FROM area_explorer_region_tiles WHERE server = $1 AND dimension = $2 AND level = 0',
+      `SELECT x, z FROM ${tables.tiles} WHERE server = $1 AND dimension = $2 AND level = 0`,
       [scope.server, scope.dimension]
     );
     const regions = new Array(rows.rows.length * 2);
@@ -497,7 +500,7 @@ function createXaeroRegionMapService({
   async function mapScopes() {
     const rows = await pool.query(
       `SELECT server, dimension, COUNT(*)::int AS regions, MAX(updated_at) AS updated_at
-       FROM area_explorer_region_tiles WHERE level = 0 GROUP BY server, dimension ORDER BY server, dimension`
+       FROM ${tables.tiles} WHERE level = 0 GROUP BY server, dimension ORDER BY server, dimension`
     );
     const nights = new Set(rows.rows.filter(row => row.dimension.endsWith(NIGHT_SUFFIX))
       .map(row => `${row.server}\u0000${row.dimension.slice(0, -NIGHT_SUFFIX.length)}`));
@@ -511,7 +514,7 @@ function createXaeroRegionMapService({
 
   async function sendTile(req, res, scope, level, x, z) {
     const row = (await pool.query(
-      `SELECT data, (EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS version FROM area_explorer_region_tiles
+      `SELECT data, (EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS version FROM ${tables.tiles}
        WHERE server = $1 AND dimension = $2 AND level = $3 AND x = $4 AND z = $5`,
       [scope.server, scope.dimension, level, x, z]
     )).rows[0];
@@ -596,7 +599,7 @@ function createXaeroRegionMapService({
 
   return {
     handleModRequest, handleRequest, start, stop, wake,
-    putRegion, processDirty, fillChunkMasks, exploredChunks, regionIndex, mapIndex, mapScopes, flushPublish
+    putRegion, processDirty, fillChunkMasks, exploredChunks, regionIndex, mapIndex, mapScopes, sendTile, flushPublish
   };
 }
 

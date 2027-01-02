@@ -368,6 +368,8 @@ function publicStatus(row, now = Date.now()) {
   return {
     tokenId: String(row.token_id),
     tokenName: row.token_name || null,
+    // One of the site's own bots, not a mod
+    botAccountId: row.bot_account_id || null,
     server: row.server,
     dimension: row.dimension,
     player: row.player,
@@ -1049,7 +1051,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
          mode = EXCLUDED.mode, paused = EXCLUDED.paused, percent = EXCLUDED.percent, eta_seconds = EXCLUDED.eta_seconds,
          x = EXCLUDED.x, y = EXCLUDED.y, z = EXCLUDED.z, area = EXCLUDED.area, run_finds = EXCLUDED.run_finds, yaw = EXCLUDED.yaw,
          coverage = CASE WHEN $17::boolean THEN EXCLUDED.coverage ELSE area_explorer_status.coverage END, updated_at = NOW()
-       RETURNING *`,
+       RETURNING *, (SELECT account_id FROM area_explorer_tokens t WHERE t.id = token_id) AS bot_account_id`,
       [tokenId, server, dimension, status.player, status.phase, status.mode, status.paused, status.percent, status.etaSeconds,
         status.x, status.y, status.z, status.area ? JSON.stringify(status.area) : null, status.runFinds ? JSON.stringify(status.runFinds) : null, status.yaw,
         coverage, replaceCoverage]
@@ -1063,7 +1065,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
    */
   async function getLive() {
     const [result, versions] = await Promise.all([
-      pool.query(`SELECT s.*, t.name AS token_name FROM area_explorer_status s
+      pool.query(`SELECT s.*, t.name AS token_name, t.account_id AS bot_account_id FROM area_explorer_status s
         JOIN area_explorer_tokens t ON t.id = s.token_id WHERE t.revoked_at IS NULL ORDER BY s.updated_at DESC`),
       pool.query(`SELECT (SELECT COALESCE(MAX(id), 0) FROM area_explorer_finds)::text AS finds,
         (SELECT COALESCE(MAX(id), 0) FROM area_explorer_events)::text AS events`)
@@ -1142,7 +1144,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     const [counts, statuses, markerNames, itemNames, latest, favorites] = await Promise.all([
       pool.query(`SELECT server, dimension, kind, COUNT(*)::int AS count, MAX(found_at) AS last_found_at
                   FROM area_explorer_finds WHERE removed_at IS NULL GROUP BY server, dimension, kind ORDER BY server, dimension, kind`),
-      pool.query(`SELECT s.*, t.name AS token_name FROM area_explorer_status s
+      pool.query(`SELECT s.*, t.name AS token_name, t.account_id AS bot_account_id FROM area_explorer_status s
                   JOIN area_explorer_tokens t ON t.id = s.token_id
                   WHERE t.revoked_at IS NULL ORDER BY s.updated_at DESC`),
       pool.query(`SELECT server, dimension, CASE WHEN marker_color IS NOT NULL THEN $1::text ELSE name END AS name, COUNT(*)::int AS count

@@ -833,11 +833,18 @@ public class AreaExplorer extends Module implements ModuleStatus.Source, Readine
         .build()
     );
 
+    final Setting<Boolean> botsMap = sgSite.add(new BoolSetting.Builder()
+        .name("bots-map")
+        .description("Takes the map the site's Area Explorer bots draw into your own Xaero's World Map, chunk by chunk. It goes in while you're off the server and shows from the next join. Needs site-url and site-token - not site-sync, nothing is uploaded.")
+        .defaultValue(true)
+        .build()
+    );
+
     final Setting<String> siteUrl = sgSite.add(new StringSetting.Builder()
         .name("site-url")
         .description("The site's address, e.g. https://wheat.example.com")
         .defaultValue("")
-        .visible(() -> siteSync.get() || siteFavorites.get())
+        .visible(() -> siteSync.get() || siteFavorites.get() || botsMap.get())
         .build()
     );
 
@@ -845,7 +852,7 @@ public class AreaExplorer extends Module implements ModuleStatus.Source, Readine
         .name("site-token")
         .description("The token an admin made on the site (Area Explorer > Mod Tokens). It lets this PC upload; keep it to yourself.")
         .defaultValue("")
-        .visible(() -> siteSync.get() || siteFavorites.get())
+        .visible(() -> siteSync.get() || siteFavorites.get() || botsMap.get())
         .build()
     );
 
@@ -1045,6 +1052,8 @@ public class AreaExplorer extends Module implements ModuleStatus.Source, Readine
     static final ShareServer SHARE_SERVER = new ShareServer(SHARED, DELETIONS);
     /** Takes them from the other PC (share-mode Take), on a thread of its own. */
     static final ShareClient SHARE_CLIENT = new ShareClient(SHARED);
+    /** Takes the map the site's bots draw ({@code bots-map}), on a thread of its own. */
+    static final ShareClient BOTS_MAP = ShareClient.forSite(SHARED.resolveSibling("shared-site"));
     /** How often what's shared is looked at again: the markers and the map folder handed over. */
     private static final int SHARE_CHECK_TICKS = 5 * 20;
     private int shareTicks = SHARE_CHECK_TICKS - 20;

@@ -55,6 +55,9 @@ import java.util.regex.Pattern;
  * to is kept for that ({@code markers-local.tsv}), by its block: renamed or moved to another set
  * here, it's the same one.
  * <p>
+ * The site answers like a second PC too, with the map its own bots draw as they fly ({@link #forSite}):
+ * only the map then, kept in a folder of its own.
+ * <p>
  * Runs on a thread of its own; {@link #update} and {@link #stop} may be called from any thread.
  */
 public final class ShareClient {
@@ -109,7 +112,14 @@ public final class ShareClient {
                          Consumer<String> problem, Consumer<String> info, Consumer<String> log) {}
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
+    /** Two of these may have something for the same map: one at a time puts it in. */
+    private static final Object MERGING = new Object();
+    /** The site's routes answer as a second PC's do, under this. */
+    private static final String SITE_PATH = "/api/area-explorer/mod/share";
+
     private final Path root;
+    /** Takes from the site, not from a second PC. */
+    private final boolean site;
     private volatile Config config;
     private Thread thread;
     /** When each server's map list was last asked for. */
@@ -121,7 +131,17 @@ public final class ShareClient {
     private String lastProblem;
 
     public ShareClient(Path root) {
+        this(root, false);
+    }
+
+    private ShareClient(Path root, boolean site) {
         this.root = root;
+        this.site = site;
+    }
+
+    /** Takes the map the site's bots draw: its address and token stand for the other PC's and the secret. */
+    public static ShareClient forSite(Path root) {
+        return new ShareClient(root, true);
     }
 
     /** Starts, or carries on with this config: a new server or address is taken up right away. */
@@ -135,7 +155,7 @@ public final class ShareClient {
         if (next.server() != null) lastServer = next.server();
         config = next;
         if (thread == null || !thread.isAlive()) {
-            thread = new Thread(this::run, "OnFocus sharing");
+            thread = new Thread(this::run, site ? "OnFocus bots' map" : "OnFocus sharing");
             thread.setDaemon(true);
             thread.start();
         } else if (previous == null || changed(previous, next)) {
@@ -211,7 +231,7 @@ public final class ShareClient {
         }
         if (current.server() != null) {
             if (current.map() != null) ShareFiles.rememberMap(root, current.server(), current.map());
-            pause = Math.max(pause, takeMarkers(current));
+            if (!site) pause = Math.max(pause, takeMarkers(current));
         }
         for (String server : servers) {
             if (stale(current)) return 0;
@@ -519,7 +539,7 @@ public final class ShareClient {
                 toldOn = server;
                 say(current, took + "; more come as the other PC explores. They go into Xaero's map once you're off the server (the main menu will do), and show from the next join.");
             } else {
-                current.log().accept(took.replace("(highlight)", "").replace("(default)", "") + ".");
+                current.log().accept(worded(took).replace("(highlight)", "").replace("(default)", "") + ".");
             }
         }
         if (got < due.size()) return stale(current) ? RETRY_MS : MORE_MS;
@@ -557,8 +577,14 @@ public final class ShareClient {
         return r.get(0).getAsString() + " " + r.get(1).getAsInt() + " " + r.get(2).getAsInt();
     }
 
-    /** Merges the downloaded regions into Xaero's map of the server, and drops the textures Xaero has of them so it draws them again. */
     private void applyRegions(Config current, String server) {
+        synchronized (MERGING) {
+            mergeRegions(current, server);
+        }
+    }
+
+    /** Merges the downloaded regions into Xaero's map of the server, and drops the textures Xaero has of them so it draws them again. */
+    private void mergeRegions(Config current, String server) {
         MapWorld map = ShareFiles.readMap(root, server);
         if (map == null) return;
         Path folder = ShareFiles.serverFolder(root, server);
@@ -673,8 +699,10 @@ public final class ShareClient {
     // ---- HTTP ----
 
     private HttpRequest request(Config current, String path, String server) {
-        String address = current.address().replaceFirst("^https?://", "").replaceAll("/+$", "");
-        return HttpRequest.newBuilder(URI.create("http://" + address + path + "?server=" + URLEncoder.encode(server, StandardCharsets.UTF_8)))
+        String address = current.address().replaceAll("/+$", "");
+        // The site's is as it's set (https, usually); the other PC speaks plain HTTP
+        String base = site ? address + SITE_PATH : "http://" + address.replaceFirst("^https?://", "");
+        return HttpRequest.newBuilder(URI.create(base + path + "?server=" + URLEncoder.encode(server, StandardCharsets.UTF_8)))
             .timeout(TIMEOUT)
             .header("Authorization", "Bearer " + current.secret())
             .GET()
@@ -706,7 +734,7 @@ public final class ShareClient {
         try {
             return http.send(request(current, path, server), HttpResponse.BodyHandlers.ofString());
         } catch (IllegalArgumentException e) {
-            report(current, "take-from isn't a valid address: " + current.address());
+            report(current, (site ? "site-url" : "take-from") + " isn't a valid address: " + current.address());
             return null;
         } catch (IOException e) {
             report(current, "can't reach the other PC at " + current.address() + " (" + e.getClass().getSimpleName() + "), trying again in a bit");
@@ -715,19 +743,25 @@ public final class ShareClient {
     }
 
     private long failed(Config current, int code) {
-        if (code == 401) report(current, "the other PC didn't take the share-secret - it has to be the same on both");
+        if (site && code == 401) report(current, "the site didn't take the site-token");
+        else if (site && code == 404) report(current, "the site has no map of its bots yet: it has to be updated");
+        else if (code == 401) report(current, "the other PC didn't take the share-secret - it has to be the same on both");
         else report(current, "the other PC answered " + code + ", trying again in a bit");
         return RETRY_MS;
     }
 
     private void say(Config current, String message) {
-        current.info().accept(message);
+        current.info().accept(worded(message));
     }
 
     /** A new kind of problem is said once, not every round. */
     private void report(Config current, String message) {
         if (message.equals(lastProblem)) return;
         lastProblem = message;
-        current.problem().accept(message);
+        current.problem().accept(worded(message));
+    }
+
+    private String worded(String message) {
+        return !site ? message : message.replace("the other PC explores", "they explore").replace("the other PC", "the site's bots").replace("onfocus/shared)", "onfocus/shared-site)");
     }
 }

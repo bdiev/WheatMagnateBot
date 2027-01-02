@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" href="/items/Wheat.png">
     <link rel="apple-touch-icon" href="/items/Wheat.png">
     <script src="/theme-init.js?v=136"></script>
-  <link rel="stylesheet" href="/styles.css?v=398">
+  <link rel="stylesheet" href="/styles.css?v=399">
     <script src="/pwa-update.js" defer></script>
     <script src="/page-transitions.js?v=1" defer></script>
   </head>
@@ -122,6 +122,7 @@
               <button class="tab-button" type="button" data-tab="server" role="menuitem">Server Stats</button>
               <button class="tab-button" type="button" data-tab="players" role="menuitem">Player Stats</button>
               <button class="tab-button" type="button" data-tab="area-explorer" role="menuitem">Area Explorer</button>
+              <button class="tab-button admin-only" type="button" data-tab="vandora" role="menuitem" hidden>Vandora</button>
               <a class="tab-button requests-nav-link admin-only" href="/request" role="menuitem" hidden>Requests <span id="requestsBadge" class="notification-badge" hidden>0</span></a>
               <button class="tab-button" type="button" data-tab="settings" role="menuitem">Settings</button>
               <button class="tab-button notification-nav-button admin-only" type="button" data-tab="notifications" role="menuitem" hidden>Notifications <span id="notificationBadge" class="notification-badge" hidden>0</span></button>
@@ -2080,6 +2081,52 @@
         </section>
       </section>
 
+      <section id="tab-vandora" class="tab-panel admin-only" data-panel="vandora" hidden>
+        <section class="vandora-layout">
+          <section class="panel vandora-scan-panel">
+            <div class="panel-head"><div>
+              <h2 class="heading-icon" style="--heading-icon: url('/items/Lodestone.png')">Scan a Place</h2>
+              <p>Private: only administrators see the map and the finds.</p>
+            </div></div>
+            <form id="vandoraForm" class="vandora-form" novalidate>
+              <label>X<input id="vandoraX" type="number" inputmode="numeric" step="1" placeholder="0" autocomplete="off"></label>
+              <label>Z<input id="vandoraZ" type="number" inputmode="numeric" step="1" placeholder="0" autocomplete="off"></label>
+              <label>Radius, blocks<input id="vandoraRadius" type="number" inputmode="numeric" step="1" min="16" max="10000" value="500" autocomplete="off"></label>
+              <label>Bot<select id="vandoraBot"></select></label>
+              <button id="vandoraStart" class="trader-primary-button" type="submit" data-vandora-action="start">Scan</button>
+            </form>
+            <p id="vandoraMessage" class="vandora-message" role="status"></p>
+            <div id="vandoraState" class="vandora-state" data-state="idle">
+              <div class="vandora-state-main"><i aria-hidden="true"></i><div><strong id="vandoraStateTitle">-</strong><small id="vandoraStateText"></small></div></div>
+              <div class="vandora-state-actions">
+                <button id="vandoraPause" class="ghost-button" type="button" data-vandora-action="pause" hidden>Pause</button>
+                <button id="vandoraStop" class="ghost-button" type="button" data-vandora-action="stop" hidden>Stop</button>
+              </div>
+              <div class="vandora-progress"><progress id="vandoraProgress" max="100" value="0" aria-label="How much of the area is scanned" hidden></progress><span id="vandoraPercent"></span></div>
+            </div>
+          </section>
+          <section class="panel vandora-map-panel">
+            <div class="area-explorer-map-wrap">
+              <canvas id="vandoraMap" class="area-explorer-map" tabindex="0" aria-label="Map of the place: drag to move, wheel or pinch to zoom, tap a point to find it in the list"></canvas>
+              <div class="area-explorer-map-legend" aria-hidden="true"><span class="legend-base">Base</span><span class="legend-marker">Marker</span><span class="legend-item">Loot</span><span class="legend-sign">Sign</span><span class="legend-player">Bot</span></div>
+              <div class="area-explorer-map-buttons" role="group" aria-label="Map view">
+                <button id="vandoraZoomIn" class="area-explorer-map-button" type="button" aria-label="Zoom in" title="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button id="vandoraZoomOut" class="area-explorer-map-button" type="button" aria-label="Zoom out" title="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+                <button id="vandoraWhole" class="area-explorer-map-button" type="button" aria-label="Show the whole area" title="Show the whole area"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1"/><path d="M12 9v6M9 12h6"/></svg></button>
+              </div>
+              <span id="vandoraCoords" class="vandora-coords" aria-hidden="true"></span>
+            </div>
+          </section>
+          <section class="panel vandora-finds-panel">
+            <div class="panel-head"><div><h2 class="heading-icon" style="--heading-icon: url('/items/Chest.png')">Found There</h2></div>
+              <button id="vandoraErase" class="ghost-button" type="button" data-vandora-action="erase" hidden>Erase all</button></div>
+            <div id="vandoraKinds" class="chart-controls vandora-kinds" role="group" aria-label="Kind of find"></div>
+            <div class="area-explorer-finds-wrap"><ul id="vandoraFinds" class="area-explorer-finds"></ul></div>
+            <button id="vandoraMore" class="ghost-button vandora-more" type="button" hidden>Show more</button>
+          </section>
+        </section>
+      </section>
+
       <section id="tab-child-ai" class="tab-panel admin-only" data-panel="child-ai" hidden>
         <section class="panel child-ai-overview">
           <div class="panel-head"><div><h2 class="heading-icon" style="--heading-icon: url('/items/Enchanted_Book.png')">Child AI</h2><p>Learning, memory and generation health.</p></div><button id="childAiRefresh" class="ghost-button" type="button">Refresh</button></div>
@@ -2414,6 +2461,7 @@
     <script src="/player-accent.js?v=3" defer></script>
     <script src="/vendor/skinview3d/skinview3d.bundle.js?v=3.4.1" defer></script>
     <script src="/minecraft-skin-viewer.js?v=6" defer></script>
-    <script src="/app.js?v=468" defer></script>
+    <script src="/vandora.js?v=1" defer></script>
+    <script src="/app.js?v=469" defer></script>
   </body>
 </html>

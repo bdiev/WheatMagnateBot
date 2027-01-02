@@ -23,6 +23,8 @@ const {
 } = require('../area-explorer');
 
 const migrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '067_area_explorer.sql'), 'utf8');
+const botTokensSql = `CREATE TABLE bot_accounts (id UUID PRIMARY KEY);
+  ${fs.readFileSync(path.join(__dirname, '..', 'migrations', '111_area_explorer_bot_tokens.sql'), 'utf8')}`;
 const markersMigrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '070_area_explorer_markers.sql'), 'utf8');
 const statusYMigrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '071_area_explorer_status_y.sql'), 'utf8');
 const samePetMigrationSql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '078_area_explorer_same_pet.sql'), 'utf8');
@@ -121,8 +123,21 @@ function testStatusOnline() {
   assert.equal(publicStatus({ ...row, phase: 'MENU' }, NOW).online, false, 'a game in its main menu runs nothing');
 }
 
-async function testIngestAndQueries() {
+/** An empty database, with the bots' accounts the tokens belong to. */
+async function database() {
   const db = new PGlite();
+  const exec = db.exec.bind(db);
+  // The bots' tokens came with migration 111: every test here reads them
+  db.exec = async sql => {
+    const result = await exec(sql);
+    if (sql === migrationSql) await exec(botTokensSql);
+    return result;
+  };
+  return db;
+}
+
+async function testIngestAndQueries() {
+  const db = await database();
   try {
     await db.exec(migrationSql);
     await db.exec(statusYMigrationSql);
@@ -290,7 +305,7 @@ async function testIngestAndQueries() {
 }
 
 async function testMarkers() {
-  const db = new PGlite();
+  const db = await database();
   try {
     await db.exec(migrationSql);
     // A database from before markers: their kind is added to the check
@@ -444,7 +459,7 @@ function testEventNormalization() {
 
 /** However many finds there are, the map gets every one of them as a point. */
 async function testMapCrowds() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '072_area_explorer_picked_up.sql', '077_area_explorer_finds_xz.sql', '089_area_explorer_marker_color.sql']) {
       await db.exec(fs.readFileSync(path.join(__dirname, '../migrations', file), 'utf8'));
@@ -464,7 +479,7 @@ async function testMapCrowds() {
 }
 
 async function testCommands() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
       '072_area_explorer_yaw.sql', '073_area_explorer_events.sql', '074_area_explorer_coverage.sql', '076_area_explorer_commands.sql',
@@ -553,7 +568,7 @@ async function testCommands() {
 }
 
 async function testWaypoints() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
       '072_area_explorer_yaw.sql', '073_area_explorer_events.sql', '074_area_explorer_coverage.sql', '076_area_explorer_commands.sql',
@@ -638,7 +653,7 @@ async function testWaypoints() {
 }
 
 async function testRemovalSync() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
       '072_area_explorer_yaw.sql', '073_area_explorer_events.sql', '074_area_explorer_coverage.sql', '076_area_explorer_commands.sql',
@@ -724,7 +739,7 @@ async function testCleanNames() {
   assert.equal(normalizeFind({ kind: 'ITEM', x: 1, y: 2, z: 3, foundAt: NOW, name: 'Golden Apple §f(§f§f)', count: 2 }, NOW).name, 'Golden Apple');
 
   // Finds stored before: cleaned by the migration, and one that's the same as a clean find dropped
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '072_area_explorer_picked_up.sql', '089_area_explorer_marker_color.sql']) {
       await db.exec(fs.readFileSync(path.join(__dirname, '../migrations', file), 'utf8'));
@@ -758,7 +773,7 @@ async function testCleanNames() {
   }
 
   // Placed shulker boxes' markers from before take the new name; one already in under it keeps the old one's removal
-  const shulkers = new PGlite();
+  const shulkers = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '072_area_explorer_picked_up.sql', '089_area_explorer_marker_color.sql']) {
       await shulkers.exec(fs.readFileSync(path.join(__dirname, '../migrations', file), 'utf8'));
@@ -793,7 +808,7 @@ async function testCoverage() {
   assert.equal(normalizeCoverage({ ...grid, bits: Buffer.from([1]).toString('base64') }), null, 'the bits must fit the grid');
   assert.equal(normalizeCoverage({ ...grid, cols: 5000 }), null);
 
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
       '072_area_explorer_yaw.sql', '073_area_explorer_events.sql', '074_area_explorer_coverage.sql', '076_area_explorer_commands.sql',
@@ -828,7 +843,7 @@ async function testCoverage() {
 }
 
 async function testRunLog() {
-  const db = new PGlite();
+  const db = await database();
   try {
     await db.exec(migrationSql);
     await db.exec(statusYMigrationSql);
@@ -907,7 +922,7 @@ function testRunLogWiring() {
 }
 
 async function testPlayerSigns() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '072_area_explorer_picked_up.sql', '089_area_explorer_marker_color.sql']) {
       await db.exec(fs.readFileSync(path.join(__dirname, '../migrations', file), 'utf8'));
@@ -938,7 +953,7 @@ async function testPlayerSigns() {
 }
 
 async function testFavorites() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '072_area_explorer_picked_up.sql', '084_area_explorer_favorites.sql', '089_area_explorer_marker_color.sql']) {
       await db.exec(fs.readFileSync(path.join(__dirname, '../migrations', file), 'utf8'));
@@ -995,7 +1010,7 @@ async function testFavorites() {
 }
 
 async function testModFavorites() {
-  const db = new PGlite();
+  const db = await database();
   try {
     await db.exec(`CREATE TABLE site_users (id BIGINT PRIMARY KEY, role TEXT NOT NULL)`);
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
@@ -1071,7 +1086,7 @@ async function testModFavorites() {
 
 /** A mod that says the player was at a starred find takes its star off, and only administrators'. */
 async function testVisitedFavorites() {
-  const db = new PGlite();
+  const db = await database();
   try {
     await db.exec('CREATE TABLE site_users (id BIGINT PRIMARY KEY, role TEXT NOT NULL)');
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
@@ -1136,7 +1151,7 @@ async function testVisitedFavorites() {
 
 /** Administrators change what Highlights looks for and its order; everyone sees it; reset brings the built-in list back. */
 async function testHighlightsEditing() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '072_area_explorer_picked_up.sql', '084_area_explorer_favorites.sql',
       '089_area_explorer_marker_color.sql', '095_area_explorer_settings.sql']) {
@@ -1191,7 +1206,7 @@ async function testHighlightsEditing() {
 
 /** Migration 097 drops the igloo basement signs already stored and keeps every other sign. */
 async function testIglooSignMigration() {
-  const db = new PGlite();
+  const db = await database();
   try {
     await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/067_area_explorer.sql'), 'utf8'));
     const signs = [['igloo', '', '<----\n---->'], ['back', '<----\n---->', ''], ['written', 'Steve', '<----\n---->'], ['changed', '', '<----\nhome\n---->'], ['other', '', 'Hello']];
@@ -1209,7 +1224,7 @@ async function testIglooSignMigration() {
 
 /** Migration 098 drops the plain banners already stored and keeps the ones with a pattern. */
 async function testPlainBannerMigration() {
-  const db = new PGlite();
+  const db = await database();
   try {
     await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/067_area_explorer.sql'), 'utf8'));
     await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/070_area_explorer_markers.sql'), 'utf8'));
@@ -1228,7 +1243,7 @@ async function testPlainBannerMigration() {
 
 /** A run's timeline: its last start, then its events and finds since - one mod's only. */
 async function testRunTimeline() {
-  const db = new PGlite();
+  const db = await database();
   try {
     for (const file of ['067_area_explorer.sql', '070_area_explorer_markers.sql', '071_area_explorer_status_y.sql', '072_area_explorer_picked_up.sql',
       '073_area_explorer_events.sql', '084_area_explorer_favorites.sql', '089_area_explorer_marker_color.sql', '096_area_explorer_run_timeline.sql']) {

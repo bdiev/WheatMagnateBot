@@ -6,6 +6,10 @@
  * back to where it took off and lands there. The site sees it as one more mod
  * of OnFocus' Area Explorer: the same commands, live run, log, finds and map.
  *
+ * A scan asked for in Vandora is a run like any other, but private: its place,
+ * its map and its finds go to Vandora's own tables only. To everybody else the
+ * bot is idle meanwhile.
+ *
  * A run lives through everything but its end: a lost connection, a server
  * restart, a redeploy. What is flown over is saved, and the bot goes on from
  * the air where it was.
@@ -17,6 +21,8 @@ const { createElytraFlight } = require('../elytraFlight');
 const { CoveragePlanner } = require('./planner');
 const { createFinds } = require('./finds');
 const { createMap } = require('./map');
+const { createXaeroMap } = require('./xaero');
+const { serverKey } = require('../../site/xaero-files');
 
 const AREA_EXPLORER_ROLE = 'area_explorer';
 const MAX_SIDE = 8192;
@@ -35,6 +41,8 @@ const CALM_MS = 20 * 60_000;
 const WORN_OUT = 15;
 const REPORT_MS = 1_000;
 const IDLE_REPORT_MS = 4_000;
+const SCAN_ASK_MS = 4_000;
+const DIMENSION_OF_SCANS = 'overworld';
 const COVERAGE_MS = 10_000;
 const MAP_MS = 8_000;
 const SAVE_MS = 20_000;
@@ -47,18 +55,20 @@ const MIN_SWEEP_SPEED = 25;
 const HAZARD = /lava|water|fire|magma|cactus|campfire|powder_snow|sweet_berry|wither_rose|cobweb|pointed_dripstone|portal|bubble|farmland|turtle_egg|sculk|pressure_plate|tripwire|slime|honey|dragon_egg/;
 
 const wait = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); });
-const bareServer = name => String(name || '').toLowerCase().replace(/:25565$/, '');
 // play.server.org and server.org are one server
-const serverFamily = name => bareServer(name).split(':')[0].split('.').slice(-2).join('.');
+const serverFamily = name => serverKey(name).split(':')[0];
 
 function createAreaExplorer({
   account, link, log = () => {}, onChange = () => {},
   enterGame = async () => {}, leaveGame = async () => {}, reconnectLater = () => {}, isEnabled = () => true,
+  // Before the first take-off, on the ground: what else the bot does is put away
+  prepare = async () => {},
   flightOptions = {}
 }) {
   let bot = null;
   let flight = null;
   let map = null;
+  let xaero = null;
   let finds = null;
   let planner = null;
   let run = null;
@@ -83,6 +93,13 @@ function createAreaExplorer({
   let scanning = false;
   const outFinds = [];
   const outEvents = [];
+  // Private ones, and how the last private run ended, till it is written down
+  const scanFinds = [];
+  let scanEnd = null;
+  // The bot that is on its way out already: one trouble is one leave
+  let escaping = null;
+  let finishing = null;
+  let lastAsked = 0;
   const outUpdates = new Map();
   const handled = new Map();
   let reporting = false;
@@ -123,6 +140,11 @@ function createAreaExplorer({
   }
 
   function note(type, message, level = 'info', at = bot?.entity?.position) {
+    if (run?.private) {
+      run.said = message;
+      if (type !== 'phase') log(`[AreaExplorer] Private scan: ${type}.`, level === 'success' ? 'info' : level);
+      return;
+    }
     outEvents.push({
       id: crypto.randomUUID(), at: Date.now(), type, level, message, player: account().username,
       ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) } : {})
@@ -144,18 +166,40 @@ function createAreaExplorer({
   async function take(command) {
     const known = handled.get(command.id);
     if (known) { outUpdates.set(command.id, { id: command.id, ...known }); return; }
-    const refuse = reason => { commandState(command.id, 'rejected', reason); note('warning', `Cannot explore: ${reason}`, 'warn'); };
+    const refuse = reason => { commandState(command.id, 'rejected', reason); if (!run?.private) note('warning', `Cannot explore: ${reason}`, 'warn'); };
     if (!['EXPLORE', 'RESCAN'].includes(command.kind)) { refuse('a bot cannot do this.'); return; }
     if (serverFamily(command.server) !== serverFamily(serverName())) { refuse(`this bot plays on ${serverName()}.`); return; }
     if (inGame() && bot.game.dimension !== command.dimension) { refuse(`the bot is in ${bot.game.dimension}, not in ${command.dimension}.`); return; }
+    if (run?.private) { refuse('the bot is busy.'); return; }
     const area = { minCX: command.minCX, minCZ: command.minCZ, maxCX: command.maxCX, maxCZ: command.maxCZ };
     if (area.maxCX - area.minCX >= MAX_SIDE || area.maxCZ - area.minCZ >= MAX_SIDE) { refuse('the area is too big.'); return; }
     commandState(command.id, 'accepted');
+    if (run?.commandId) commandState(run.commandId, 'stopped', 'Another area was sent');
+    await begin({ commandId: command.id, kind: command.kind, server: command.server, dimension: command.dimension, area, by: command.by || '' });
+  }
+
+  /** A scan asked for in Vandora. */
+  async function takeScan(request) {
+    const refuse = reason => link.vandora.saveScan(request.id, { state: 'rejected', message: reason });
+    if (run && !run.private) { await refuse('The bot is on an Area Explorer run: stop it first.'); return; }
+    if (inGame() && bot.game.dimension !== DIMENSION_OF_SCANS) { await refuse(`The bot is in ${bot.game.dimension}, not in the overworld.`); return; }
+    const chunk = block => Math.floor(block / 16);
+    const { id, x, z, radius, by } = request;
+    await link.vandora.saveScan(id, { state: 'running', message: 'Getting ready.' });
+    scanEnd = null;
+    await begin({
+      scanId: id, private: true, kind: 'RESCAN', server: serverName(), dimension: DIMENSION_OF_SCANS, by,
+      area: { minCX: chunk(x - radius), minCZ: chunk(z - radius), maxCX: chunk(x + radius), maxCZ: chunk(z + radius) }
+    });
+  }
+
+  async function begin(wanted) {
     const before = run;
-    if (before?.commandId) commandState(before.commandId, 'stopped', 'Another area was sent');
+    const { area } = wanted;
     run = {
-      commandId: command.id, kind: command.kind, server: command.server, dimension: command.dimension, area, by: command.by || '',
-      startedAt: Date.now(), home: before?.home || null, leaveAfter: before ? before.leaveAfter : !inGame(), paused: false, ending: null, troubles: 0
+      ...wanted, startedAt: Date.now(), home: before?.home || null, start: before?.start || null, startedFlying: Boolean(before?.startedFlying && flight?.isFlying()),
+      // A bot that was off goes off again after; one that is only reconnecting stays
+      leaveAfter: before ? before.leaveAfter : !inGame() && !isEnabled(), paused: false, ending: null, troubles: 0
     };
     planner = null;
     finds = null;
@@ -163,7 +207,7 @@ function createAreaExplorer({
     pace = [];
     lastError = null;
     sweepSpeed = Infinity;
-    note('start', `${command.kind === 'RESCAN' ? 'Rescanning' : 'Exploring'} ${sizeOf(area)} at X ${area.minCX * 16}..${area.maxCX * 16 + 15}, Z ${area.minCZ * 16}..${area.maxCZ * 16 + 15}${run.by ? `, sent by ${run.by}` : ''}.`);
+    note('start', `${run.kind === 'RESCAN' ? 'Rescanning' : 'Exploring'} ${sizeOf(area)} at X ${area.minCX * 16}..${area.maxCX * 16 + 15}, Z ${area.minCZ * 16}..${area.maxCZ * 16 + 15}${run.by ? `, sent by ${run.by}` : ''}.`);
     await save();
     onChange(getStatus());
     if (inGame()) void fly();
@@ -184,19 +228,23 @@ function createAreaExplorer({
   /** The end of the run, on the ground or off the server. */
   async function end(state, message, level) {
     const ended = run;
-    if (!ended) return;
+    if (!ended || finishing === ended) return;
+    finishing = ended;
     session += 1;
     mode = 'idle';
     leg = target = null;
     flight?.stop();
+    if (!(await walkBack(ended))) { finishing = null; return; }
     commandState(ended.commandId, state, state === 'completed' ? '' : message);
     note(state === 'completed' ? 'finish' : 'stop', message, level || (state === 'completed' ? 'success' : 'warn'));
     await drainScans();
+    if (ended.private) scanEnd = { id: ended.scanId, state, message, progress: { percent: planner ? planner.percent : 0, phase: null, paused: false } };
     run = null;
     planner = null;
     await sendMap(true).catch(() => {});
     await save();
     await report({ force: true });
+    await keepScan({ force: true });
     onChange(getStatus());
     if (ended.leaveAfter && inGame()) await leaveGame();
   }
@@ -207,7 +255,9 @@ function createAreaExplorer({
     run.ending = { state, message, level };
     run.paused = false;
     leg = null;
-    if (!inGame()) { if (!isEnabled() || state !== 'completed') void end(state, message, level); return; }
+    // Off the server above the area: it comes back into the air up there, and flies home first
+    const aloft = run.startedFlying && !run.landed;
+    if (!inGame()) { if (!isEnabled() || (state !== 'completed' && !aloft)) void end(state, message, level); else void save(); return; }
     if (!flight?.isActive() || (!flight.isFlying() && bot.entity.onGround)) { void end(state, message, level); return; }
     setMode('return');
     void save();
@@ -215,7 +265,8 @@ function createAreaExplorer({
 
   /** Away from danger: off the server for a while, then on with the run. */
   function escape(type, message) {
-    if (!run || !inGame()) return;
+    if (!run || !inGame() || escaping === bot) return;
+    escaping = bot;
     if (Date.now() - (run.troubleAt || 0) > CALM_MS) run.troubles = 0;
     const seconds = LEAVE_SECONDS[Math.min(run.troubles || 0, LEAVE_SECONDS.length - 1)];
     run.troubles = (run.troubles || 0) + 1;
@@ -252,14 +303,28 @@ function createAreaExplorer({
         planner = fresh;
         if (planner.known) note('phase', `${planner.known} of ${planner.total} chunks are on the map already: skipping them.`);
       }
-      if (!run.ending && planner.finished) { wrapUp('completed', 'The whole area is on the map already.'); return; }
+      if (!run.ending && planner.finished) {
+        const message = 'The whole area is on the map already.';
+        if (!run.startedFlying || run.landed) { wrapUp('completed', message); return; }
+        // It went off the server with the last of the area seen: home is still to come
+        run.ending = { state: 'completed', message };
+        run.paused = false;
+      }
       map = createMap({ registry: current.registry, dimension: run.dimension });
-      map.scope = { server: run.server, dimension: run.dimension };
+      map.scope = { server: run.server, dimension: run.dimension, private: Boolean(run.private) };
+      // Xaero draws the nether cave by cave: from above it would be all roof
+      xaero = run.private || run.dimension === 'the_nether' ? null : createXaeroMap({ registry: current.registry });
+      // Bound to this run: what comes late must not go where another run's goes
+      const mine = run;
+      const store = mine.private ? link.vandora : link;
       finds ||= createFinds({
-        bot: current, dimension: run.dimension, seen: run.finds || {},
-        emit: find => { outFinds.push(find); },
-        report: (message, at) => note('note', message, 'success', at),
-        baseInfo: (x, z, spacing) => link.baseInfo(run.server, run.dimension, x, z, spacing)
+        bot: current, dimension: mine.dimension, seen: mine.finds || {},
+        emit: find => {
+          if (!mine.private) outFinds.push(find);
+          else if (inside(mine.area, Math.floor(find.x / 16), Math.floor(find.z / 16))) scanFinds.push(find);
+        },
+        report: (message, at) => { if (!mine.private || run === mine) note('note', message, 'success', at); },
+        baseInfo: (x, z, spacing) => store.baseInfo(mine.server, mine.dimension, x, z, spacing)
       });
 
       if (!flight.elytraRemaining() && !(await flight.swapElytra().catch(() => false))) {
@@ -270,6 +335,11 @@ function createAreaExplorer({
       const grounded = current.entity.onGround || current.entity.isInWater;
       if (grounded && run.ending) { const { state, message, level } = run.ending; await end(state, message, level); return; }
       if (grounded) {
+        if (!run.startedFlying) {
+          run.start ||= { x: current.entity.position.x, y: current.entity.position.y, z: current.entity.position.z, yaw: current.entity.yaw, pitch: current.entity.pitch };
+          await Promise.race([Promise.resolve(prepare(current)).catch(error => log(`[AreaExplorer] Before the flight: ${error.message}`, 'warn')), wait(30_000)]);
+          if (stale()) return;
+        }
         if (!(await underOpenSky(current, stale))) {
           if (!stale()) await end('rejected', 'There is no open sky to take off into nearby: put the bot outside.');
           return;
@@ -278,6 +348,7 @@ function createAreaExplorer({
       }
       if (run.startedFlying) note('rejoin', 'Carrying on with the run.');
       run.startedFlying = true;
+      run.landed = false;
       for (const { chunkX, chunkZ, column } of current.world.getColumns()) loaded(Number(chunkX), Number(chunkZ), column);
       setMode(run.ending ? 'return' : 'sweep');
       groundedSince = Date.now();
@@ -293,6 +364,7 @@ function createAreaExplorer({
     }
   }
 
+  const inside = (area, cx, cz) => cx >= area.minCX && cx <= area.maxCX && cz >= area.minCZ && cz <= area.maxCZ;
   const spot = at => ({ x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) });
 
   /** What one would land on in a column: { y, name, safe } with y the height to stand at; null when not loaded. */
@@ -320,6 +392,56 @@ function createAreaExplorer({
     }
   }
 
+  /** On foot, and nothing broken or built on the way. */
+  function walking(current) {
+    const { pathfinder, Movements } = require('mineflayer-pathfinder');
+    if (!current.pathfinder) current.loadPlugin(pathfinder);
+    const movements = new Movements(current);
+    movements.canDig = false;
+    movements.allow1by1towers = false;
+    movements.scafoldingBlocks = [];
+    return movements;
+  }
+
+  /**
+   * Back to the very spot the bot stood on before it walked out to take off: its
+   * farm may be there. False when it went off the server on the way: then the run
+   * is kept, and the bot walks on when it is back.
+   */
+  async function walkBack(ended) {
+    const current = bot;
+    const { start } = ended;
+    const off = () => Math.hypot(current.entity.position.x - start.x, current.entity.position.z - start.z) + Math.abs(current.entity.position.y - start.y);
+    if (!start || !inGame()) return true;
+    const standing = () => current.entity?.onGround || current.entity?.isInWater;
+    // Just landed: the game's own physics take over within a tick or two
+    for (let i = 0; i < 30 && bot === current && current.entity && !standing() && ended.landed; i += 1) await wait(100);
+    if (bot !== current || !current.entity) return false;
+    if (!standing() || off() < 0.4) return true;
+    if (off() < 96) {
+      const { goals } = require('mineflayer-pathfinder');
+      const movements = walking(current);
+      current.pathfinder.setMovements(movements);
+      await Promise.race([current.pathfinder.goto(new goals.GoalBlock(Math.floor(start.x), Math.floor(start.y + 0.01), Math.floor(start.z))).catch(() => {}), wait(60_000)]);
+      if (bot !== current || !current.entity) return false;
+      current.pathfinder.setGoal(null);
+      // The last half block, to the same place within it
+      for (let i = 0; i < 20 && bot === current && off() > 0.15 && off() < 2; i += 1) {
+        await current.lookAt(current.entity.position.offset(start.x - current.entity.position.x, current.entity.height || 1.62, start.z - current.entity.position.z), true).catch(() => {});
+        current.setControlState('sneak', true);
+        current.setControlState('forward', true);
+        await wait(60);
+        current.setControlState('forward', false);
+        await wait(60);
+      }
+      if (bot !== current || !current.entity) return false;
+      current.setControlState('sneak', false);
+      await current.look(start.yaw, start.pitch, true).catch(() => {});
+    }
+    if (off() > 1) note('warning', 'Landed, but could not get back to the spot it stood on before.', 'warn');
+    return true;
+  }
+
   /** Where the sky is open above the bot; walks out of a house or a tree if it must. */
   async function underOpenSky(current, stale) {
     const open = () => {
@@ -328,12 +450,8 @@ function createAreaExplorer({
         >= flight.collision.maxY() + 1 - current.entity.position.y && top;
     };
     if (open()) return true;
-    const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
-    if (!current.pathfinder) current.loadPlugin(pathfinder);
-    const movements = new Movements(current);
-    movements.canDig = false;
-    movements.allow1by1towers = false;
-    movements.scafoldingBlocks = [];
+    const { goals } = require('mineflayer-pathfinder');
+    const movements = walking(current);
     const feet = current.entity.position;
     const spots = [];
     for (const column of columnsAround(spot(feet), 32)) {
@@ -487,6 +605,7 @@ function createAreaExplorer({
     const ending = run?.ending;
     flight?.stop();
     note('phase', 'Landed.');
+    if (run) run.landed = true;
     if (run && ending) { await end(ending.state, ending.message, ending.level); return; }
     mode = 'idle';
   }
@@ -513,6 +632,8 @@ function createAreaExplorer({
 
   function loaded(cx, cz, column) {
     if (!run || !planner || !column) return;
+    // On the way to a place far off: of no interest to whoever asked for the place
+    if (run.private && !inside(run.area, cx, cz)) return;
     planner.mark(cx, cz);
     queue.push({ cx, cz, column });
     if (!scanning) { scanning = true; setImmediate(scanSome); }
@@ -525,6 +646,7 @@ function createAreaExplorer({
       const { cx, cz, column } = queue.shift();
       try {
         map?.drawChunk(cx, cz, column);
+        xaero?.drawChunk(cx, cz, column);
         finds?.scanChunk(cx, cz, column);
       } catch (error) { lastError = `Chunk ${cx}, ${cz}: ${error.message}`; }
     }
@@ -537,9 +659,13 @@ function createAreaExplorer({
   async function sendMap(force = false) {
     if (!map || !run && !force) return;
     if (mapping) { await mapping.catch(() => {}); if (!force) return; }
-    const { server } = map.scope;
+    const { server, dimension } = map.scope;
+    const store = map.scope.private ? link.vandora : link;
     lastMap = Date.now();
-    mapping = map.flush((layer, x, z, png) => link.putRegion(server, layer, x, z, png));
+    mapping = (async () => {
+      await map.flush((layer, x, z, png) => store.putRegion(server, layer, x, z, png));
+      await xaero?.flush((x, z, packed) => link.putXaero(server, dimension, x, z, packed), { force });
+    })();
     try { await mapping; } finally { mapping = null; }
   }
 
@@ -549,7 +675,7 @@ function createAreaExplorer({
     if (!run) return inGame() ? 'IDLE' : 'MENU';
     if (!inGame()) return 'MENU';
     if (!planner || mode === 'prepare') return 'SCAN';
-    if (mode === 'return' || mode === 'land' || mode === 'landed') return 'HOME';
+    if (finishing === run || mode === 'return' || mode === 'land' || mode === 'landed') return 'HOME';
     return planner.pass > 0 ? 'CLEANUP' : 'SWEEP';
   }
 
@@ -565,6 +691,8 @@ function createAreaExplorer({
   }
 
   function statusReport() {
+    // Nobody is told where a bot with no run stands: it may be somebody's base
+    if (!run || run.private) return { player: account().username, phase: inGame() ? 'IDLE' : 'MENU', mode: 'Strips', paused: false };
     const at = bot?.entity?.position;
     const body = {
       player: account().username, phase: phase(), mode: run?.kind === 'RESCAN' ? 'Rescan' : 'Strips', paused: Boolean(run?.paused),
@@ -595,10 +723,10 @@ function createAreaExplorer({
     const sentEvents = outEvents.splice(0, 200);
     const updates = [...outUpdates.values()];
     // Off the server in the middle of a run, a mod says nothing: its timeline shows it
-    const silent = run?.startedFlying && !inGame() && isEnabled() && Date.now() - offSince < SILENT_MS;
+    const silent = run?.startedFlying && !run.private && !inGame() && isEnabled() && Date.now() - offSince < SILENT_MS;
     try {
       const answer = await link.report({
-        server: run?.server || serverName(), dimension: run?.dimension || bot?.game?.dimension || 'overworld',
+        server: run?.server || serverName(), dimension: (!run?.private && run?.dimension) || bot?.game?.dimension || 'overworld',
         finds: sentFinds, events: sentEvents, commandUpdates: updates, ...(silent ? {} : { status: statusReport() })
       });
       for (const update of updates) {
@@ -611,6 +739,49 @@ function createAreaExplorer({
       if (lastError !== error.message) log(`[AreaExplorer] Could not report to the site: ${error.message}`, 'warn');
       lastError = error.message;
     } finally { reporting = false; }
+  }
+
+  /** To Vandora: what was found, how it goes, and whether something else is asked for. */
+  async function reportScan({ force = false } = {}) {
+    if (!link.vandora) return;
+    const found = scanFinds.splice(0, 500);
+    try {
+      if (found.length) await link.vandora.putFinds(run?.server || serverName(), DIMENSION_OF_SCANS, found);
+    } catch (error) { scanFinds.unshift(...found); throw error; }
+    if (run?.private) {
+      const at = bot?.entity?.position;
+      await link.vandora.saveScan(run.scanId, {
+        state: 'running', message: run.said || '',
+        progress: {
+          phase: phase(), paused: Boolean(run.paused), percent: planner ? planner.percent : 0, etaSeconds: eta(), online: inGame(),
+          ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) } : {}), ...(finds ? { finds: { ...finds.counts } } : {})
+        }
+      });
+    } else if (scanEnd) {
+      const ended = scanEnd;
+      await link.vandora.saveScan(ended.id, ended);
+      if (scanEnd === ended) scanEnd = null;
+    }
+    if (force || Date.now() - lastAsked < SCAN_ASK_MS) return;
+    lastAsked = Date.now();
+    const request = await link.vandora.scanRequest();
+    if (request) await takeScan(request);
+  }
+
+  let scanReporting = false;
+  let scanTrouble = null;
+  async function keepScan(options) {
+    if (scanReporting && !options?.force) return;
+    scanReporting = true;
+    try {
+      await reportScan(options);
+      scanTrouble = null;
+    } catch (error) {
+      // Once for as long as it lasts, and without the query: that names the place
+      const trouble = error.code || 'database error';
+      if (trouble !== scanTrouble) log(`[AreaExplorer] Could not reach the private scans: ${trouble}`, 'warn');
+      scanTrouble = trouble;
+    } finally { scanReporting = false; }
   }
 
   let beat = 0;
@@ -634,7 +805,10 @@ function createAreaExplorer({
       if (flight?.isFlying() || mode !== 'sweep') groundedSince = now;
       else if (run && now - groundedSince > TAKEOFF_MS) await end('stopped', 'The bot cannot take off from where it stands.', 'error');
     }
-    if (now - lastReport >= (run ? REPORT_MS : IDLE_REPORT_MS) - 50) await report();
+    if (now - lastReport >= (run ? REPORT_MS : IDLE_REPORT_MS) - 50) {
+      await report();
+      await keepScan();
+    }
   }
 
   function checkElytra() {
@@ -663,7 +837,7 @@ function createAreaExplorer({
   }
 
   function onDeath() {
-    if (run) { note('death', 'The bot died.', 'error'); run.home = null; void end('stopped', 'The bot died.', 'error'); }
+    if (run) { note('death', 'The bot died.', 'error'); run.home = run.start = null; void end('stopped', 'The bot died.', 'error'); }
   }
 
   function onEntityStatus(packet) {
@@ -684,6 +858,7 @@ function createAreaExplorer({
     if (bot === next) return;
     detachBot();
     bot = next || null;
+    escaping = null;
   }
 
   function onSpawn(spawned = bot) {
@@ -741,6 +916,10 @@ function createAreaExplorer({
   }
 
   function getStatus() {
+    // The status is seen by others than the administrators
+    if (run?.private) {
+      return { enabled: true, running: Boolean(flight?.isActive()), paused: Boolean(run.paused), phase: 'PRIVATE', kind: null, area: null, percent: null, reach, lastError: null, flight: null, private: true };
+    }
     return {
       enabled: Boolean(run), running: Boolean(run && flight?.isActive()), paused: Boolean(run?.paused), phase: phase(),
       kind: run?.kind || null, area: run?.area || null, percent: run && planner ? Math.round(planner.percent * 10) / 10 : null,
@@ -749,18 +928,20 @@ function createAreaExplorer({
   }
 
   return {
+    /** Resolves once a run from before a restart is known. */
+    ready,
     attachBot, onSpawn, detachBot, pause, resume, stop, getStatus,
     isBusy: () => Boolean(run || flight?.isActive()),
     /** Players near, and the like: what would lock an idle bot out only sends a run off for a while. */
     escape: message => { if (!run || !flight?.isActive()) return false; escape('warning', message); return true; },
-    async flush() { if (run) await save(); await mapping?.catch(() => {}); await report({ force: true }); link.flushMap?.(); await link.flush?.(); },
+    async flush() { if (run) await save(); await mapping?.catch(() => {}); await report({ force: true }); await keepScan({ force: true }); link.flushMap?.(); await link.flush?.(); },
     dispose() {
       if (disposed) return;
       detachBot();
       disposed = true;
       clearInterval(timer);
     },
-    _take: take, _report: report
+    _take: take, _report: report, _scan: keepScan
   };
 }
 

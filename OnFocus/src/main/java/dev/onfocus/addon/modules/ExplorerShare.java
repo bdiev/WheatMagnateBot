@@ -48,12 +48,15 @@ final class ExplorerShare {
         String secret = explorer.shareSecret.get().trim();
         if (mode != AreaExplorer.ShareMode.Serve) AreaExplorer.SHARE_SERVER.stop();
         if (mode != AreaExplorer.ShareMode.Take) AreaExplorer.SHARE_CLIENT.stop();
-        if (mode == AreaExplorer.ShareMode.Off) return;
         if (secret.isEmpty() || mode == AreaExplorer.ShareMode.Take && explorer.takeFrom.get().isBlank()) {
             AreaExplorer.SHARE_SERVER.stop();
             AreaExplorer.SHARE_CLIENT.stop();
-            return;
+            mode = AreaExplorer.ShareMode.Off;
         }
+        String site = explorer.siteUrl.get().trim(), token = explorer.siteToken.get().trim();
+        boolean bots = explorer.botsMap.get() && !site.isEmpty() && !token.isEmpty() && FabricLoader.getInstance().isModLoaded("xaeroworldmap");
+        if (!bots) AreaExplorer.BOTS_MAP.stop();
+        if (mode == AreaExplorer.ShareMode.Off && !bots) return;
         FabricLoader loader = FabricLoader.getInstance();
         boolean minimap = loader.isModLoaded("xaerominimap") || loader.isModLoaded("xaerobetterpvp");
         var entry = mc.getCurrentServerEntry();
@@ -62,10 +65,7 @@ final class ExplorerShare {
         String server = entry != null && (mc.world != null && mc.player != null || joining) ? entry.address.toLowerCase(Locale.ROOT) : null;
         boolean waypoints = server != null && mc.world != null && minimap && XaeroWaypoints.isReady();
         XaeroMapFolders.MapWorld map = server != null && mc.world != null && loader.isModLoaded("xaeroworldmap") ? XaeroMapFolders.mapWorld() : null;
-        Consumer<String> problem = message -> {
-            AreaExplorer.FILE_LOG.warn("Sharing: " + message);
-            mc.execute(() -> explorer.warning("Sharing: %s", message));
-        };
+        Consumer<String> problem = problemsOf("Sharing");
         Consumer<String> info = message -> mc.execute(() -> {
             // The map is merged in the main menu, where there's no chat to read
             if (mc.world == null) {
@@ -76,6 +76,11 @@ final class ExplorerShare {
                 explorer.report("%s", message); // the log file too
             }
         });
+        if (bots) {
+            AreaExplorer.BOTS_MAP.update(new ShareClient.Config(site, token, server, map, Set.of(), null, null, null, null,
+                mc::execute, problemsOf("Bots' map"), info, message -> AreaExplorer.FILE_LOG.info("Bots' map: " + message)));
+        }
+        if (mode == AreaExplorer.ShareMode.Off) return;
         if (mode == AreaExplorer.ShareMode.Serve) {
             AreaExplorer.SHARE_SERVER.update(explorer.sharePort.get(), secret, server, waypoints ? servedMarkers(server) : List.of(), map, problem, info);
         } else {
@@ -87,6 +92,13 @@ final class ExplorerShare {
                 dimension -> locals -> removeSharedMarkers(dimension, locals),
                 mc::execute, problem, info, message -> AreaExplorer.FILE_LOG.info("Sharing: " + message)));
         }
+    }
+
+    private Consumer<String> problemsOf(String what) {
+        return message -> {
+            AreaExplorer.FILE_LOG.warn(what + ": " + message);
+            mc.execute(() -> explorer.warning("%s: %s", what, message));
+        };
     }
 
     /**

@@ -960,7 +960,8 @@ class MinecraftBotRuntime extends BotContext {
       playerCount:this.bot?.entity ? Object.keys(this.bot?.players || {}).length : null,
       xpLevel:this.bot?.experience?.level ?? null,inventory:items.map(compactInventoryItem),armor,armorCount:armor.length,
       heldItem:compactInventoryItem(this.bot?.heldItem),
-      position:this.bot?.entity?.position ? {
+      // A private scan goes round somebody's base
+      position:this.bot?.entity?.position && !this.areaExplorer?.getStatus?.().private ? {
         x:this.bot.entity.position.x,y:this.bot.entity.position.y,z:this.bot.entity.position.z
       } : null,
       nearbyPlayers:this.nearbySnapshot,lastThreat:this.lastThreat,

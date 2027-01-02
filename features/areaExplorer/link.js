@@ -11,6 +11,8 @@
 const crypto = require('node:crypto');
 const { createAreaExplorerService, TOKEN_PREFIX } = require('../../site/area-explorer');
 const { createXaeroRegionMapService } = require('../../site/xaero-region-map');
+const { createXaeroFilesService } = require('../../site/xaero-files');
+const { createVandoraStore } = require('../../site/vandora');
 
 // Regions drawn longer ago than this count as not explored, as for the mod
 const MAP_MAX_AGE_DAYS = 182;
@@ -32,6 +34,8 @@ function createExplorerLink({ pool, accountId, name = () => 'Area Explorer', rec
 
   const finds = createAreaExplorerService({ pool, hashToken: sha256, publish, recordSystemLog });
   const map = createXaeroRegionMapService({ pool, publish, recordSystemLog, rebuild: false });
+  const files = createXaeroFilesService({ pool });
+  const vandora = createVandoraStore({ pool });
 
   /** The account's own token, made when it has none (or it was revoked on the site). */
   async function token() {
@@ -54,6 +58,8 @@ function createExplorerLink({ pool, accountId, name = () => 'Area Explorer', rec
     async report(body) { return finds.ingest(await token(), { commandProtocol: 2, ...body }); },
 
     putRegion(server, dimension, x, z, png) { return map.putRegion({ server, dimension }, x, z, Date.now(), png); },
+    /** The same ground as Xaero keeps it, for the players' own maps. */
+    putXaero(server, dimension, x, z, packed) { return files.putChunks(server, dimension, x, z, packed); },
     /** What is still to be told to open maps, before the process ends. */
     flushMap() { map.flushPublish(); },
 
@@ -80,6 +86,13 @@ function createExplorerLink({ pool, accountId, name = () => 'Area Explorer', rec
         [server, dimension, x, z, spacing * spacing]
       );
       return { highest: Number(await finds.highestBaseNumber(server, dimension)), near: near.rows.length > 0 };
+    },
+
+    /** The private scans, which only the Vandora section of the site knows of. */
+    vandora: {
+      scanRequest: () => vandora.scanRequest(accountId),
+      saveScan: (id, report) => vandora.saveScan(accountId, id, report),
+      putRegion: vandora.putRegion, putFinds: vandora.putFinds, baseInfo: vandora.baseInfo
     },
 
     async loadRun() {

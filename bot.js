@@ -91,7 +91,7 @@ const { createFollowFeature } = require('./features/follow');
 const { createStoneMiner } = require('./features/stoneMiner');
 const { createTrader } = require('./features/trader');
 const { MAPARTIST_ROLE } = require('./features/mapartist');
-const { AREA_EXPLORER_ROLE } = require('./features/areaExplorer');
+const { AREA_EXPLORER_ROLE, createAreaExplorer } = require('./features/areaExplorer');
 const { createExplorerLink } = require('./features/areaExplorer/link');
 const { createMapartistStorage, loadMapartistStates } = require('./features/mapartist/storage');
 const { GEMINI_API_KEY, GEMINI_MODEL, GEMINI_MODELS, askGemini, classifyGeminiError } = require('./features/gemini');
@@ -1155,9 +1155,101 @@ primaryBotContext.getStatus = () => ({
     killAura: killAura.getStatus(),
     follow: followFeature.getStatus(),
     stoneMiner: stoneMiner.getStatus(),
-    trader: trader.getStatus()
+    trader: trader.getStatus(),
+    areaExplorer: primaryExplorer?.getStatus() || null
   }
 });
+
+// -------------- THE MAIN BOT AS AN AREA EXPLORER --------------
+// The main bot flies over the site's areas too, with no role to give it. Its
+// Obsidian Farm is only put aside meanwhile: its protection lever is switched
+// on, and it goes on when the bot has landed and walked back to its place.
+let primaryExplorer = null;
+let primaryFlightOn = false;
+// The bot goes off by itself and comes back after this long
+let primaryReconnectDelayOnce = null;
+const primaryExploring = () => primaryFlightOn || Boolean(primaryExplorer?.isBusy());
+
+function createPrimaryExplorer() {
+  if (primaryExplorer || !pool) return;
+  const link = createExplorerLink({
+    pool, accountId: DEFAULT_ACCOUNT_ID, name: () => config.username, recordSystemLog,
+    onError: error => console.error('[AreaExplorer] WheatMagnate:', error.message)
+  });
+  const command = type => executeBotCommand({ command_type: type, source: 'area_explorer', requested_by: 'Area Explorer' });
+  primaryExplorer = createAreaExplorer({
+    account: () => ({ username: config.username, host: config.host, port: config.port }),
+    link,
+    log: (message, level = 'info') => {
+      (level === 'error' ? console.error : console.log)(message);
+      if (level !== 'info') recordSystemLog({ level, category: 'area_explorer', message }).catch(() => {});
+    },
+    isEnabled: () => shouldReconnect,
+    enterGame: () => command('account_start'),
+    leaveGame: () => command('account_stop'),
+    reconnectLater: (delayMs, reason) => {
+      if (!bot) return;
+      primaryReconnectDelayOnce = Math.max(30_000, delayMs);
+      bot.quit(reason);
+    },
+    prepare: async currentBot => {
+      if (!obsidianStats.desiredEnabled || !farm.getStatus().config) return;
+      await farm.suspend();
+      if (bot !== currentBot) return;
+      if (!await farm.runExclusive(() => primaryProtectionLever.setState(currentBot, true))) {
+        recordSystemLog({ level: 'warn', category: 'obsidian', message: 'The protection lever could not be switched ON before the Area Explorer flight.' }).catch(() => {});
+      }
+    },
+    onChange: status => {
+      if (status.enabled) beginPrimaryFlight();
+      else endPrimaryFlight();
+      writeBotStatusSnapshot().catch(() => {});
+      updateStatusMessage().catch(() => {});
+    }
+  });
+}
+
+/** Nothing else may move the bot while it is on a run. */
+function beginPrimaryFlight() {
+  if (primaryFlightOn) return;
+  primaryFlightOn = true;
+  farm.suspend();
+  followFeature.stop();
+  killAura.detachBot();
+  stoneMiner.detachBot();
+  trader.detachBot();
+}
+
+function endPrimaryFlight() {
+  if (!primaryFlightOn) return;
+  primaryFlightOn = false;
+  if (bot?.entity) startPrimaryModules(bot);
+}
+
+/** What the main bot does in the game when it is not flying. */
+function startPrimaryModules(currentBot) {
+  killAura.attachBot(currentBot);
+  stoneMiner.attachBot(currentBot);
+  trader.attachBot(currentBot);
+  if (obsidianStats.desiredEnabled) {
+    setTimeout(() => {
+      if (bot !== currentBot) return;
+      ensureObsidianFarmRunning(currentBot).catch(err => {
+        console.error('[Obsidian] Farm resume retry loop failed:', err.message);
+      });
+    }, 1_000);
+  } else {
+    stoneMiner.onSpawn(currentBot);
+    trader.onSpawn(currentBot);
+  }
+}
+
+function assertPrimaryNotExploring() {
+  if (primaryExploring()) throw new Error('Stop the Area Explorer first: the bot is on a flight.');
+}
+
+// Commands that would move the bot, or its items, in the middle of a flight
+const COMMANDS_ON_THE_GROUND = new Set(['kill_aura_toggle', 'follow', 'drop_item', 'inventory_move', 'stone_miner_learn', 'stone_miner_toggle', 'trader_scan', 'trader_toggle']);
 
 function attachPrimaryBot(createdBot, lifecycle = 'connecting') {
   primaryBotContext.bot = createdBot || null;
@@ -1166,6 +1258,7 @@ function attachPrimaryBot(createdBot, lifecycle = 'connecting') {
 }
 
 function detachPrimaryBot(lifecycle = 'offline') {
+  primaryExplorer?.detachBot();
   primaryBotContext.bot = null;
   primaryBotContext.setLifecycle(lifecycle);
 }
@@ -2476,6 +2569,7 @@ if (DISCORD_BOT_TOKEN) {
       );
       const defaultAccountEnabled = defaultAccountState.rows[0]?.enabled !== false;
       shouldReconnect = defaultAccountEnabled;
+      createPrimaryExplorer();
       if (defaultAccountEnabled) createBot();
       else console.log('[Accounts] Default Minecraft profile is stopped; automatic startup skipped.');
     }
@@ -2601,6 +2695,7 @@ if (DISCORD_BOT_TOKEN) {
       );
       const defaultAccountEnabled = defaultAccountState.rows[0]?.enabled !== false;
       shouldReconnect = defaultAccountEnabled;
+      createPrimaryExplorer();
       if (defaultAccountEnabled) createBot();
       else console.log('[Accounts] Default Minecraft profile is stopped; automatic startup skipped.');
       await waitBeforeStartingSecondaryAccounts();
@@ -2702,6 +2797,7 @@ async function dropItemToNearestPlayer(item) {
   const followStatus = followFeature.getStatus();
   const followTarget = followStatus.enabled ? followStatus.targetUsername : null;
   let minerWasRunning = false;
+  assertPrimaryNotExploring();
   let targetUsername = null;
 
   try {
@@ -3919,6 +4015,8 @@ async function startConfiguredObsidianFarm({ waitForStartMs = 5_000 } = {}) {
 }
 
 function protectLeverAfterControlStop() {
+  // On a flight it is far away, and switched on already
+  if (primaryExploring()) return;
   setProtectionLeverState(true)
     .catch(err => { console.error('[Obsidian] Protection lever after stop failed:', err.message); return false; })
     .then(protectedState => {
@@ -5296,6 +5394,8 @@ function pauseMinecraftConnection(reason) {
 
 function disconnectForNonWhitelistedPlayer(entity, distance) {
   if (securityDisconnectTriggered) return;
+  // On a flight the bot stays away for a while and goes on with its run
+  if (primaryExplorer?.escape(`${entity?.username || 'A player'} is ${Math.round(Number(distance) || 0)} blocks away.`)) return;
   securityDisconnectTriggered = true;
 
   const playerName = entity?.username || 'Unknown';
@@ -5333,13 +5433,15 @@ function disconnectForNonWhitelistedPlayer(entity, distance) {
 }
 
 async function setProtectionLeverState(powered) {
+  if (primaryExploring()) return false;
   // Share the farm's world-interaction lock so a lever click never interleaves
   // with a cycle that is still pouring lava, opening the barrel or mining.
   return farm.runExclusive(() => primaryProtectionLever.setState(bot, powered));
 }
 
 async function ensureObsidianFarmRunning(createdBot, { freshSession = false } = {}) {
-  if (obsidianFarmResumeBot === createdBot) return;
+  // It goes on once the flight is over
+  if (primaryExploring() || obsidianFarmResumeBot === createdBot) return;
   if (!farm.getStatus().config) {
     console.log('[Obsidian] Auto-resume skipped: farm coordinates are not configured.');
     return;
@@ -5376,6 +5478,7 @@ async function ensureObsidianFarmRunning(createdBot, { freshSession = false } = 
       bot === createdBot &&
       createdBot?.entity &&
       obsidianStats.desiredEnabled &&
+      !primaryExploring() &&
       !farm.getStatus().enabled
     ) {
       attempts++;
@@ -5389,7 +5492,8 @@ async function ensureObsidianFarmRunning(createdBot, { freshSession = false } = 
       if (
         bot !== createdBot ||
         !createdBot?.entity ||
-        !obsidianStats.desiredEnabled
+        !obsidianStats.desiredEnabled ||
+        primaryExploring()
       ) {
         return;
       }
@@ -5402,6 +5506,7 @@ async function ensureObsidianFarmRunning(createdBot, { freshSession = false } = 
           await new Promise(resolve => setTimeout(resolve, attempts < 3 ? 2_000 : 5_000));
           continue;
         }
+        if (primaryExploring()) return;
         if (freshSession) {
           farm.start(createdBot, farmNotification);
         } else {
@@ -5446,7 +5551,7 @@ async function ensureObsidianFarmRunning(createdBot, { freshSession = false } = 
 function startRestartProtectionMonitor() {
   if (restartProtectionInterval) clearInterval(restartProtectionInterval);
   restartProtectionInterval = setInterval(async () => {
-    if (!bot?.entity || !obsidianStats.desiredEnabled) return;
+    if (!bot?.entity || !obsidianStats.desiredEnabled || primaryExploring()) return;
     const { dateKey, hour, minute } = getKyivDateParts();
     const inPreparationWindow = isRestartPreparationWindow({ hour, minute });
     if (!inPreparationWindow || restartProtectionDateKey === dateKey) return;
@@ -5470,7 +5575,7 @@ function startObsidianFarmWatchdog() {
   const pingMonitor = createFarmPingMonitor();
 
   obsidianFarmWatchdogInterval = setInterval(async () => {
-    if (recovering || !bot?.entity) return;
+    if (recovering || !bot?.entity || primaryExploring()) return;
 
     const ping = botPingMs(bot);
     const farmStatus = farm.getStatus();
@@ -6208,6 +6313,15 @@ async function executeBotCommand(command) {
   if (command.account_id && command.account_id !== DEFAULT_ACCOUNT_ID) {
     throw new Error('The requested account runtime is not active in this worker.');
   }
+  if (type.startsWith('area_explorer_')) {
+    const action = type.slice('area_explorer_'.length);
+    if (!primaryExplorer) throw new Error('The Area Explorer needs the database.');
+    if (!['pause', 'resume', 'stop'].includes(action)) throw new Error('Unsupported Area Explorer action.');
+    const status = primaryExplorer[action]();
+    await writeBotStatusSnapshot().catch(() => {});
+    return status;
+  }
+  if (COMMANDS_ON_THE_GROUND.has(type) && payload.enabled !== false) assertPrimaryNotExploring();
   if (type === 'account_start' || type === 'account_resume') {
     if (type === 'account_start' && pool) {
       await pool.query('UPDATE bot_accounts SET enabled=TRUE,updated_at=NOW() WHERE id=$1::uuid AND deleted_at IS NULL',[DEFAULT_ACCOUNT_ID]);
@@ -9105,6 +9219,7 @@ function buildNonWhitelistPlaytimeSearchEmbed(query, result) {
 
 function getAdminPanelObsidianState() {
   const farmStatus = farm.getStatus();
+  if (primaryExploring() && obsidianStats.desiredEnabled) return 'Waiting for the flight to end';
   if (primaryFarmPausedForHighPing) return 'Paused, high ping';
   if (farmStatus.enabled) {
     const sessionHours = obsidianStats.sessionStartedAt
@@ -9153,7 +9268,9 @@ function getCompactBotInventorySlots() {
 
 function getBotStatusSnapshot() {
   const connected = Boolean(bot?.entity);
-  const position = connected && bot.entity.position
+  const exploring = primaryExplorer?.getStatus() || null;
+  // A private scan goes round somebody's base
+  const position = connected && bot.entity.position && !exploring?.private
     ? {
         x: Math.round(bot.entity.position.x * 10) / 10,
         y: Math.round(bot.entity.position.y * 10) / 10,
@@ -9205,6 +9322,7 @@ function getBotStatusSnapshot() {
     killAura: killAura.getStatus(),
     stoneMiner: stoneMiner.getStatus(),
     trader: trader.getStatus(),
+    areaExplorer: exploring,
     pearlLoader: pearlLoaderFeature?.getStatus() || null,
     child: {
       enabled: growingChild?.getStatus().enabled ?? false,
@@ -9242,7 +9360,7 @@ async function writeBotStatusSnapshot({ force = false } = {}) {
       started_at=EXCLUDED.started_at,updated_at=NOW(),status_payload=EXCLUDED.status_payload`, [
       DEFAULT_ACCOUNT_ID,
       bot?.entity ? 'connected' : (shouldReconnect ? 'connecting' : 'stopped'),
-      killAura.getStatus().active
+      primaryExploring() ? 'area_explorer' : killAura.getStatus().active
         ? 'kill_aura'
         : farm.getStatus()?.enabled
           ? 'obsidian'
@@ -9623,7 +9741,12 @@ function createBot() {
     setDisconnectReason(buildDisconnectReason(reason, 'Connection lost'));
     const normalizedReason = normalizeStatusReason(reason);
     const intentionalProcessShutdown = multiAccountShuttingDown || normalizedReason === 'Process shutdown';
-    if (!intentionalProcessShutdown) {
+    // The explorer went off by itself, and comes back after as long as it asked for
+    const leftForMs = primaryReconnectDelayOnce;
+    primaryReconnectDelayOnce = null;
+    if (leftForMs !== null) {
+      console.log(`[AreaExplorer] Off the server for ${Math.round(leftForMs / 1000)}s.`);
+    } else if (!intentionalProcessShutdown) {
       reportConnectionLoss('bot_disconnected', {
         key: 'minecraft', title: 'Bot disconnected',
         message: buildDisconnectReason(reason, 'Connection lost'),
@@ -9634,7 +9757,8 @@ function createBot() {
     }
 
     if (shouldReconnect) {
-      scheduleReconnect(
+      if (leftForMs !== null) scheduleReconnect(leftForMs);
+      else scheduleReconnect(
         RECONNECT_INTERVAL_MS,
         `[!] Connection failed. Trying again in ${RECONNECT_INTERVAL_MS / 1000} seconds...`
       );
@@ -9646,6 +9770,7 @@ function createBot() {
 
   function emergencyExitOnFire() {
     if (fireEmergencyTriggered || bot !== createdBot) return;
+    if (primaryExplorer?.escape('The bot is on fire.')) return;
     fireEmergencyTriggered = true;
     shouldReconnect = false;
     followFeature.stop();
@@ -9754,11 +9879,21 @@ function createBot() {
     startRestartProtectionMonitor();
     startObsidianFarmWatchdog();
     startObsidianSupplySnapshotWriter();
-    killAura.attachBot(createdBot);
-    stoneMiner.attachBot(createdBot);
-    if (!obsidianStats.desiredEnabled) stoneMiner.onSpawn(createdBot);
-    trader.attachBot(createdBot);
-    if (!obsidianStats.desiredEnabled) trader.onSpawn(createdBot);
+    // A flight from before this connection, or before a restart, goes on first
+    await withTimeout(primaryExplorer?.ready || Promise.resolve(), 10_000, 'The saved flight took too long to load').catch(() => {});
+    if (bot !== createdBot) return;
+    primaryExplorer?.attachBot(createdBot);
+    primaryExplorer?.onSpawn(createdBot);
+    if (primaryExplorer?.getStatus().enabled) {
+      beginPrimaryFlight();
+    } else {
+      primaryFlightOn = false;
+      killAura.attachBot(createdBot);
+      stoneMiner.attachBot(createdBot);
+      if (!obsidianStats.desiredEnabled) stoneMiner.onSpawn(createdBot);
+      trader.attachBot(createdBot);
+      if (!obsidianStats.desiredEnabled) trader.onSpawn(createdBot);
+    }
     primarySpawnedAt = Date.now();
     refreshObserver();
     scheduleQueuedSiteWhispersForOnlinePlayers().catch(err => {
@@ -11063,6 +11198,7 @@ if (DISCORD_BOT_TOKEN && DISCORD_CHANNEL_ID) {
             await interaction.editReply(await getAdminPanelMessage({ notice: `Selected **${multiAccountRegistry.get(discordActiveAccountId).displayName}** for follow task (${selectedUsername}).` }));
             return;
           }
+          assertPrimaryNotExploring();
           farm.suspend();
           await setObsidianFarmDesiredEnabled(false);
           followFeature.start(bot, selectedUsername);
@@ -12858,7 +12994,7 @@ async function preparePrimaryBotForShutdown() {
   const currentBot = bot;
   const farmStatus = farm.getStatus();
   const resumeAfterRedeploy = Boolean(farmStatus.enabled || obsidianStats.desiredEnabled);
-  const shouldProtectFarm = Boolean(currentBot?.entity && resumeAfterRedeploy);
+  const shouldProtectFarm = Boolean(currentBot?.entity && resumeAfterRedeploy && !primaryExploring());
 
   clearIntervals();
   followFeature.stop();
@@ -12947,6 +13083,7 @@ async function shutdownAllAccounts(signal) {
       .filter(context => !context.isPrimary && typeof context.flushFarmPersistence === 'function')
       .map(context => context.flushFarmPersistence())
     : [];
+  if (primaryExplorer) managedPersistence.push(primaryExplorer.flush());
   const managedPersistencePromise = withTimeout(
     Promise.allSettled(managedPersistence),
     2_000,

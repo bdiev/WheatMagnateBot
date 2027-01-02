@@ -27,6 +27,8 @@ const { createResourceRequestService } = require('./resource-requests');
 const { createAreaExplorerService } = require('./area-explorer');
 const { HANDOFF_SWEEP_MS, createBotHandoffService } = require('./bot-handoff');
 const { createXaeroRegionMapService } = require('./xaero-region-map');
+const { createXaeroFilesService } = require('./xaero-files');
+const { createVandoraService } = require('./vandora');
 const { normalizeGreenChatMessage } = require('./chat-message-normalization');
 const { NEW_PLAYER_WINDOW_DAYS, isNewPlayerRegistration } = require('./player-new-status');
 const { createMinecraftAvatarLoader } = require('./minecraft-avatar');
@@ -122,6 +124,8 @@ let areaExplorerService = null;
 let botHandoffService = null;
 let botHandoffTimer = null;
 let xaeroRegionMapService = null;
+let xaeroFilesService = null;
+let vandoraService = null;
 const loadMinecraftAvatar = createMinecraftAvatarLoader();
 const minecraftSkinCache = new Map();
 const playerSkinHistory = createPlayerSkinHistoryService({ pool });
@@ -6727,7 +6731,7 @@ async function queueAdminBotCommand(currentUser, body) {
   const account = (await getAccountRegistry()).get(accountId);
   if (commandType.startsWith('child_') || commandType.startsWith('gemini_')) assertModuleAvailable(account, 'growingChild');
   if (commandType.startsWith('mapartist_')) assertMapartist(account);
-  if (commandType.startsWith('area_explorer_') && account?.role !== 'area_explorer') {
+  if (commandType.startsWith('area_explorer_') && !canExplore(account)) {
     throw Object.assign(new Error('This account is not an Area Explorer.'), { statusCode:409 });
   }
   if (commandType === 'mapartist_configure') {
@@ -7178,9 +7182,9 @@ async function getPushSettings(currentUser) {
   };
 }
 
-const NAVIGATION_SECTION_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
+const NAVIGATION_SECTION_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'vandora', 'settings', 'notifications', 'child-ai', 'admin']);
 
-const NAVIGATION_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader', mapartist: 'pearl-loader' });
+const NAVIGATION_INSERT_AFTER = Object.freeze({ 'stone-miner': 'obsidian', trader: 'stone-miner', 'pearl-loader': 'trader', mapartist: 'pearl-loader', vandora: 'area-explorer' });
 
 function normalizeNavigationPreferences(input = {}) {
   const rawVisibility = input.visibility && typeof input.visibility === 'object' && !Array.isArray(input.visibility) ? input.visibility : {};
@@ -7385,6 +7389,30 @@ function getXaeroRegionMapService() {
   return xaeroRegionMapService;
 }
 
+function getXaeroFilesService() {
+  xaeroFilesService ||= createXaeroFilesService({
+    pool, sendJson, sendError, enforceRateLimit,
+    authenticate: req => getAreaExplorerService().authenticate(req)
+  });
+  return xaeroFilesService;
+}
+
+/** The bots that can fly over an area: the Area Explorers, and the main one. */
+const canExplore = account => Boolean(account && (account.role === 'area_explorer' || account.isDefault));
+
+function getVandoraService() {
+  vandoraService ||= createVandoraService({
+    pool, sendJson, sendJsonCompressed, recordSystemLog,
+    readBody: request => readJsonBody(request),
+    accounts: async () => {
+      const registry = await getAccountRegistry();
+      if (!registry.list().length) await registry.load();
+      return registry.list().filter(canExplore).sort((a, b) => Number(b.role === 'area_explorer') - Number(a.role === 'area_explorer'));
+    }
+  });
+  return vandoraService;
+}
+
 async function handleApi(req, res, url) {
   let currentUser = null;
   try {
@@ -7493,6 +7521,13 @@ async function handleApi(req, res, url) {
       // Gzipped when big: the map's points run to megabytes as the finds pile up
       if (response) { await sendJsonCompressed(req, res, response.statusCode, response.payload); return; }
       sendError(res, 404, 'Area Explorer route not found.');
+      return;
+    }
+    if (url.pathname === '/api/vandora' || url.pathname.startsWith('/api/vandora/')) {
+      assertAdminUser(currentUser);
+      if (!pool) { sendError(res, 503, 'Vandora needs the database.'); return; }
+      if (await getVandoraService().handleRequest(req, res, currentUser, url)) return;
+      sendError(res, 404, 'Vandora route not found.');
       return;
     }
     if (url.pathname === '/api/admin/users') {
@@ -8026,6 +8061,7 @@ async function requestHandler(req, res) {
   if (url.pathname.startsWith('/api/area-explorer/mod/')) {
     try {
       if (!pool) { sendError(res, 503, 'Area Explorer needs the database.'); return; }
+      if (await getXaeroFilesService().handleModRequest(req, res, url)) return;
       if (!await getXaeroRegionMapService().handleModRequest(req, res, url)) sendError(res, 404, 'Area Explorer route not found.');
     } catch (err) {
       const safe = publicError(err);
@@ -8452,6 +8488,7 @@ async function shutdown() {
   playerPresenceTimer = null;
   clearInterval(rateLimiterTimer);
   xaeroRegionMapService?.stop();
+  vandoraService?.map.stop();
   sseHub.stop();
   await new Promise(resolve => server.close(resolve));
   if (pool) await pool.end().catch(() => {});
