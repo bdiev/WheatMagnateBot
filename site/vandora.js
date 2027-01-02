@@ -21,6 +21,12 @@ const MAX_COORDINATE = 29_900_000;
 const MAX_FINDS = 5_000;
 const MAX_TILES = 20_000;
 
+const chunkOf = block => Math.floor(block / 16);
+/** What a scan goes over, in chunks, both ends in it. */
+const areaOf = ({ x, z, radius, min_cx: minCX, min_cz: minCZ, max_cx: maxCX, max_cz: maxCZ }) => (Number.isInteger(minCX)
+  ? { minCX, minCZ, maxCX, maxCZ }
+  : { minCX: chunkOf(x - radius), minCZ: chunkOf(z - radius), maxCX: chunkOf(x + radius), maxCZ: chunkOf(z + radius) });
+
 const invalid = message => Object.assign(new Error(message), { statusCode: 400 });
 
 /** Where the bot's side reads what is asked of it and writes what it sees. */
@@ -30,9 +36,9 @@ function createVandoraStore({ pool }) {
   return {
     async scanRequest(accountId) {
       const row = (await pool.query(
-        `SELECT id, x, z, radius, requested_by FROM vandora_scans WHERE account_id = $1::uuid AND state = 'requested'`, [accountId]
+        `SELECT id, x, z, radius, requested_by, min_cx, min_cz, max_cx, max_cz FROM vandora_scans WHERE account_id = $1::uuid AND state = 'requested'`, [accountId]
       )).rows[0];
-      return row ? { id: String(row.id), x: row.x, z: row.z, radius: row.radius, by: row.requested_by } : null;
+      return row ? { id: String(row.id), x: row.x, z: row.z, radius: row.radius, by: row.requested_by, area: areaOf(row) } : null;
     },
     /** How a scan goes; one asked for since, or ended, is left alone. */
     async saveScan(accountId, id, { state, message = '', progress = {} }) {
@@ -76,6 +82,16 @@ function wholeNumber(value, label, min, max) {
   return number;
 }
 
+/** A rectangle marked on the map: { x, z, radius } of the square round it, and its chunks. */
+function markedArea(raw) {
+  const limit = Math.floor(MAX_COORDINATE / 16);
+  const [minCX, minCZ, maxCX, maxCZ] = ['minCX', 'minCZ', 'maxCX', 'maxCZ'].map(key => wholeNumber(raw[key], 'A side of the area', -limit, limit));
+  const side = Math.max(maxCX - minCX, maxCZ - minCZ) + 1;
+  if (maxCX < minCX || maxCZ < minCZ) throw invalid('The area has its sides the wrong way round.');
+  if (side * 16 > MAX_RADIUS * 2) throw invalid(`The area may be up to ${(MAX_RADIUS * 2).toLocaleString('en-US')} blocks to a side.`);
+  return { x: (minCX + maxCX + 1) * 8, z: (minCZ + maxCZ + 1) * 8, radius: side * 8, area: [minCX, minCZ, maxCX, maxCZ] };
+}
+
 function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonCompressed, recordSystemLog = async () => {} }) {
   const map = createXaeroRegionMapService({ pool, recordSystemLog, tables: TABLES });
   const serverOf = account => serverKey(`${account.host}:${account.port || 25565}`);
@@ -110,7 +126,7 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
       accounts: list.map(item => ({ id: item.id, username: item.username, isDefault: Boolean(item.isDefault), server: serverOf(item) })),
       accountId: account.id, server, now: Number(clock.rows[0].now),
       scan: row ? {
-        id: String(row.id), x: row.x, z: row.z, radius: row.radius, by: row.requested_by, state: row.state, message: row.message,
+        id: String(row.id), x: row.x, z: row.z, radius: row.radius, area: areaOf(row), marked: row.min_cx !== null, by: row.requested_by, state: row.state, message: row.message,
         requestedAt: row.requested_at, updatedAt: row.updated_at, progress: row.progress
       } : null,
       finds: finds.rows.map(find => ({
@@ -123,15 +139,18 @@ function createVandoraService({ pool, accounts, readBody, sendJson, sendJsonComp
   }
 
   async function startScan(currentUser, body) {
-    const x = wholeNumber(body.x, 'X', -MAX_COORDINATE, MAX_COORDINATE);
-    const z = wholeNumber(body.z, 'Z', -MAX_COORDINATE, MAX_COORDINATE);
-    const radius = wholeNumber(body.radius, 'The radius', MIN_RADIUS, MAX_RADIUS);
+    const { x, z, radius, area } = body.area ? markedArea(body.area) : {
+      x: wholeNumber(body.x, 'X', -MAX_COORDINATE, MAX_COORDINATE),
+      z: wholeNumber(body.z, 'Z', -MAX_COORDINATE, MAX_COORDINATE),
+      radius: wholeNumber(body.radius, 'The radius', MIN_RADIUS, MAX_RADIUS), area: []
+    };
     const { account } = await accountOf(body.accountId);
     await pool.query(
-      `INSERT INTO vandora_scans (account_id, x, z, radius, requested_by) VALUES ($1::uuid, $2, $3, $4, $5)
+      `INSERT INTO vandora_scans (account_id, x, z, radius, requested_by, min_cx, min_cz, max_cx, max_cz) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (account_id) DO UPDATE SET id = nextval('vandora_scan_ids'), x = EXCLUDED.x, z = EXCLUDED.z, radius = EXCLUDED.radius,
+         min_cx = EXCLUDED.min_cx, min_cz = EXCLUDED.min_cz, max_cx = EXCLUDED.max_cx, max_cz = EXCLUDED.max_cz,
          requested_by = EXCLUDED.requested_by, requested_at = NOW(), state = 'requested', message = '', progress = '{}'::jsonb, updated_at = NOW()`,
-      [account.id, x, z, radius, String(currentUser.username || '')]
+      [account.id, x, z, radius, String(currentUser.username || ''), ...[0, 1, 2, 3].map(i => area[i] ?? null)]
     );
     await recordSystemLog({ category: 'vandora', actor: currentUser.username, message: `Private scan sent to ${account.username}.` });
     return { ok: true };

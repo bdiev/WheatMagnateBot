@@ -51,12 +51,18 @@ const SAVE_MS = 20_000;
 // Off the server longer than this in a run, the bot takes commands again
 const SILENT_MS = 30 * 60_000;
 const TAKEOFF_MS = 40_000;
+// So many places of it are kept, one every half second
+const WAY_LENGTH = 72;
 // How the connection's end is called when it was not the bot's own doing
 const CUT_OFF = new Set(['socketClosed', 'keepAliveError']);
 const SCAN_BUDGET_MS = 6;
 // How long a chunk waits for the ones next to it before it is drawn
 const EDGE_WAIT_MS = 4000;
 const SETTLE_TICKS = 60;
+// Over chunks that did not load it waits longer, and has them sent anew on the way
+const RETRY_SETTLE_TICKS = 160;
+const LOOK_AWAY_TICK = 30;
+const ASIDE = 5;
 const MIN_SWEEP_SPEED = 25;
 // Limits the site may set, in blocks a second
 const SPEED_LIMITS = Object.freeze({ min: 20, max: 78 });
@@ -92,6 +98,12 @@ function createAreaExplorer({
   let connectedAt = 0;
   let beatAt = 0;
   let late = [];
+  // Where the bot was lately, [when, x, z]: a private scan's page draws its way from it
+  let way = [];
+  const unsent = new Map();
+  let lookingAway = false;
+  // What the last connection saw, on its way to the site
+  let keeping = Promise.resolve();
   let target = null;
   let settle = 0;
   let blocked = 0;
@@ -149,13 +161,20 @@ function createAreaExplorer({
     } catch { planner = null; }
   }
 
+  /** What is seen but not on the site's map yet is to be seen again after a crash. */
+  function seenForGood() {
+    const cells = Uint8Array.from(planner.cells);
+    for (const { cx, cz } of unsent.values()) if (planner.contains(cx, cz)) cells[(cz - planner.minCZ) * planner.cols + cx - planner.minCX] = 0;
+    return cells;
+  }
+
   function save() {
     lastSave = Date.now();
     if (!run) return link.saveRun(null);
     if (finds) run.finds = finds.memory();
     return link.saveRun({
       ...run, known: planner?.known || 0,
-      ...(planner ? { cells: zlib.deflateSync(planner.cells).toString('base64') } : {})
+      ...(planner ? { cells: zlib.deflateSync(seenForGood()).toString('base64') } : {})
     });
   }
 
@@ -203,13 +222,12 @@ function createAreaExplorer({
     const refuse = reason => link.vandora.saveScan(request.id, { state: 'rejected', message: reason });
     if (run && !run.private) { await refuse('The bot is on an Area Explorer run: stop it first.'); return; }
     if (inGame() && bot.game.dimension !== DIMENSION_OF_SCANS) { await refuse(`The bot is in ${bot.game.dimension}, not in the overworld.`); return; }
-    const chunk = block => Math.floor(block / 16);
-    const { id, x, z, radius, by } = request;
+    const { id, area, by } = request;
     await link.vandora.saveScan(id, { state: 'running', message: 'Getting ready.' });
     scanEnd = null;
     await begin({
       scanId: id, private: true, kind: 'RESCAN', server: serverName(), dimension: DIMENSION_OF_SCANS, by,
-      area: { minCX: chunk(x - radius), minCZ: chunk(z - radius), maxCX: chunk(x + radius), maxCZ: chunk(z + radius) }
+      area
     });
   }
 
@@ -322,6 +340,7 @@ function createAreaExplorer({
         if (run.kind === 'EXPLORE') await link.knownChunks(run.server, run.dimension, run.area, (cx, cz) => fresh.markKnown(cx, cz));
         if (stale()) return;
         planner = fresh;
+        unsent.clear();
         run.sections = null;
         if (planner.known) note('phase', `${planner.known} of ${planner.total} chunks are on the map already: skipping them.`);
       }
@@ -335,6 +354,8 @@ function createAreaExplorer({
         run.paused = false;
       }
       const world = { registry: current.registry, seed, columnAt: (cx, cz) => current.world.getColumn(cx, cz) };
+      await keeping;
+      if (stale()) return;
       waiting.clear();
       map = createMap({ ...world, dimension: run.dimension });
       map.scope = { server: run.server, dimension: run.dimension, private: Boolean(run.private) };
@@ -558,17 +579,19 @@ function createAreaExplorer({
         return {};
       }
       leg.stage = 'start';
+      // Seen from a little to the side: what is right under the bot never leaves its sight to be sent anew
+      if (leg.retry % 2 && fullReach > ASIDE) for (const aim of [leg.start, leg.end]) aim[leg.alongX ? 'cz' : 'cx'] += ASIDE;
       if (planner.lastRound && !run.lastRound) { run.lastRound = true; note('phase', `Flying over ${planner.remaining} missed chunks again.`); }
     }
     const aim = leg[leg.stage];
     const along = planner.along(leg, cx, cz);
-    const { distance, wish } = towards(position, center(aim.cx), center(aim.cz), { maxSpeed: leg.stage === 'end' ? sweepSpeed : Infinity });
+    const { distance, wish } = towards(position, center(aim.cx), center(aim.cz), { maxSpeed: leg.stage === 'start' ? Infinity : leg.retry ? MIN_SWEEP_SPEED : sweepSpeed });
     if (leg.stage === 'start') {
       if (distance < 6) leg.stage = 'end';
       return wish;
     }
     // The strip's sides fall behind when the server sends slower than the bot flies
-    if (tick % 20 === 0) {
+    if (tick % 20 === 0 && !leg.retry) {
       const back = leg.forward ? -1 : 1;
       const { missing, looked } = planner.missingIn(leg, along + back * 2, along + back * 6);
       if (looked && missing > looked * 0.15) sweepSpeed = Math.max(MIN_SWEEP_SPEED, Math.min(sweepSpeed, flight.getStats().speed || Infinity) * 0.9);
@@ -578,7 +601,13 @@ function createAreaExplorer({
     // The last chunks are still on their way
     settle += 1;
     const { missing } = planner.missingIn(leg, along - reach, along + reach);
-    if (missing && settle < SETTLE_TICKS) return {};
+    if (missing && settle < (leg.retry ? RETRY_SETTLE_TICKS : SETTLE_TICKS)) {
+      // The server may take them for sent: looking away, and back again, has it send them once more
+      if (leg.retry && settle === LOOK_AWAY_TICK) lookAround(MIN_REACH);
+      if (leg.retry && settle === LOOK_AWAY_TICK + 15) lookAround(VIEW_DISTANCE);
+      return {};
+    }
+    if (lookingAway) lookAround(VIEW_DISTANCE);
     const width = Math.max(leg.middle - leg.lo, leg.hi - leg.middle);
     const seen = planner.finish(leg);
     // Learns what really loads to the sides, and tries a little more now and then
@@ -586,6 +615,11 @@ function createAreaExplorer({
     else if (reach < fullReach) reach += 1;
     leg = null;
     return wish;
+  }
+
+  function lookAround(viewDistance) {
+    lookingAway = viewDistance !== VIEW_DISTANCE;
+    try { bot.setSettings?.({ viewDistance }); } catch {}
   }
 
   function returning(position) {
@@ -665,7 +699,7 @@ function createAreaExplorer({
     if (!run || !planner || !column) return;
     // On the way to a place far off: of no interest to whoever asked for the place
     if (run.private && !inside(run.area, cx, cz)) return;
-    planner.mark(cx, cz);
+    if (planner.mark(cx, cz)) unsent.set(`${cx},${cz}`, { cx, cz });
     queue.push({ cx, cz, column, look: true });
     waiting.set(`${cx},${cz}`, { cx, cz, column, since: Date.now() });
     for (let dz = -1; dz <= 1; dz += 1) {
@@ -716,8 +750,11 @@ function createAreaExplorer({
     const store = map.scope.private ? link.vandora : link;
     lastMap = Date.now();
     drawEdges();
+    const undrawn = new Set([...waiting.keys(), ...queue.map(({ cx, cz }) => `${cx},${cz}`)]);
+    const sent = [...unsent].filter(([key]) => !undrawn.has(key));
     mapping = (async () => {
       await map.flush((layer, x, z, png) => store.putRegion(server, layer, x, z, png));
+      for (const [key, chunk] of sent) if (unsent.get(key) === chunk) unsent.delete(key);
       await xaero?.flush((x, z, packed) => store.putXaero(server, dimension, x, z, packed), { force });
     })();
     try { await mapping; } finally { mapping = null; }
@@ -846,7 +883,7 @@ function createAreaExplorer({
         state: 'running', message: run.said || '',
         progress: {
           phase: phase(), paused: Boolean(run.paused), percent: planner ? planner.percent : 0, etaSeconds: eta(), online: inGame(), sections: sectionState(), flight: flightFacts(),
-          ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) } : {}), ...(finds ? { finds: { ...finds.counts } } : {})
+          ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z), yaw: Math.round((180 - bot.entity.yaw * 180 / Math.PI + 360) % 360), way } : {}), ...(finds ? { finds: { ...finds.counts } } : {})
         }
       });
     } else if (scanEnd) {
@@ -884,6 +921,8 @@ function createAreaExplorer({
     beat += 1;
     if (beatAt) late = [...late.slice(-59), now - beatAt - 500];
     beatAt = now;
+    const here = run?.private && inGame() ? bot.entity?.position : null;
+    if (here) way = [...way.slice(1 - WAY_LENGTH), [now, Math.round(here.x), Math.round(here.z)]];
     tally();
     if (run && inGame() && flight?.isActive()) {
       if (beat % 2 === 0) {
@@ -1002,6 +1041,9 @@ function createAreaExplorer({
     log(`[AreaExplorer] Connection lost ${facts.filter(Boolean).join(', ')}: ${drops.reason}`, 'warn');
   }
 
+  /** All that was seen goes on the map before another connection begins one anew: it counts as explored already. */
+  function keepSeen() { keeping = drainScans().then(() => sendMap(true)).catch(error => { lastError = `Map: ${error.message}`; }); }
+
   function detachBot() {
     if (!bot) return;
     tally();
@@ -1013,6 +1055,7 @@ function createAreaExplorer({
     flight?.dispose();
     flight = null;
     counted = {};
+    way = [];
     finds = finds && run ? (run.finds = finds.memory(), null) : null;
     bot.removeListener?.('chunkColumnLoad', onChunk);
     bot.removeListener?.('health', onHealth);
@@ -1022,7 +1065,7 @@ function createAreaExplorer({
     bot.removeListener?.('end', onEnd);
     bot._client?.removeListener?.('entity_status', onEntityStatus);
     for (const name of ['login', 'respawn']) bot._client?.removeListener?.(name, onWorld);
-    if (flew) { dropped(); void save(); void sendMap(true).catch(() => {}); }
+    if (flew) { dropped(); void save(); keepSeen(); }
     bot = null;
     offSince = Date.now();
   }
@@ -1108,7 +1151,7 @@ function createAreaExplorer({
     isBusy: () => Boolean(run || flight?.isActive()),
     /** Players near, and the like: what would lock an idle bot out only sends a run off for a while. */
     escape: message => { if (!run || !flight?.isActive()) return false; escape('warning', message); return true; },
-    async flush() { if (run) await save(); await mapping?.catch(() => {}); await report({ force: true }); await keepScan({ force: true }); link.flushMap?.(); await link.flush?.(); },
+    async flush() { keepSeen(); await keeping; if (run) await save(); await report({ force: true }); await keepScan({ force: true }); link.flushMap?.(); await link.flush?.(); },
     dispose() {
       if (disposed) return;
       detachBot();

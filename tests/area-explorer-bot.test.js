@@ -212,6 +212,32 @@ function testPlanner() {
   }
   assert.deepEqual(visited, [2, 5, 4, 1, 0, 3, 2], 'from the corner it comes to, always on to a neighbour; what would not load is tried again at the end');
   assert.deepEqual([restarted.finished, restarted.skipped], [true, 1]);
+  // A server that holds some back: no section is left before all of it is there
+  const slow = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 89, maxCZ: 89 });
+  slow.split(0, 0, 7);
+  const held = new Map();
+  let here = { cx: 0, cz: 0 };
+  let before = -1;
+  for (let leg; (leg = slow.next(here.cx, here.cz, 7));) {
+    const { current } = slow.sections;
+    if (before >= 0 && current !== before) assert.equal(slow.sectionState().cells[before], 'c', 'done before the next is begun');
+    before = current;
+    for (let cx = Math.min(leg.start.cx, leg.end.cx); cx <= Math.max(leg.start.cx, leg.end.cx); cx += 1) {
+      for (let cz = Math.min(leg.start.cz, leg.end.cz); cz <= Math.max(leg.start.cz, leg.end.cz); cz += 1) {
+        for (let dx = -7; dx <= 7; dx += 1) for (let dz = -7; dz <= 7; dz += 1) {
+          const x = cx + dx;
+          const z = cz + dz;
+          // Every seventh comes only on the fourth flight past
+          if ((x * 31 + z * 17) % 7 || leg.retry >= 3) slow.mark(x, z); else held.set(`${x},${z}`, true);
+        }
+      }
+    }
+    slow.finish(leg);
+    here = leg.end;
+  }
+  assert.ok(held.size > 500);
+  assert.deepEqual([slow.finished, slow.skipped], [true, 0]);
+
   assert.equal(new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 40, maxCZ: 40 }).sectionCount, 1, 'a small area is one');
 
   // Sections picked on the site
@@ -235,7 +261,7 @@ function testPlanner() {
   assert.equal(planner.percent, 0, 'what the map had is not counted as flown');
   const leg = planner.next(0, 0, 4);
   assert.ok(leg.start.cx >= 60, 'and is not flown over');
-  assert.equal(MAX_TRIES, 3);
+  assert.equal(MAX_TRIES, 5);
 
   const grid = planner.coverage();
   assert.equal(Buffer.from(grid.bits, 'base64').length, Math.ceil(grid.cols * grid.rows / 8));

@@ -160,7 +160,18 @@ async function testPrivateScan(pool) {
     await assert.rejects(vandora.startScan(admin, body), { statusCode: 400 });
   }
   await assert.rejects(vandora.startScan(admin, { accountId: 'x', x: 1, z: 1, radius: 50 }), { statusCode: 404 });
+  // A rectangle marked on the map, to the chunk
+  const marked = { minCX: -10, minCZ: 4, maxCX: 9, maxCZ: 4 };
+  await vandora.startScan(admin, { area: marked });
+  const asked = (await look()).scan;
+  assert.deepEqual([asked.area, asked.marked, asked.x, asked.z, asked.radius], [marked, true, 0, 72, 160]);
+  assert.deepEqual((await createExplorerLink({ pool, accountId: ID }).vandora.scanRequest()).area, marked);
+  for (const area of [{ ...marked, maxCX: -11 }, { ...marked, maxCX: 1300 }, { ...marked, minCZ: null }, { ...marked, maxCZ: 2e7 }]) {
+    await assert.rejects(vandora.startScan(admin, { area }), { statusCode: 400 });
+  }
+
   await vandora.startScan(admin, { x: 777_000, z: -777_000, radius: 64 });
+  assert.deepEqual([(await look()).scan.marked, (await look()).scan.area.minCX], [false, 48558]);
   assert.deepEqual(await vandora.cancelScan(null), { cancelled: true });
   assert.equal((await look()).scan.state, 'stopped');
 
@@ -282,14 +293,14 @@ async function testFinishedInTheAir() {
 function testPage() {
   const nodes = new Map();
   const node = id => {
-    if (!nodes.has(id)) nodes.set(id, { dataset: {}, style: {}, innerHTML: '', textContent: '', value: '', hidden: false });
+    if (!nodes.has(id)) nodes.set(id, { dataset: {}, style: {}, innerHTML: '', textContent: '', value: '', hidden: false, setAttribute() {} });
     return nodes.get(id);
   };
   const context = vm.createContext({
     $: node, $$: () => [], document: { activeElement: null }, state: {}, localStorage: {}, requestAnimationFrame: () => 1,
     escapeHtml: String, formatNumber: String, formatDurationMs: String, areaExplorerFoundAgo: () => 'now', areaExplorerFindIcon: () => ({ src: '', fallback: '' })
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'public', 'vandora.js'), 'utf8'), context);
+  for (const file of ['map-mover.js', 'vandora.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'public', file), 'utf8'), context);
   context.drawVandoraSoon = () => {};
   const find = { id: '1', kind: 'BASE', name: 'Base', details: '', x: 1, y: 64, z: 1, count: 1, foundAt: new Date().toISOString() };
   const show = scan => {
@@ -297,7 +308,7 @@ function testPage() {
     vm.runInContext('vandora.data = shown; renderVandora()', context);
     assert.match(node('#vandoraFinds').innerHTML, /data-vandora-find="1"/, scan ? `${scan.state} ${scan.progress.phase}` : 'no scan');
   };
-  const scanOf = (state, progress = {}) => ({ id: '1', state, message: '', x: 0, z: 0, radius: 100, requestedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), progress });
+  const scanOf = (state, progress = {}) => ({ area: { minCX: -7, minCZ: -7, maxCX: 6, maxCZ: 6 }, marked: false, id: '1', state, message: '', x: 0, z: 0, radius: 100, requestedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), progress });
   const flight = { worn: 3, changed: 0, blocks: 900, seconds: 20, speed: 40, health: 20, food: 20, leaveAfter: false, chunks: { done: 1, total: 4, skipped: 0 }, elytra: { on: 400, spares: 0, left: 400 } };
   const sections = { cells: 'an', size: 64, cols: 2, rows: 1, count: 2, done: 0, deferred: 0, skipped: 0, originX: 0, originZ: 0 };
   show(null);

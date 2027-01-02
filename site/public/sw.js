@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_VERSION = '492';
+const CACHE_VERSION = '493';
 const CACHE_NAME = `wheatmagnatebot-v${CACHE_VERSION}`;
 const APP_SHELL = [
   '/',
@@ -17,6 +17,7 @@ const APP_SHELL = [
   '/styles.css',
   '/public-player.css',
   '/theme-init.js',
+  '/map-mover.js',
   '/vandora.js',
   '/app.js',
   '/manifest.webmanifest',

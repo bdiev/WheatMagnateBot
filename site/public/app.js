@@ -8340,7 +8340,8 @@ function focusAreaExplorerPlayer() {
   const live = areaExplorerLiveStatus();
   if (!Number.isFinite(live?.x) || !Number.isFinite(live?.z)) return;
   selectAreaExplorerFind(null);
-  focusAreaExplorerMap(live.x, live.z);
+  const shown = areaExplorerPlayerMark(live);
+  focusAreaExplorerMap(shown.x, shown.z);
   if (!live.online) showAreaExplorerNote(`Last reported position: ${areaExplorerFoundAgo(live.updatedAt)}`);
 }
 
@@ -8503,7 +8504,7 @@ async function loadAreaExplorerData(full) {
   ae.loadedAt = Date.now();
   renderAreaExplorerScopes();
   renderAreaExplorerStatus();
-  recordAreaExplorerTrail(areaExplorerLiveStatus());
+  moveAreaExplorerPlayer(areaExplorerLiveStatus());
   // A sign opened from a player's profile: shown as soon as its scope is known, not after the
   // map's regions, the finds, the log and the rest have all come in
   const pending = ae.pendingFocus;
@@ -10435,26 +10436,20 @@ function areaExplorerLiveStatus() {
   return (ae.summary?.statuses || []).find(status => status.server === server && status.dimension === dimension && status.x !== null) || null;
 }
 
-function areaExplorerHeading(yaw) {
-  return Number.isFinite(yaw) ? (yaw + 180) * Math.PI / 180 : 0;
-}
-
-function recordAreaExplorerTrail(live, now = Date.now()) {
+/** Where the run's player is goes to what draws it on the move (see map-mover.js); gone with the run, or to another world, it starts anew. */
+function moveAreaExplorerPlayer(live, now = Date.now()) {
   const ae = areaExplorerState();
-  if (!live?.online || !Number.isFinite(live.x) || !Number.isFinite(live.z)) { ae.trail = null; return; }
+  if (!live?.online || !Number.isFinite(live.x) || !Number.isFinite(live.z)) { ae.mover = null; return; }
   const key = `${live.tokenId}|${live.server}|${live.dimension}`;
-  if (ae.trail?.key !== key) ae.trail = { key, samples: [] };
-  const samples = ae.trail.samples;
-  const last = samples.at(-1);
-  if (last && (now - last.at > 2500 || Math.hypot(live.x - last.x, live.z - last.z) > 512)) samples.length = 0;
-  if (!last || last.x !== live.x || last.z !== live.z || !samples.length) samples.push({ x: live.x, z: live.z, at: now });
-  ae.trail.samples = samples.filter(point => now - point.at < 3000).slice(-10);
+  // Reported every second, and passed on within another
+  if (ae.mover?.key !== key) ae.mover = { key, ...createMapMover({ lag: 2200 }) };
+  ae.mover.add([{ at: Date.parse(live.updatedAt), x: live.x, z: live.z, yaw: live.yaw ?? undefined }], now);
 }
 
-function areaExplorerTrail(live, now = Date.now()) {
-  const trail = areaExplorerState().trail;
-  if (!live?.online || trail?.key !== `${live.tokenId}|${live.server}|${live.dimension}`) return [];
-  return trail.samples.filter(point => now - point.at < 3000);
+/** Where to draw it: off the server it stays at the last place known. */
+function areaExplorerPlayerMark(live, now = Date.now()) {
+  const shown = live.online && areaExplorerState().mover?.at(now);
+  return shown || { x: live.x, z: live.z, heading: Number.isFinite(live.yaw) ? (live.yaw + 180) * Math.PI / 180 : 0, speed: 0, trail: [], active: false };
 }
 
 function applyAreaExplorerLiveStatus(live) {
@@ -10468,7 +10463,7 @@ function applyAreaExplorerLiveStatus(live) {
   else ae.summary.statuses[index] = status;
   ae.liveReceivedAt = Date.now();
   if (state.activeTab !== 'area-explorer' || document.visibilityState === 'hidden') return;
-  recordAreaExplorerTrail(areaExplorerLiveStatus());
+  moveAreaExplorerPlayer(areaExplorerLiveStatus());
   renderAreaExplorerStatus();
   queueAreaExplorerMapDraw();
 }
@@ -10482,7 +10477,7 @@ async function loadAreaExplorerLive() {
     const { statuses, versions } = await fetchJson('/api/area-explorer/live');
     for (const status of statuses) applyAreaExplorerLiveStatus(status);
     noteAreaExplorerVersions(versions);
-    if (!statuses.length && ae.summary) { ae.summary.statuses = []; ae.trail = null; renderAreaExplorerStatus(); queueAreaExplorerMapDraw(); }
+    if (!statuses.length && ae.summary) { ae.summary.statuses = []; ae.mover = null; renderAreaExplorerStatus(); queueAreaExplorerMapDraw(); }
   } catch { /* The next second retries without replacing the last known position. */ }
   finally { ae.liveLoading = false; }
 }
@@ -11208,33 +11203,11 @@ function drawAreaExplorerMap() {
   drawAreaExplorerPointsLayer(ctx, view, colors, width, height, ratio);
 
   if (live) {
-    const now = Date.now();
-    const trail = areaExplorerTrail(live, now);
-    ctx.save();
-    ctx.strokeStyle = colors.player;
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    for (let i = 1; i < trail.length; i++) {
-      ctx.globalAlpha = 0.65 * Math.max(0, 1 - (now - trail[i - 1].at) / 3000);
-      const [ax, az] = areaExplorerToScreen(view, canvas, trail[i - 1].x, trail[i - 1].z);
-      const [bx, bz] = areaExplorerToScreen(view, canvas, trail[i].x, trail[i].z);
-      ctx.beginPath(); ctx.moveTo(ax, az); ctx.lineTo(bx, bz); ctx.stroke();
+    const mark = areaExplorerPlayerMark(live);
+    drawMapMover(ctx, mark, (x, z) => areaExplorerToScreen(view, canvas, x, z), { color: colors.player, outline: colors.bg });
+    if (mark.active && !ae.moverTimer && state.activeTab === 'area-explorer' && document.visibilityState !== 'hidden') {
+      ae.moverTimer = setTimeout(() => { ae.moverTimer = null; queueAreaExplorerMapDraw(); }, mapMoverFrameMs());
     }
-    ctx.restore();
-    if (trail.length > 1 && !ae.trailTimer && state.activeTab === 'area-explorer' && document.visibilityState !== 'hidden') {
-      ae.trailTimer = setTimeout(() => { ae.trailTimer = null; queueAreaExplorerMapDraw(); }, 50);
-    }
-    const [sx, sz] = areaExplorerToScreen(view, canvas, live.x, live.z);
-    ctx.save();
-    ctx.translate(sx, sz);
-    // Minecraft yaw: 0 = south (+Z), 90 = west (-X), 180 = north (-Z).
-    ctx.rotate(areaExplorerHeading(live.yaw));
-    ctx.fillStyle = colors.player;
-    ctx.strokeStyle = colors.bg;
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(7, 7); ctx.lineTo(0, 3); ctx.lineTo(-7, 7); ctx.closePath();
-    ctx.fill(); ctx.stroke();
-    ctx.restore();
   }
   ctx.restore();
 

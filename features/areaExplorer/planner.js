@@ -9,14 +9,15 @@
  * chosen only when the last one is flown: whatever the server held back, or the
  * map had already, is counted as it really is.
  *
- * A chunk flown past without loading is flown over once more before the section
- * is left. What still has not loaded gets its last try after all the sections,
- * and is then given up on. Pure logic, no game.
+ * The section is left only when all of it has loaded: what did not is flown to,
+ * piece by piece, and waited for, again and again. Only a chunk that will not
+ * come even so gets its last try after all the sections, and is then given up
+ * on. Pure logic, no game.
  */
 
-const MAX_TRIES = 3;
+const MAX_TRIES = 5;
 // Of them, on the spot
-const SECTION_TRIES = 2;
+const SECTION_TRIES = 4;
 // About this many chunks to a side of a section, in whole strips
 const SECTION_SIDE = 24;
 // A huge area gets bigger ones, for no more than this many to its longer side
@@ -25,6 +26,8 @@ const SKIPPED = 200;
 const DONE = 255;
 // An empty stretch of a strip longer than this many chunks splits it
 const SPLIT_GAP = 48;
+// and when it is flown to again for what did not load
+const RETRY_GAP = 4;
 const MAX_COVERAGE_CELLS = 40_000;
 
 class CoveragePlanner {
@@ -164,7 +167,7 @@ class CoveragePlanner {
     const passedOver = new Set(this.sections.passedOver);
     const after = this.finished ? null : this.choose();
     const cells = Array.from({ length: this.sectionCount }, (_, section) => {
-      const left = this.left[section * MAX_TRIES] + this.left[section * MAX_TRIES + 1];
+      const left = this.leftIn(section, false);
       const waits = this.left[section * MAX_TRIES + SECTION_TRIES];
       if (!left && !waits) {
         if (passedOver.has(section)) return 's';
@@ -264,7 +267,7 @@ class CoveragePlanner {
       for (let line = lo; line <= hi && !any; line += 1) any = cell(line, at) === this.pass;
       if (!any) continue;
       const piece = pieces[pieces.length - 1];
-      if (piece && at - piece.to <= SPLIT_GAP) piece.to = at;
+      if (piece && at - piece.to <= (this.pass ? RETRY_GAP : SPLIT_GAP)) piece.to = at;
       else pieces.push({ from: at, to: at });
     }
     const away = piece => Math.min(Math.abs(piece.from - here.at), Math.abs(piece.to - here.at));
@@ -278,7 +281,7 @@ class CoveragePlanner {
       : { cx: this.minCX + middle, cz: this.minCZ + at });
     const ends = [chunk(piece.from + short), chunk(piece.to - short)];
     if (!forward) ends.reverse();
-    return { alongX, lo, hi, middle, from: piece.from, to: piece.to, forward, start: ends[0], end: ends[1] };
+    return { alongX, lo, hi, middle, from: piece.from, to: piece.to, forward, start: ends[0], end: ends[1], retry: this.pass };
   }
 
   /** The place along a strip of a chunk. */

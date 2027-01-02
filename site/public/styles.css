@@ -19565,8 +19565,20 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .vandora-check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 .vandora-section { position: absolute; z-index: 3; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; align-items: center; width: max-content; max-width: calc(100% - 20px); padding: 8px 12px; border: 2px solid var(--line); border-radius: 2px; background: var(--panel); font-size: 13px; }
 .vandora-section button { min-height: 40px; }
+.vandora-section > button:not(.area-explorer-map-button) { min-width: 0; width: auto; padding: 0 16px; white-space: nowrap; }
+.vandora-section > .area-explorer-map-button { flex: 0 0 40px; width: 40px; height: 40px; }
+#vandoraSelection { flex-wrap: nowrap; gap: 10px; padding: 6px 6px 6px 14px; }
+#vandoraSelection[hidden] { display: none; }
+#vandoraSelection strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#vandoraSelect[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
+#vandoraMap.is-selecting { cursor: crosshair; }
 .vandora-coords { position: absolute; left: 10px; bottom: 10px; padding: 4px 8px; background: var(--area-overlay); font-size: 12px; font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; }
 .vandora-coords:empty { display: none; }
+@media (max-width: 640px) {
+  /* The map buttons lie in a row along the bottom here */
+  .vandora-section { bottom: 70px; }
+  .vandora-coords { top: 44px; bottom: auto; left: 8px; }
+}
 .vandora-kinds { flex-wrap: wrap; padding: 10px 12px; }
 .vandora-finds-panel .area-explorer-finds { max-height: clamp(280px, 42svh, 480px); align-content: start; }
 .vandora-finds-panel .is-selected { background: color-mix(in srgb, var(--find-color) 14%, var(--panel)); }

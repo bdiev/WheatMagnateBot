@@ -50,7 +50,8 @@ function fixture() {
     AREA_EXPLORER_SKELETON_DELAY_MS: 180, renderAreaExplorerFindsSkeleton: () => '<li class="area-explorer-skeleton"></li>',
     timers: [], setTimeout(fn, ms) { context.timers.push({ fn, ms }); return context.timers.length; }, clearTimeout(id) { if (id) context.timers[id - 1].fn = () => {}; }
   });
-  for (const name of ['renderAreaExplorerMarkerVisibility', 'areaExplorerPointLayer', 'isAreaExplorerPointNearby', 'isAreaExplorerPointVisible', 'setAreaExplorerMarkerKind', 'loadAreaExplorerFinds', 'loadAreaExplorerMap', 'setAreaExplorerFindsVisible', 'selectAreaExplorerFind', 'areaExplorerHeading', 'areaExplorerLiveStatus', 'recordAreaExplorerTrail', 'areaExplorerTrail', 'applyAreaExplorerLiveStatus', 'loadAreaExplorerLive', 'noteAreaExplorerVersions', 'queueAreaExplorerRefresh', 'areaExplorerListAnchor', 'areaExplorerListIds', 'markAreaExplorerNewFinds', 'setAreaExplorerNewFinds', 'setAreaExplorerNearby', 'areaExplorerNearbyIds', 'stepAreaExplorerNearby', 'renderAreaExplorerNearbyPager', 'showAreaExplorerNearbyPage']) vm.runInContext(functionSource(name), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'map-mover.js'), 'utf8'), context);
+  for (const name of ['renderAreaExplorerMarkerVisibility', 'areaExplorerPointLayer', 'isAreaExplorerPointNearby', 'isAreaExplorerPointVisible', 'setAreaExplorerMarkerKind', 'loadAreaExplorerFinds', 'loadAreaExplorerMap', 'setAreaExplorerFindsVisible', 'selectAreaExplorerFind', 'areaExplorerLiveStatus', 'moveAreaExplorerPlayer', 'areaExplorerPlayerMark', 'applyAreaExplorerLiveStatus', 'loadAreaExplorerLive', 'noteAreaExplorerVersions', 'queueAreaExplorerRefresh', 'areaExplorerListAnchor', 'areaExplorerListIds', 'markAreaExplorerNewFinds', 'setAreaExplorerNewFinds', 'setAreaExplorerNearby', 'areaExplorerNearbyIds', 'stepAreaExplorerNearby', 'renderAreaExplorerNearbyPager', 'showAreaExplorerNearbyPage']) vm.runInContext(functionSource(name), context);
   return { ae, node, requests, context };
 }
 
@@ -197,19 +198,25 @@ async function testNearbyPaging() {
 async function testLiveTelemetry() {
   const { ae, requests, context } = fixture();
   const live = { tokenId: '1', server: 'test', dimension: 'overworld', online: true, x: 0, z: 0, yaw: 0, updatedAt: '2026-10-05T12:00:01Z' };
-  context.recordAreaExplorerTrail(live, 1000);
-  context.recordAreaExplorerTrail({ ...live, x: 20 }, 2000);
-  assert.equal(context.areaExplorerTrail(live, 2500).length, 2);
-  assert.equal(context.areaExplorerTrail(live, 5000).length, 0, 'the trail expires without new reports');
-  context.recordAreaExplorerTrail({ ...live, x: 2000 }, 2500);
-  assert.equal(ae.trail.samples.length, 1, 'teleports never draw a line across the map');
-  context.recordAreaExplorerTrail({ ...live, dimension: 'the_nether' }, 2600);
-  assert.equal(context.areaExplorerTrail(live, 2700).length, 0, 'trails never cross dimensions');
-  context.recordAreaExplorerTrail({ ...live, online: false }, 2800);
-  assert.equal(ae.trail, null);
-  assert.equal(Math.round(Math.cos(context.areaExplorerHeading(0))), -1, 'yaw zero points south');
-  assert.equal(Math.round(Math.sin(context.areaExplorerHeading(90))), -1, 'yaw 90 points west');
-  assert.equal(context.areaExplorerHeading(null), 0, 'old mods retain the default orientation');
+  const start = Date.parse(live.updatedAt);
+  const report = (seconds, change = {}) => context.moveAreaExplorerPlayer({ ...live, x: seconds * 50, updatedAt: new Date(start + seconds * 1000).toISOString(), ...change }, seconds * 1000);
+  for (let second = 0; second <= 5; second += 1) report(second);
+  const mark = context.areaExplorerPlayerMark(live, 5000);
+  assert.equal(Math.round(mark.x), 140, 'shown a little late, between two reports');
+  assert.equal(Math.round(mark.heading / Math.PI * 180), 90, 'it heads east, wherever it looks');
+  assert.equal(Math.round(mark.speed), 50);
+  assert.ok(mark.active && mark.trail.length === 4 && mark.trail[0].age > mark.trail[3].age, 'its way fades behind it');
+  assert.equal(context.areaExplorerPlayerMark(live, 60_000).trail.length, 0, 'the trail expires without new reports');
+  assert.equal(context.areaExplorerPlayerMark(live, 60_000).active, false, 'and nothing is drawn over and over');
+  report(6, { x: 20_000 });
+  report(7, { x: 20_000 });
+  assert.equal(context.areaExplorerPlayerMark(live, 8300).trail.some(point => point.gap), true, 'teleports never draw a line across the map');
+  assert.equal(Math.round(context.areaExplorerPlayerMark(live, 60_000).heading), 3, 'standing it looks where it looks: yaw zero is south');
+  report(8, { dimension: 'the_nether' });
+  assert.equal(context.areaExplorerPlayerMark(live, 9300).trail.length, 0, 'trails never cross dimensions');
+  report(9, { online: false });
+  assert.equal(ae.mover, null);
+  assert.equal(context.areaExplorerPlayerMark({ ...live, online: false, yaw: null }).heading, 0, 'old mods retain the default orientation');
   context.applyAreaExplorerLiveStatus(live);
   context.applyAreaExplorerLiveStatus({ ...live, x: 99, updatedAt: '2026-10-05T12:00:00Z' });
   assert.equal(ae.summary.statuses[0].x, 0, 'old telemetry cannot move the player backwards');
@@ -542,7 +549,7 @@ function testMarkerTypes() {
 function testLocatePlayer() {
   let live = { x: 123, z: -456, online: true };
   const context = vm.createContext({
-    areaExplorerLiveStatus: () => live,
+    areaExplorerLiveStatus: () => live, areaExplorerPlayerMark: ({ x, z }) => ({ x, z }),
     selectAreaExplorerFind: id => { context.selected = id; },
     focusAreaExplorerMap: (x, z) => { context.focused = [x, z]; },
     showAreaExplorerNote: text => { context.note = text; },

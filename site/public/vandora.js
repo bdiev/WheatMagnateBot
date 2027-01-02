@@ -16,7 +16,11 @@ const vandora = {
   data: null, accountId: '', kind: '', shown: VANDORA_LIST_STEP, selected: '',
   // Every tile the map has: "level,x,z" -> { version, image, loaded }
   tiles: new Map(), server: '', now: 0,
-  view: null, frame: 0, timer: 0, loading: null, busy: false, section: -1
+  view: null, frame: 0, timer: 0, loading: null, busy: false, section: -1,
+  // The bot on the move: its way comes with every look, two seconds apart, and up to a second late
+  // A rectangle being marked, or marked: { x1, z1, x2, z2, drawing }; selecting: the next drag marks one
+  selection: null, selecting: false,
+  mover: createMapMover({ lag: 3_500 }), base: null, moverTimer: 0
 };
 
 const AREA_EXPLORER_PLACE_KEY = 'wm-area-explorer-place';
@@ -48,6 +52,7 @@ async function loadVandora() {
   if (vandora.loading) return vandora.loading;
   clearTimeout(vandora.timer);
   vandora.loading = (async () => {
+    let again = false;
     try {
       const query = new URLSearchParams({ since: String(vandora.now) });
       if (vandora.accountId) query.set('accountId', vandora.accountId);
@@ -55,15 +60,19 @@ async function loadVandora() {
       const data = await fetchJson(`/api/vandora?${query}`);
       if (asked !== vandora.accountId) return; // another bot was picked meanwhile
       takeVandora(data);
+      if (vandora.loadFailed) { vandora.loadFailed = false; $('#vandoraMessage').textContent = ''; }
       await ensureItemIcons().catch(() => null);
       renderVandora();
     } catch (error) {
+      // Dropped because the account was switched meanwhile: no failure, only ask again
+      if (error.name === 'AbortError') { again = true; return; }
+      vandora.loadFailed = true;
       $('#vandoraMessage').textContent = `Could not load: ${error.message}`;
       $('#vandoraMessage').dataset.tone = 'error';
     } finally {
       vandora.loading = null;
       clearTimeout(vandora.timer);
-      if (vandoraActive()) vandora.timer = setTimeout(loadVandora, vandoraScanning() ? 2_000 : 15_000);
+      if (vandoraActive()) vandora.timer = setTimeout(loadVandora, again ? 500 : vandoraScanning() ? 2_000 : 15_000);
     }
   })();
   return vandora.loading;
@@ -80,11 +89,14 @@ function takeVandora(data) {
     if (!had) vandora.tiles.set(key, { version, image: null, loading: 0 });
     else had.version = version;
   }
+  const { progress } = data.scan || {};
+  if (other || data.scan?.state !== 'running') vandora.mover.clear();
+  if (data.scan?.state === 'running') vandora.mover.add((progress.way || []).map(([at, x, z]) => ({ at, x, z, yaw: progress.yaw })));
   vandora.now = data.now;
   vandora.data = data;
   vandora.accountId = data.accountId;
   if (first || other) {
-    if (data.scan) {
+    if (data.scan && !data.scan.marked) {
       // The last scan's numbers, unless others are being typed in
       const untouched = !$('#vandoraX').value && !$('#vandoraZ').value;
       for (const [id, value] of [['#vandoraX', data.scan.x], ['#vandoraZ', data.scan.z], ['#vandoraRadius', data.scan.radius]]) {
@@ -150,11 +162,18 @@ function renderVandoraFlight(scan) {
   $('#vandoraSectionSkip').hidden = cell === 'c' || cell === 's';
 }
 
+/** The scan's ground in blocks, the far sides just past it. */
+const vandoraBox = ({ area }) => ({ x1: area.minCX * 16, z1: area.minCZ * 16, x2: (area.maxCX + 1) * 16, z2: (area.maxCZ + 1) * 16 });
+function vandoraInArea(scan, x, z) {
+  const box = vandoraBox(scan);
+  return x >= box.x1 && x < box.x2 && z >= box.z1 && z < box.z2;
+}
+
 /** The section at a place in the world, or -1. */
 function vandoraSectionAt(x, z) {
   const { scan } = vandora.data;
   const sections = scan?.state === 'running' && scan.progress.sections;
-  if (!sections || Math.abs(x - scan.x) > scan.radius + 16 || Math.abs(z - scan.z) > scan.radius + 16) return -1;
+  if (!sections || !vandoraInArea(scan, x, z)) return -1;
   const at = (value, origin, count) => Math.min(count - 1, Math.max(0, Math.floor((Math.floor(value / 16) - origin) / sections.size)));
   return at(z, sections.originZ, sections.rows) * sections.cols + at(x, sections.originX, sections.cols);
 }
@@ -164,7 +183,9 @@ function vandoraSectionAt(x, z) {
 function vandoraStateText(data) {
   const { scan } = data;
   if (!scan) return { state: 'idle', title: 'No scan yet', text: 'Enter the middle of the place and how far around it to look.' };
-  const left = scan.progress.x === undefined ? null : Math.hypot(scan.progress.x - scan.x, scan.progress.z - scan.z) - scan.radius;
+  const box = vandoraBox(scan);
+  const outside = (value, from, to) => Math.max(0, from - value, value - to);
+  const left = scan.progress.x === undefined ? null : Math.hypot(outside(scan.progress.x, box.x1, box.x2), outside(scan.progress.z, box.z1, box.z2));
   const bot = data.accounts.find(account => account.id === data.accountId)?.username || 'The bot';
   if (scan.state === 'requested') {
     return Date.now() - Date.parse(scan.requestedAt) > 30_000
@@ -216,7 +237,9 @@ function renderVandora() {
   // Out of the way while a scan goes; opened by hand, it stays so
   if (vandora.wasRunning !== running) { vandora.wasRunning = running; $('#vandoraNew').open = !running; }
   $('#vandoraNew').dataset.folds = String(running);
-  $('#vandoraStateWhere').textContent = scan ? `X ${formatNumber(scan.x)}  Z ${formatNumber(scan.z)}, ${formatNumber(scan.radius)} blocks around` : '';
+  const box = scan && vandoraBox(scan);
+  $('#vandoraStateWhere').textContent = !scan ? '' : `X ${formatNumber(scan.x)}  Z ${formatNumber(scan.z)}, ${scan.marked ? `${formatNumber(box.x2 - box.x1)} × ${formatNumber(box.z2 - box.z1)} blocks` : `${formatNumber(scan.radius)} blocks around`}`;
+  renderVandoraSelection();
   renderVandoraPcs();
   for (const button of $$('#vandoraView [data-vandora-action]')) button.disabled = vandora.busy;
   $('#vandoraErase').hidden = running || !(data.finds.length || vandora.tiles.size);
@@ -264,6 +287,9 @@ async function vandoraAction(action) {
     if (action === 'start') {
       const value = id => ($(id).value.trim() === '' ? null : Number($(id).value));
       await postJson('/api/vandora/scan', { accountId: vandora.accountId || null, x: value('#vandoraX'), z: value('#vandoraZ'), radius: value('#vandoraRadius') });
+    } else if (action === 'start-area') {
+      await postJson('/api/vandora/scan', { accountId: vandora.accountId || null, area: vandoraSelectionArea() });
+      vandora.selection = null;
     } else if (action === 'stop' && scan?.state === 'requested') {
       await deleteJson(`/api/vandora/scan?accountId=${encodeURIComponent(vandora.accountId)}`);
     } else if (action === 'erase') {
@@ -341,7 +367,8 @@ function showVandoraArea() {
   const height = canvas.clientHeight || 480;
   const { scan, finds } = vandora.data || {};
   if (scan) {
-    const scale = Math.min(width, height) / (scan.radius * 2 * 1.15);
+    const box = vandoraBox(scan);
+    const scale = Math.min(width / (box.x2 - box.x1), height / (box.z2 - box.z1)) / 1.15;
     vandora.view = { x: scan.x, z: scan.z, scale: Math.min(4, scale) };
   } else {
     const region = [...vandora.tiles.keys()].map(key => key.split(',').map(Number)).find(([level]) => level === 0);
@@ -368,6 +395,7 @@ function vandoraTile(key) {
   return tile.image;
 }
 
+/** The map goes on a canvas of its own, so that only the bot is drawn anew while nothing else changes. */
 function drawVandora() {
   const canvas = $('#vandoraMap');
   const width = canvas.clientWidth;
@@ -378,7 +406,9 @@ function drawVandora() {
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
   }
-  const ctx = canvas.getContext('2d');
+  const base = vandora.base ||= document.createElement('canvas');
+  if (base.width !== canvas.width || base.height !== canvas.height) { base.width = canvas.width; base.height = canvas.height; }
+  const ctx = base.getContext('2d');
   const { view } = vandora;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.fillStyle = vandoraColor('--area-map-bg');
@@ -410,7 +440,8 @@ function drawVandora() {
     ctx.strokeStyle = vandoraColor('--accent');
     ctx.lineWidth = 2;
     ctx.setLineDash([8, 6]);
-    ctx.strokeRect(sx(scan.x - scan.radius), sz(scan.z - scan.radius), scan.radius * 2 * view.scale, scan.radius * 2 * view.scale);
+    const box = vandoraBox(scan);
+    ctx.strokeRect(sx(box.x1), sz(box.z1), (box.x2 - box.x1) * view.scale, (box.z2 - box.z1) * view.scale);
     ctx.setLineDash([]);
     ctx.beginPath();
     ctx.moveTo(sx(scan.x) - 7, sz(scan.z)); ctx.lineTo(sx(scan.x) + 7, sz(scan.z));
@@ -429,22 +460,89 @@ function drawVandora() {
     ctx.strokeStyle = outline;
     ctx.stroke();
   }
-  if (scan?.state === 'running' && scan.progress.x !== undefined) {
-    const x = sx(scan.progress.x);
-    const z = sz(scan.progress.z);
-    ctx.beginPath();
-    ctx.moveTo(x, z - 10); ctx.lineTo(x + 8, z + 7); ctx.lineTo(x - 8, z + 7);
-    ctx.closePath();
-    ctx.fillStyle = vandoraColor('--area-player');
-    ctx.fill();
-    ctx.stroke();
+  drawVandoraSelection(ctx, sx, sz);
+  drawVandoraBot();
+}
+
+// ---------- An area marked on the map
+
+/** Its chunks, both ends in it, or null. */
+function vandoraSelectionArea() {
+  const { selection } = vandora;
+  if (!selection) return null;
+  const chunks = (a, b) => [Math.floor(Math.min(a, b) / 16), Math.floor(Math.max(a, b) / 16)];
+  const [minCX, maxCX] = chunks(selection.x1, selection.x2);
+  const [minCZ, maxCZ] = chunks(selection.z1, selection.z2);
+  return { minCX, minCZ, maxCX, maxCZ };
+}
+
+function renderVandoraSelection() {
+  const area = vandora.selection?.drawing ? null : vandoraSelectionArea();
+  const bar = $('#vandoraSelection');
+  bar.hidden = !area;
+  $('#vandoraSelect').setAttribute('aria-pressed', String(vandora.selecting));
+  $('#vandoraMap').classList?.toggle('is-selecting', vandora.selecting);
+  if (!area) return;
+  $('#vandoraSelectionTitle').textContent = `${formatNumber((area.maxCX - area.minCX + 1) * 16)} × ${formatNumber((area.maxCZ - area.minCZ + 1) * 16)}`;
+  $('#vandoraSelectionScan').textContent = vandoraScanning() ? 'Scan this instead' : 'Scan this area';
+}
+
+function clearVandoraSelection() {
+  vandora.selection = null;
+  vandora.selecting = false;
+  renderVandoraSelection();
+  drawVandoraSoon();
+}
+
+function drawVandoraSelection(ctx, sx, sz) {
+  const area = vandoraSelectionArea();
+  if (!area) return;
+  const { x1, z1, x2, z2 } = vandoraBox({ area });
+  const [left, top, width, height] = [sx(x1), sz(z1), sx(x2) - sx(x1), sz(z2) - sz(z1)];
+  ctx.save();
+  ctx.fillStyle = ctx.strokeStyle = vandoraColor('--gold');
+  ctx.globalAlpha = 0.2;
+  ctx.fillRect(left, top, width, height);
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(left, top, width, height);
+  const label = `${formatNumber(x2 - x1)} × ${formatNumber(z2 - z1)}`;
+  ctx.font = '700 12px system-ui, sans-serif';
+  const room = ctx.measureText(label).width + 12;
+  const above = top > 24 ? top - 22 : top + 4;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+  ctx.fillRect(left, above, room, 19);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(label, left + 6, above + 14);
+  ctx.restore();
+}
+
+/** The bot over the map, again and again for as long as it moves. */
+function drawVandoraBot() {
+  const canvas = $('#vandoraMap');
+  const { view, base } = vandora;
+  const { scan } = vandora.data || {};
+  if (!base || !view || !canvas.clientWidth) return;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(base, 0, 0);
+  const mark = scan?.state === 'running' ? vandora.mover.at() : null;
+  if (!mark) return;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const ratio = canvas.width / width;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  drawMapMover(ctx, mark, (x, z) => [(x - view.x) * view.scale + width / 2, (z - view.z) * view.scale + height / 2], { color: vandoraColor('--area-player'), outline: vandoraColor('--panel') });
+  if (mark.active && !vandora.moverTimer && vandoraActive()) {
+    vandora.moverTimer = setTimeout(() => requestAnimationFrame(() => { vandora.moverTimer = 0; if (!vandora.frame && vandoraActive()) drawVandoraBot(); }), mapMoverFrameMs());
   }
 }
 
 /** The sections of the scan: the one being flown outlined, the one after it dashed, the ones to come under a thin veil. */
 function drawVandoraSections(ctx, sections, sx, sz) {
   const { scan } = vandora.data;
-  const last = { x: Math.floor((scan.x + scan.radius) / 16) * 16 + 16, z: Math.floor((scan.z + scan.radius) / 16) * 16 + 16 };
+  const box = vandoraBox(scan);
+  const last = { x: box.x2, z: box.z2 };
   const start = (axis, origin, n, count) => (n === count ? last[axis] : (origin + n * sections.size) * 16);
   ctx.save();
   ctx.lineWidth = 2;
@@ -520,6 +618,13 @@ function initializeVandora() {
     renderVandora();
     if (action !== 'close') controlVandora('area_explorer_section', { section, action });
   });
+  $('#vandoraSelect').addEventListener('click', () => {
+    const on = !vandora.selecting;
+    clearVandoraSelection();
+    vandora.selecting = on;
+    renderVandoraSelection();
+  });
+  $('#vandoraSelectionClear').addEventListener('click', clearVandoraSelection);
   $('#vandoraZoomIn').addEventListener('click', () => zoomVandora(2));
   $('#vandoraZoomOut').addEventListener('click', () => zoomVandora(0.5));
   $('#vandoraWhole').addEventListener('click', showVandoraArea);
@@ -532,12 +637,34 @@ function initializeVandora() {
     const { view } = vandora;
     if (view) $('#vandoraCoords').textContent = `X ${Math.floor(view.x + (point.x - canvas.clientWidth / 2) / view.scale)}  Z ${Math.floor(view.z + (point.z - canvas.clientHeight / 2) / view.scale)}`;
   };
-  canvas.addEventListener('pointerdown', event => { canvas.setPointerCapture(event.pointerId); pointers.set(event.pointerId, at(event)); if (pointers.size === 1) moved = 0; });
+  const world = point => ({ x: vandora.view.x + (point.x - canvas.clientWidth / 2) / vandora.view.scale, z: vandora.view.z + (point.z - canvas.clientHeight / 2) / vandora.view.scale });
+  // The right button marks an area; by touch, or with the left one, the button on the map does first
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
+  canvas.addEventListener('pointerdown', event => {
+    canvas.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, at(event));
+    if (pointers.size === 1) moved = 0;
+    if (vandora.selection?.drawing) { clearVandoraSelection(); return; } // a second finger: zooming after all
+    if (pointers.size > 1 || !vandora.view || !vandora.data || !(event.button === 2 || event.button === 0 && vandora.selecting)) return;
+    const { x, z } = world(at(event));
+    vandora.section = -1;
+    renderVandoraFlight(vandora.data.scan);
+    vandora.selection = { x1: x, z1: z, x2: x, z2: z, drawing: true };
+    renderVandoraSelection();
+  });
   canvas.addEventListener('pointermove', event => {
     const now = at(event);
     show(now);
     const was = pointers.get(event.pointerId);
     if (!was || !vandora.view) return;
+    if (vandora.selection?.drawing) {
+      const { x, z } = world(now);
+      Object.assign(vandora.selection, { x2: x, z2: z });
+      moved += Math.abs(now.x - was.x) + Math.abs(now.z - was.z);
+      pointers.set(event.pointerId, now);
+      drawVandoraSoon();
+      return;
+    }
     const other = [...pointers].find(([id]) => id !== event.pointerId)?.[1];
     if (other) {
       const factor = Math.hypot(now.x - other.x, now.z - other.z) / Math.max(1, Math.hypot(was.x - other.x, was.z - other.z));
@@ -554,6 +681,16 @@ function initializeVandora() {
   const up = event => {
     const point = pointers.get(event.pointerId);
     pointers.delete(event.pointerId);
+    if (vandora.selection?.drawing) {
+      // Only a click: none, and one there was is gone
+      if (event.type !== 'pointerup' || moved <= 6) { clearVandoraSelection(); return; }
+      vandora.selection.drawing = false;
+      vandora.selecting = false;
+      renderVandoraSelection();
+      drawVandoraSoon();
+      return;
+    }
+    if (event.button === 2) return;
     if (event.type !== 'pointerup' || !point || moved > 6 || !vandora.data || !vandora.view) return;
     const { view } = vandora;
     const near = vandora.data.finds.filter(find => !vandora.kind || find.kind === vandora.kind)
@@ -562,6 +699,7 @@ function initializeVandora() {
     if (!near) {
       const section = vandoraSectionAt(view.x + (point.x - canvas.clientWidth / 2) / view.scale, view.z + (point.z - canvas.clientHeight / 2) / view.scale);
       vandora.section = section === vandora.section ? -1 : section;
+      if (vandora.section >= 0) { vandora.selection = null; renderVandoraSelection(); }
       renderVandoraFlight(vandora.data.scan);
       drawVandoraSoon();
       return;
@@ -577,6 +715,7 @@ function initializeVandora() {
     if (step && vandora.view) { vandora.view.x += step[0] / vandora.view.scale; vandora.view.z += step[1] / vandora.view.scale; drawVandoraSoon(); }
     else if (event.key === '+' || event.key === '=') zoomVandora(2);
     else if (event.key === '-') zoomVandora(0.5);
+    else if (event.key === 'Escape' && (vandora.selection || vandora.selecting)) clearVandoraSelection();
     else return;
     event.preventDefault();
   });
