@@ -286,6 +286,11 @@ function normalizeStatus(raw) {
   } : null;
   const sectors = area ? normalizeSectors(raw.area.sectors) : null;
   if (area && sectors) area.sectors = sectors;
+  // One of our own bots: what its elytras took on this run, and what is left in them
+  const elytra = area && raw.area.elytra;
+  if (elytra && typeof elytra === 'object') {
+    area.elytra = Object.fromEntries(['worn', 'left', 'spares'].map(key => [key, Math.max(0, normalizeInteger(elytra[key], 1e9) ?? 0)]));
+  }
   return {
     player: normalizeText(raw.player, 16),
     phase: normalizeText(raw.phase, 16).toUpperCase() || 'IDLE',

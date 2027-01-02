@@ -4117,6 +4117,28 @@ function normalizeTraderPosition(value, label) {
 }
 
 // Only what the Trader setup holds passes on to the bot
+/** What an Area Explorer command may carry: nothing but these, each checked. */
+function normalizeExplorerControl(commandType, payload = {}) {
+  const invalid = message => Object.assign(new Error(message), { statusCode: 400 });
+  if (commandType === 'area_explorer_section') {
+    if (!Number.isInteger(payload.section) || payload.section < 0 || payload.section > 1_000_000) throw invalid('Pick a section first.');
+    if (!['fly', 'skip'].includes(payload.action)) throw invalid('Unknown action for a section.');
+    return { section: payload.section, action: payload.action };
+  }
+  if (commandType !== 'area_explorer_configure') return {};
+  const settings = {};
+  if (payload.maxSpeed !== undefined) {
+    if (payload.maxSpeed !== null && !(Number.isInteger(payload.maxSpeed) && payload.maxSpeed >= 20 && payload.maxSpeed <= 78)) throw invalid('The speed must be from 20 to 78 blocks a second.');
+    settings.maxSpeed = payload.maxSpeed;
+  }
+  if (payload.leaveAfter !== undefined) {
+    if (typeof payload.leaveAfter !== 'boolean') throw invalid('leaveAfter must be true or false.');
+    settings.leaveAfter = payload.leaveAfter;
+  }
+  if (!Object.keys(settings).length) throw invalid('Nothing to change.');
+  return settings;
+}
+
 function normalizeTraderSettings(payload = {}) {
   const invalid = message => Object.assign(new Error(message), { statusCode:400 });
   const settings = {};
@@ -6538,7 +6560,7 @@ const OPERATOR_BOT_COMMANDS = new Set([
   'stone_miner_learn', 'stone_miner_toggle', 'stone_miner_clear',
   'trader_scan', 'trader_toggle', 'trader_configure',
   'mapartist_toggle', 'mapartist_configure', 'mapartist_reset',
-  'area_explorer_pause', 'area_explorer_resume', 'area_explorer_stop'
+  'area_explorer_pause', 'area_explorer_resume', 'area_explorer_stop', 'area_explorer_configure', 'area_explorer_section'
 ]);
 
 function assertAdminUser(currentUser) {
@@ -6658,6 +6680,8 @@ async function queueAdminBotCommand(currentUser, body) {
     'area_explorer_pause',
     'area_explorer_resume',
     'area_explorer_stop',
+    'area_explorer_configure',
+    'area_explorer_section',
     'child_toggle',
     'child_say',
     'gemini_toggle',
@@ -6733,6 +6757,9 @@ async function queueAdminBotCommand(currentUser, body) {
   if (commandType.startsWith('mapartist_')) assertMapartist(account);
   if (commandType.startsWith('area_explorer_') && !canExplore(account)) {
     throw Object.assign(new Error('This account is not an Area Explorer.'), { statusCode:409 });
+  }
+  if (commandType.startsWith('area_explorer_')) {
+    return queueBotCommand(currentUser, commandType, normalizeExplorerControl(commandType, payload), { accountId });
   }
   if (commandType === 'mapartist_configure') {
     return queueBotCommand(currentUser, commandType, normalizeMapartistSettings(payload), { accountId });

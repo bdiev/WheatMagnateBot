@@ -229,6 +229,18 @@ function testPage() {
   const titles = context.overviewProblems().map(item => item.title);
   assert.deepEqual([...titles], ['farm: Obsidian Farm has a problem', 'miner: the hopper is full', 'farm runs out of pickaxes in 9 hours'], 'the worst first, nothing twice');
   assert.equal(context.overviewCondition(context.state.accounts[1]).word, 'Mining', 'the primary bot reports its miner without a task');
+
+  // Every module the page knows has words of its own for its row
+  const modules = vm.runInContext('OVERVIEW_MODULES', context);
+  for (const module of modules) {
+    set([bot('one', { statusPayload: { connected: true, modules: { [module.key]: { enabled: true, percent: 41.7 } } } })]);
+    const words = context.overviewTask(context.state.accounts[0], { group: 'on' });
+    assert.equal(words[0], module.label);
+    assert.ok(words[1] && words[1] !== 'working' || ['obsidian', 'stone_miner'].includes(module.task), module.task);
+    if (module.key === 'areaExplorer') assert.equal(words[1], '41% explored');
+  }
+  set([bot('one', { statusPayload: { connected: true, areaExplorer: { enabled: true, percent: null } } })]);
+  assert.equal(context.overviewTask(context.state.accounts[0], { group: 'on' })[1], 'exploring', 'a private run tells no more');
 }
 
 function testWiring() {

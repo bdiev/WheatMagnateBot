@@ -6316,8 +6316,7 @@ async function executeBotCommand(command) {
   if (type.startsWith('area_explorer_')) {
     const action = type.slice('area_explorer_'.length);
     if (!primaryExplorer) throw new Error('The Area Explorer needs the database.');
-    if (!['pause', 'resume', 'stop'].includes(action)) throw new Error('Unsupported Area Explorer action.');
-    const status = primaryExplorer[action]();
+    const status = primaryExplorer.control(action, payload);
     await writeBotStatusSnapshot().catch(() => {});
     return status;
   }
@@ -7560,7 +7559,7 @@ async function executeManagedAccountCommand(command) {
     return runtime.mapartist.getStatus();
   }
   if (type.startsWith('area_explorer_')) {
-    const status = runtime.controlAreaExplorer(type.slice('area_explorer_'.length));
+    const status = runtime.controlAreaExplorer(type.slice('area_explorer_'.length), payload);
     await persistManagedRuntimeStatus(runtime.getStatus()).catch(() => {});
     return status;
   }

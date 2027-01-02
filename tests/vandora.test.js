@@ -212,6 +212,10 @@ async function testFinishedInTheAir() {
   await wait(1_900);
   let status = flew.getStatus();
   assert.deepEqual([status.enabled, status.running, status.phase], [true, true, 'HOME'], 'not left to fall');
+  flew.control('configure', { maxSpeed: 45, leaveAfter: true });
+  assert.throws(() => flew.control('configure', { maxSpeed: 500 }), /speed/);
+  assert.throws(() => flew.control('section', { section: 0, action: 'fly' }), /on its way home/);
+  assert.throws(() => flew.control('constructor'), /Unsupported/);
   flew.dispose();
 
   const fresh = await rig({ ...saved, home: null, startedFlying: false });

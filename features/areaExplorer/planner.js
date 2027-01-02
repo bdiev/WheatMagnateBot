@@ -2,16 +2,23 @@
 
 /**
  * Plans the flight over a rectangle of chunks so that each of them gets loaded.
- * Flying over a chunk loads everything within `reach` chunks around it, so the
- * area is flown in strips along its longer side, from its edges inwards, and
- * the next strip is chosen only when the last one is flown: whatever the server
- * held back, or the map had already, is counted as it really is.
+ * Flying over a chunk loads everything within `reach` chunks around it. A big
+ * area is split into sections, and each is finished before the bot goes on to
+ * the one beside it, row after row. A section is flown in strips from the side
+ * the bot comes in by to the side the next section is on, and the next strip is
+ * chosen only when the last one is flown: whatever the server held back, or the
+ * map had already, is counted as it really is.
  *
- * A chunk flown past without loading waits for the next pass; after MAX_TRIES
- * it is given up on. Pure logic, no game.
+ * A chunk flown past without loading is flown over once more before the section
+ * is left. What still has not loaded gets its last try after all the sections,
+ * and is then given up on. Pure logic, no game.
  */
 
 const MAX_TRIES = 3;
+// Of them, on the spot
+const SECTION_TRIES = 2;
+// About this many chunks to a side of a section, in whole strips
+const SECTION_SIDE = 64;
 const SKIPPED = 200;
 const DONE = 255;
 // An empty stretch of a strip longer than this many chunks splits it
@@ -24,44 +31,167 @@ class CoveragePlanner {
     this.cols = maxCX - minCX + 1;
     this.rows = maxCZ - minCZ + 1;
     this.total = this.cols * this.rows;
-    this.alongX = this.cols >= this.rows;
-    this.length = this.alongX ? this.cols : this.rows;
-    this.lines = this.alongX ? this.rows : this.cols;
     this.cells = cells && cells.length === this.total ? Uint8Array.from(cells) : new Uint8Array(this.total);
+    // How often the chunks of the last strip chosen had been flown past before
     this.pass = 0;
+    this.sections = { size: Math.max(this.cols, this.rows), flipX: false, flipZ: false, current: -1 };
+    this.layOut();
     this.known = 0;
     this.version = 1;
     this.recount();
   }
 
+  // ---------- Sections
+
+  /** Splits the area, beginning at the corner next to chunk (cx, cz). Returns what to save and give to useSections(). */
+  split(cx, cz, reach) {
+    const width = 2 * reach + 1;
+    const size = Math.max(1, Math.round(SECTION_SIDE / width)) * width;
+    this.useSections({ size, flipX: cx > (this.minCX + this.maxCX) / 2, flipZ: cz > (this.minCZ + this.maxCZ) / 2, current: -1 });
+    return this.sections;
+  }
+
+  useSections(sections) {
+    this.sections = sections;
+    this.layOut();
+    this.recount();
+  }
+
+  /** The last section of a row takes what is left over, if that is less than half of one. */
+  layOut() {
+    const { size } = this.sections;
+    this.across = Math.max(1, Math.round(this.cols / size));
+    this.down = Math.max(1, Math.round(this.rows / size));
+    this.sectionCount = this.across * this.down;
+  }
+
+  sectionOf(x, z) {
+    const { size } = this.sections;
+    return Math.min(this.down - 1, Math.floor(z / size)) * this.across + Math.min(this.across - 1, Math.floor(x / size));
+  }
+
+  /** The section's chunks, counted from the area's corner. */
+  bounds(section) {
+    const { size } = this.sections;
+    const sx = section % this.across;
+    const sz = Math.floor(section / this.across);
+    return {
+      x0: sx * size, z0: sz * size,
+      x1: sx === this.across - 1 ? this.cols - 1 : (sx + 1) * size - 1, z1: sz === this.down - 1 ? this.rows - 1 : (sz + 1) * size - 1
+    };
+  }
+
+  /** The n-th section of the way: to and fro along the shorter side, so that the next one is always beside. */
+  sectionAt(n) {
+    const { flipX, flipZ } = this.sections;
+    const byRows = this.across <= this.down;
+    const side = byRows ? this.across : this.down;
+    const row = Math.floor(n / side);
+    const at = row % 2 ? side - 1 - n % side : n % side;
+    let sx = byRows ? at : row;
+    let sz = byRows ? row : at;
+    if (flipX) sx = this.across - 1 - sx;
+    if (flipZ) sz = this.down - 1 - sz;
+    return sz * this.across + sx;
+  }
+
+  /** Chunks of a section to fly over still: in the last round all that is missing, before it what has tries left there. */
+  leftIn(section, last) {
+    let count = 0;
+    for (let tries = 0; tries < (last ? MAX_TRIES : SECTION_TRIES); tries += 1) count += this.left[section * MAX_TRIES + tries];
+    return count;
+  }
+
+  /** Every section was finished: only what would not load in them is left. */
+  get lastRound() {
+    let tried = 0;
+    for (let i = SECTION_TRIES; i < this.left.length; i += MAX_TRIES) tried += this.left[i];
+    return tried > 0 && tried === this.remaining;
+  }
+
+  /** The section being flown, and the one after it, chosen anew when one is done; null when all is. */
+  choose() {
+    const last = this.lastRound;
+    const has = section => section >= 0 && section < this.sectionCount && this.leftIn(section, last) > 0;
+    const order = [];
+    for (let n = 0; n < this.sectionCount; n += 1) order.push(this.sectionAt(n));
+    const { sections } = this;
+    if (!has(sections.current)) {
+      // On from where it is; the ones behind were left for a reason, or given back by a restart
+      const from = last && !this.roundBegun ? 0 : Math.max(0, order.indexOf(sections.current));
+      this.roundBegun = last;
+      sections.current = order.slice(from).find(has) ?? order.find(has) ?? -1;
+    }
+    if (sections.current < 0) return null;
+    const place = order.indexOf(sections.current);
+    return { current: sections.current, next: order.slice(place + 1).find(has) ?? order.slice(0, place).find(has) ?? -1 };
+  }
+
+  eachIn(section, visit) {
+    const { x0, z0, x1, z1 } = this.bounds(section);
+    for (let z = z0; z <= z1; z += 1) for (let x = x0; x <= x1; x += 1) visit(z * this.cols + x);
+  }
+
+  /** On to this section now: what is missing in it gets all its tries again. One with nothing missing is flown anew. */
+  flyTo(section) {
+    let missing = 0;
+    this.eachIn(section, i => { if (this.cells[i] !== DONE) missing += 1; });
+    this.eachIn(section, i => { if (!missing || this.cells[i] !== DONE) this.cells[i] = 0; });
+    this.sections.passedOver = (this.sections.passedOver || []).filter(item => item !== section);
+    this.sections.current = section;
+    this.changed();
+  }
+
+  /** Leaves out what is missing in the section. */
+  passOver(section) {
+    this.eachIn(section, i => { if (this.cells[i] !== DONE) this.cells[i] = SKIPPED; });
+    this.sections.passedOver = [...new Set([...(this.sections.passedOver || []), section])];
+    this.changed();
+  }
+
+  changed() {
+    this.recount();
+    this.known = Math.min(this.known, this.done);
+    this.version += 1;
+  }
+
+  /** The sections as the site shows them: one letter each, row by row. */
+  sectionState() {
+    let done = 0;
+    let deferred = 0;
+    const passedOver = new Set(this.sections.passedOver);
+    const after = this.finished ? null : this.choose();
+    const cells = Array.from({ length: this.sectionCount }, (_, section) => {
+      const left = this.left[section * MAX_TRIES] + this.left[section * MAX_TRIES + 1];
+      const waits = this.left[section * MAX_TRIES + SECTION_TRIES];
+      if (!left && !waits) {
+        if (passedOver.has(section)) return 's';
+        done += 1;
+        return 'c';
+      }
+      if (!left) deferred += 1;
+      return section === after?.current ? 'a' : section === after?.next ? 'n' : left ? 'o' : 'd';
+    });
+    return {
+      size: this.sections.size, cols: this.across, rows: this.down, count: this.sectionCount, done, deferred, skipped: passedOver.size,
+      originX: this.minCX, originZ: this.minCZ, cells: cells.join('')
+    };
+  }
+
+  // ---------- Chunks
+
   recount() {
     this.done = this.skipped = 0;
-    for (const cell of this.cells) {
+    // What is missing in each section, by how often it was flown past
+    this.left = new Uint32Array(this.sectionCount * MAX_TRIES);
+    for (let i = 0; i < this.total; i += 1) {
+      const cell = this.cells[i];
       if (cell === DONE) this.done += 1;
       else if (cell === SKIPPED) this.skipped += 1;
-    }
-    this.countPass();
-  }
-
-  /** What is left for this pass, line by line; with nothing left, the next pass begins. */
-  countPass() {
-    for (; this.pass < MAX_TRIES; this.pass += 1) {
-      this.left = new Uint32Array(this.lines);
-      let any = false;
-      for (let i = 0; i < this.total; i += 1) {
-        if (this.cells[i] !== this.pass) continue;
-        this.left[this.alongX ? Math.floor(i / this.cols) : i % this.cols] += 1;
-        any = true;
-      }
-      if (any) return;
+      else this.left[this.sectionOf(i % this.cols, Math.floor(i / this.cols)) * MAX_TRIES + cell] += 1;
     }
   }
 
-  index(line, at) { return this.alongX ? line * this.cols + at : at * this.cols + line; }
-  /** The line and the place along it of a chunk. */
-  place(cx, cz) {
-    return this.alongX ? { line: cz - this.minCZ, at: cx - this.minCX } : { line: cx - this.minCX, at: cz - this.minCZ };
-  }
   contains(cx, cz) { return cx >= this.minCX && cx <= this.maxCX && cz >= this.minCZ && cz <= this.maxCZ; }
 
   /** The chunk has been seen. True when it was still missing. */
@@ -71,7 +201,7 @@ class CoveragePlanner {
     const was = this.cells[i];
     if (was === DONE) return false;
     if (was === SKIPPED) this.skipped -= 1;
-    else if (was === this.pass) this.left[this.place(cx, cz).line] -= 1;
+    else this.left[this.sectionOf(cx - this.minCX, cz - this.minCZ) * MAX_TRIES + was] -= 1;
     this.cells[i] = DONE;
     this.done += 1;
     this.version += 1;
@@ -94,27 +224,43 @@ class CoveragePlanner {
 
   /**
    * The next strip from chunk (cx, cz), or null when all is flown:
-   * { lo, hi } its lines, { from, to } its ends, as chunks: start, end.
+   * { lo, hi } its lines, { from, to } its ends, and as chunks: start, end.
    */
   next(cx, cz, reach) {
-    if (this.finished) return null;
-    if (!this.left.some(count => count > 0)) this.countPass();
-    if (this.pass >= MAX_TRIES) return null;
-    const here = this.place(cx, cz);
-    let first = 0;
-    while (!this.left[first]) first += 1;
-    let last = this.lines - 1;
-    while (!this.left[last]) last -= 1;
+    const chosen = this.finished ? null : this.choose();
+    if (!chosen) return null;
+    const { x0, z0, x1, z1 } = this.bounds(chosen.current);
+    // Across the way on, so that the last strip is flown beside the next section
+    let onX = 0;
+    let onZ = 0;
+    if (chosen.next >= 0) {
+      onX = Math.sign(chosen.next % this.across - chosen.current % this.across);
+      onZ = Math.sign(Math.floor(chosen.next / this.across) - Math.floor(chosen.current / this.across));
+    }
+    const alongX = onX && !onZ ? false : onZ && !onX ? true : x1 - x0 >= z1 - z0;
+    const on = alongX ? onZ : onX;
+    const [line0, line1, at0, at1] = alongX ? [z0, z1, x0, x1] : [x0, x1, z0, z1];
+    const cell = (line, at) => this.cells[alongX ? line * this.cols + at : at * this.cols + line];
+    const section = chosen.current * MAX_TRIES;
+    this.pass = 0;
+    while (!this.left[section + this.pass]) this.pass += 1;
+    const wanted = line => { for (let at = at0; at <= at1; at += 1) if (cell(line, at) === this.pass) return true; return false; };
+    let first = line0;
+    while (!wanted(first)) first += 1;
+    let last = line1;
+    while (!wanted(last)) last -= 1;
+
+    const here = alongX ? { line: cz - this.minCZ, at: cx - this.minCX } : { line: cx - this.minCX, at: cz - this.minCZ };
     const width = 2 * reach + 1;
-    const fromStart = Math.abs(here.line - first) <= Math.abs(here.line - last);
+    const fromStart = this.pass === 0 && on ? on > 0 : Math.abs(here.line - first) <= Math.abs(here.line - last);
     const lo = fromStart ? first : Math.max(first, last - width + 1);
     const hi = fromStart ? Math.min(last, first + width - 1) : last;
 
     const pieces = [];
-    for (let at = 0; at < this.length; at += 1) {
-      let wanted = false;
-      for (let line = lo; line <= hi && !wanted; line += 1) wanted = this.cells[this.index(line, at)] === this.pass;
-      if (!wanted) continue;
+    for (let at = at0; at <= at1; at += 1) {
+      let any = false;
+      for (let line = lo; line <= hi && !any; line += 1) any = cell(line, at) === this.pass;
+      if (!any) continue;
       const piece = pieces[pieces.length - 1];
       if (piece && at - piece.to <= SPLIT_GAP) piece.to = at;
       else pieces.push({ from: at, to: at });
@@ -123,14 +269,20 @@ class CoveragePlanner {
     const piece = pieces.reduce((best, item) => (away(item) < away(best) ? item : best));
     const forward = Math.abs(piece.from - here.at) <= Math.abs(piece.to - here.at);
     const middle = Math.round((lo + hi) / 2);
-    const chunk = at => (this.alongX
+    // What loads is round: this far before the strip's ends their corners are in sight as well
+    const short = this.pass > 0 ? 0 : Math.min(Math.floor(Math.sqrt(4 * reach)), Math.floor((piece.to - piece.from) / 2));
+    const chunk = at => (alongX
       ? { cx: this.minCX + at, cz: this.minCZ + middle }
       : { cx: this.minCX + middle, cz: this.minCZ + at });
-    return {
-      lo, hi, middle, from: piece.from, to: piece.to, forward,
-      start: chunk(forward ? piece.from : piece.to), end: chunk(forward ? piece.to : piece.from)
-    };
+    const ends = [chunk(piece.from + short), chunk(piece.to - short)];
+    if (!forward) ends.reverse();
+    return { alongX, lo, hi, middle, from: piece.from, to: piece.to, forward, start: ends[0], end: ends[1] };
   }
+
+  /** The place along a strip of a chunk. */
+  along(leg, cx, cz) { return leg.alongX ? cx - this.minCX : cz - this.minCZ; }
+
+  index(leg, line, at) { return leg.alongX ? line * this.cols + at : at * this.cols + line; }
 
   /** Cells of the strip still missing between two places along it, and how many were looked at. */
   missingIn(leg, from, to) {
@@ -139,14 +291,14 @@ class CoveragePlanner {
     for (let at = Math.max(leg.from, Math.min(from, to)); at <= Math.min(leg.to, Math.max(from, to)); at += 1) {
       for (let line = leg.lo; line <= leg.hi; line += 1) {
         looked += 1;
-        if (this.cells[this.index(line, at)] < SKIPPED) missing += 1;
+        if (this.cells[this.index(leg, line, at)] < SKIPPED) missing += 1;
       }
     }
     return { missing, looked };
   }
 
   /**
-   * The strip is flown. What is missing in it waits for the next pass. Returns
+   * The strip is flown. What is missing in it waits for its next try. Returns
    * the reach it really had: the furthest line to both sides of which most loaded.
    */
   finish(leg) {
@@ -155,12 +307,14 @@ class CoveragePlanner {
       const side = Math.abs(line - leg.middle);
       const count = seen.get(side) || { loaded: 0, all: 0 };
       for (let at = leg.from; at <= leg.to; at += 1) {
-        const i = this.index(line, at);
+        const i = this.index(leg, line, at);
         count.all += 1;
         if (this.cells[i] >= SKIPPED) { count.loaded += 1; continue; }
-        if (this.cells[i] === this.pass) this.left[line] -= 1;
+        const section = this.sectionOf(i % this.cols, Math.floor(i / this.cols)) * MAX_TRIES;
+        this.left[section + this.cells[i]] -= 1;
         this.cells[i] += 1;
-        if (this.cells[i] >= MAX_TRIES) { this.cells[i] = SKIPPED; this.skipped += 1; }
+        if (this.cells[i] < MAX_TRIES) this.left[section + this.cells[i]] += 1;
+        else { this.cells[i] = SKIPPED; this.skipped += 1; }
       }
       seen.set(side, count);
     }

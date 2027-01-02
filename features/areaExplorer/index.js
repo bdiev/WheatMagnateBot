@@ -52,6 +52,8 @@ const TAKEOFF_MS = 40_000;
 const SCAN_BUDGET_MS = 6;
 const SETTLE_TICKS = 60;
 const MIN_SWEEP_SPEED = 25;
+// Limits the site may set, in blocks a second
+const SPEED_LIMITS = Object.freeze({ min: 20, max: 78 });
 const HAZARD = /lava|water|fire|magma|cactus|campfire|powder_snow|sweet_berry|wither_rose|cobweb|pointed_dripstone|portal|bubble|farmland|turtle_egg|sculk|pressure_plate|tripwire|slime|honey|dragon_egg/;
 
 const wait = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); });
@@ -76,6 +78,8 @@ function createAreaExplorer({
   let session = 0;
   let mode = 'idle';
   let leg = null;
+  // The connection's own count of what its flight took, as last added to the run's
+  let counted = {};
   let target = null;
   let settle = 0;
   let blocked = 0;
@@ -126,6 +130,7 @@ function createAreaExplorer({
     try {
       planner = new CoveragePlanner(run.area, zlib.inflateSync(Buffer.from(cells, 'base64')));
       planner.known = run.known || 0;
+      if (run.sections) planner.useSections(run.sections);
     } catch { planner = null; }
   }
 
@@ -194,6 +199,7 @@ function createAreaExplorer({
   }
 
   async function begin(wanted) {
+    tally();
     const before = run;
     const { area } = wanted;
     run = {
@@ -238,7 +244,7 @@ function createAreaExplorer({
     commandState(ended.commandId, state, state === 'completed' ? '' : message);
     note(state === 'completed' ? 'finish' : 'stop', message, level || (state === 'completed' ? 'success' : 'warn'));
     await drainScans();
-    if (ended.private) scanEnd = { id: ended.scanId, state, message, progress: { percent: planner ? planner.percent : 0, phase: null, paused: false } };
+    if (ended.private) scanEnd = { id: ended.scanId, state, message, progress: { percent: planner ? planner.percent : 0, phase: null, paused: false, flight: flightFacts() } };
     run = null;
     planner = null;
     await sendMap(true).catch(() => {});
@@ -301,8 +307,11 @@ function createAreaExplorer({
         if (run.kind === 'EXPLORE') await link.knownChunks(run.server, run.dimension, run.area, (cx, cz) => fresh.markKnown(cx, cz));
         if (stale()) return;
         planner = fresh;
+        run.sections = null;
         if (planner.known) note('phase', `${planner.known} of ${planner.total} chunks are on the map already: skipping them.`);
       }
+      // From the corner it comes to first; a run from before a restart keeps to its way
+      if (!run.sections) run.sections = planner.split(Math.floor(current.entity.position.x / 16), Math.floor(current.entity.position.z / 16), reach);
       if (!run.ending && planner.finished) {
         const message = 'The whole area is on the map already.';
         if (!run.startedFlying || run.landed) { wrapUp('completed', message); return; }
@@ -501,6 +510,11 @@ function createAreaExplorer({
       return { climb: mode === 'landed' ? 0 : 1 };
     }
     if (mode === 'land') return landing(position);
+    const wish = flyOn({ position, tick });
+    return run.maxSpeed ? { ...wish, maxSpeed: Math.min(run.maxSpeed, wish.maxSpeed ?? Infinity) } : wish;
+  }
+
+  function flyOn({ position, tick }) {
     if (position.y < cruiseY() - 0.5) {
       // Joined under something: sideways until the way up is free
       if (flight.collision.clearVertical(position, 1, 1) < 0.5) {
@@ -527,10 +541,10 @@ function createAreaExplorer({
         return {};
       }
       leg.stage = 'start';
-      if (planner.pass > 0 && run.pass !== planner.pass) { run.pass = planner.pass; note('phase', `Flying over ${planner.remaining} missed chunks again.`); }
+      if (planner.lastRound && !run.lastRound) { run.lastRound = true; note('phase', `Flying over ${planner.remaining} missed chunks again.`); }
     }
     const aim = leg[leg.stage];
-    const along = planner.place(cx, cz).at;
+    const along = planner.along(leg, cx, cz);
     const { distance, wish } = towards(position, center(aim.cx), center(aim.cz), { maxSpeed: leg.stage === 'end' ? sweepSpeed : Infinity });
     if (leg.stage === 'start') {
       if (distance < 6) leg.stage = 'end';
@@ -669,6 +683,38 @@ function createAreaExplorer({
     try { await mapping; } finally { mapping = null; }
   }
 
+  // ---------- What the flight takes
+
+  /** Adds what this connection's flight took since the last look to the run's own count. */
+  function tally() {
+    if (!flight) return;
+    const now = flight.getStats();
+    const since = name => (now[name] >= (counted[name] || 0) ? now[name] - (counted[name] || 0) : now[name]);
+    if (run) {
+      const took = run.took ||= { worn: 0, changed: 0, blocks: 0, ticks: 0 };
+      took.worn += since('durabilityLost');
+      took.changed += since('swaps');
+      took.blocks += since('distance');
+      took.ticks += since('flightTicks');
+    }
+    counted = now;
+  }
+
+  /** The flight in numbers, for the administrators. */
+  function flightFacts() {
+    tally();
+    const { worn = 0, changed = 0, blocks = 0, ticks = 0 } = run?.took || {};
+    const facts = { worn, changed, blocks: Math.round(blocks), seconds: Math.round(ticks / 20), maxSpeed: run?.maxSpeed || null, leaveAfter: Boolean(run?.leaveAfter) };
+    if (planner) facts.chunks = { done: planner.done - planner.known, total: planner.total - planner.known, skipped: planner.skipped };
+    if (!inGame() || !flight) return facts;
+    const on = flight.elytraRemaining();
+    const spares = flight.spares().map(item => flight.elytraRemaining(item));
+    return {
+      ...facts, speed: Math.round(flight.getStats().speed), health: Math.round(Number(bot.health) || 0), food: Math.round(Number(bot.food) || 0),
+      elytra: { on, spares: spares.length, left: spares.reduce((sum, left) => sum + left, on) }
+    };
+  }
+
   // ---------- Reporting
 
   function phase() {
@@ -676,7 +722,7 @@ function createAreaExplorer({
     if (!inGame()) return 'MENU';
     if (!planner || mode === 'prepare') return 'SCAN';
     if (finishing === run || mode === 'return' || mode === 'land' || mode === 'landed') return 'HOME';
-    return planner.pass > 0 ? 'CLEANUP' : 'SWEEP';
+    return planner.lastRound ? 'CLEANUP' : 'SWEEP';
   }
 
   /** Seconds left, from how fast chunks came in over the last minutes. */
@@ -690,19 +736,25 @@ function createAreaExplorer({
     return gone > 0 && took > 10 ? Math.round(planner.remaining * took / gone) : null;
   }
 
+  /** How the area's sections go, as the site draws them; null for an area too small to split. */
+  function sectionState() { return planner && run.sections && planner.sectionCount > 1 ? { ...planner.sectionState(), reach } : null; }
+
   function statusReport() {
     // Nobody is told where a bot with no run stands: it may be somebody's base
     if (!run || run.private) return { player: account().username, phase: inGame() ? 'IDLE' : 'MENU', mode: 'Strips', paused: false };
     const at = bot?.entity?.position;
     const body = {
-      player: account().username, phase: phase(), mode: run?.kind === 'RESCAN' ? 'Rescan' : 'Strips', paused: Boolean(run?.paused),
+      player: account().username, phase: phase(), mode: run?.kind === 'RESCAN' ? 'Rescan' : 'Sectors', paused: Boolean(run?.paused),
       // Left out when not known: null would count as 0
       percent: run && planner ? planner.percent : undefined, etaSeconds: (run && eta()) ?? undefined,
       ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z), yaw: (180 - bot.entity.yaw * 180 / Math.PI + 360) % 360 } : {})
     };
     if (run && inGame()) {
+      const sectors = sectionState();
       const { minCX, minCZ, maxCX, maxCZ } = run.area;
-      body.area = { minX: minCX * 16, minZ: minCZ * 16, maxX: maxCX * 16 + 15, maxZ: maxCZ * 16 + 15 };
+      body.area = { minX: minCX * 16, minZ: minCZ * 16, maxX: maxCX * 16 + 15, maxZ: maxCZ * 16 + 15, ...(sectors ? { sectors } : {}) };
+      const { worn, elytra } = flightFacts();
+      if (elytra) body.area.elytra = { worn, left: elytra.left, spares: elytra.spares };
       if (finds) body.runFinds = { ...finds.counts };
       const due = sentCoverage.run !== run || Date.now() - sentCoverage.at > COVERAGE_MS;
       if (planner && due && (sentCoverage.run !== run || sentCoverage.version !== planner.version)) {
@@ -753,7 +805,7 @@ function createAreaExplorer({
       await link.vandora.saveScan(run.scanId, {
         state: 'running', message: run.said || '',
         progress: {
-          phase: phase(), paused: Boolean(run.paused), percent: planner ? planner.percent : 0, etaSeconds: eta(), online: inGame(),
+          phase: phase(), paused: Boolean(run.paused), percent: planner ? planner.percent : 0, etaSeconds: eta(), online: inGame(), sections: sectionState(), flight: flightFacts(),
           ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) } : {}), ...(finds ? { finds: { ...finds.counts } } : {})
         }
       });
@@ -790,6 +842,7 @@ function createAreaExplorer({
     if (disposed) return;
     const now = Date.now();
     beat += 1;
+    tally();
     if (run && inGame() && flight?.isActive()) {
       if (beat % 2 === 0) {
         try {
@@ -846,7 +899,8 @@ function createAreaExplorer({
 
   function onSetback(info) {
     const now = Date.now();
-    setbacks = [...setbacks.filter(at => now - at < 60_000), now];
+    // One hitch is answered with a pull for every step sent during it: that is one, not many
+    if (now - (setbacks.at(-1) ?? 0) >= 500) setbacks = [...setbacks.filter(at => now - at < 60_000), now];
     if (now - lastSetbackNote > 60_000) {
       lastSetbackNote = now;
       note('warning', `The server pulled the bot back at ${Math.round(info.speed)} blocks/s${Math.abs(info.vertical) > 1 ? `, ${Math.round(info.vertical)} up` : ''}.`, 'warn');
@@ -878,12 +932,14 @@ function createAreaExplorer({
 
   function detachBot() {
     if (!bot) return;
+    tally();
     const flew = run && flight?.isActive();
     session += 1;
     mode = 'idle';
     leg = target = null;
     flight?.dispose();
     flight = null;
+    counted = {};
     finds = finds && run ? (run.finds = finds.memory(), null) : null;
     bot.removeListener?.('chunkColumnLoad', onChunk);
     bot.removeListener?.('health', onHealth);
@@ -915,6 +971,47 @@ function createAreaExplorer({
     return getStatus();
   }
 
+  /** While it flies: { maxSpeed: blocks a second or null for as fast as it goes, leaveAfter: off the server once it has landed }. */
+  function configure({ maxSpeed, leaveAfter } = {}) {
+    requireRun();
+    if (maxSpeed !== undefined) {
+      if (maxSpeed !== null && !(Number.isInteger(maxSpeed) && maxSpeed >= SPEED_LIMITS.min && maxSpeed <= SPEED_LIMITS.max)) {
+        throw new Error(`The speed must be from ${SPEED_LIMITS.min} to ${SPEED_LIMITS.max} blocks a second.`);
+      }
+      run.maxSpeed = maxSpeed;
+    }
+    if (leaveAfter !== undefined) run.leaveAfter = Boolean(leaveAfter);
+    void save();
+    return getStatus();
+  }
+
+  /** { section: its number, row by row, action: 'fly' now, or 'skip' }. */
+  function section({ section: number, action } = {}) {
+    requireRun();
+    if (!planner || !run.sections) throw new Error('The bot has not begun yet.');
+    if (run.ending) throw new Error('The bot is on its way home.');
+    if (!Number.isInteger(number) || number < 0 || number >= planner.sectionCount) throw new Error('There is no such section.');
+    if (!['fly', 'skip'].includes(action)) throw new Error('Unknown action for a section.');
+    if (action === 'skip') planner.passOver(number);
+    else {
+      planner.flyTo(number);
+      run.lastRound = false;
+      // What is in sight already does not load again
+      if (inGame()) for (const { chunkX, chunkZ, column } of bot.world.getColumns()) loaded(Number(chunkX), Number(chunkZ), column);
+    }
+    leg = null;
+    pace = [];
+    void save();
+    return getStatus();
+  }
+
+  const controls = { pause, resume, stop, configure, section };
+  /** What the site's buttons ask for. */
+  function control(action, payload) {
+    if (!Object.hasOwn(controls, action)) throw new Error('Unsupported Area Explorer action.');
+    return controls[action](payload);
+  }
+
   function getStatus() {
     // The status is seen by others than the administrators
     if (run?.private) {
@@ -930,7 +1027,7 @@ function createAreaExplorer({
   return {
     /** Resolves once a run from before a restart is known. */
     ready,
-    attachBot, onSpawn, detachBot, pause, resume, stop, getStatus,
+    attachBot, onSpawn, detachBot, pause, resume, stop, control, getStatus,
     isBusy: () => Boolean(run || flight?.isActive()),
     /** Players near, and the like: what would lock an idle bot out only sends a run off for a while. */
     escape: message => { if (!run || !flight?.isActive()) return false; escape('warning', message); return true; },

@@ -1875,10 +1875,11 @@ function overviewTask(account, condition) {
     mapartist: () => module.stage === 'build' && module.total
       ? `${Math.floor(100 * (module.placed || 0) / module.total)}% of map ${(module.tile || 0) + 1}/${module.tileCount}`
       : module.stage === 'rest' ? 'done, fills the chests' : `map ${(module.tile || 0) + 1}/${module.tileCount || 1}`,
+    area_explorer: () => module.paused ? 'paused' : module.percent == null ? 'exploring' : `${Math.floor(module.percent)}% explored`,
     kill_aura: () => info.killsToday == null ? 'on' : `${overviewCount(info.killsToday, 'kill')} today`,
     follow: () => module.targetUsername || account.statusPayload?.followTarget || 'on'
   };
-  return [work.label, results[work.task]()];
+  return [work.label, results[work.task]?.() || 'working'];
 }
 
 /** Everything a person has to look at, the worst first. */
@@ -9848,6 +9849,7 @@ function renderAreaExplorerRunCard(status, now, sectorsGrid, openSectors) {
   const counter = (key, label) => `<span class="area-explorer-tl-count${previous && counts[key] > previous[key] ? ' is-bump' : ''}"><b>${formatNumber(counts[key] || 0)}</b> ${label}</span>`;
 
   const position = status.x === null ? '' : `X ${status.x}${status.y === null || status.y === undefined ? '' : ` · Y ${status.y}`} · Z ${status.z}`;
+  const elytra = status.area?.elytra;
   const sectors = status.area?.sectors;
   const sectorsText = sectors ? [`${formatNumber(Math.min(sectors.done + 1, sectors.count))} / ${formatNumber(sectors.count)} sectors`,
     sectors.deferred ? `${formatNumber(sectors.deferred)} deferred` : '', sectors.skipped ? `${formatNumber(sectors.skipped)} skipped` : ''].filter(Boolean).join(' · ') : '';
@@ -9879,6 +9881,7 @@ function renderAreaExplorerRunCard(status, now, sectorsGrid, openSectors) {
       <span>${eta === null ? '' : `<b>${escapeHtml(areaExplorerRunClock(end, now))}</b>`}</span>
     </div>
     <div class="area-explorer-tl-counts">${counter('bases', 'bases')}${counter('items', 'loot')}${counter('signs', 'signs')}<span class="area-explorer-tl-counts-note">this run</span></div>
+    ${elytra ? `<p class="area-explorer-tl-elytra">${itemIcon({ name: 'Elytra' })}<span><b>${formatNumber(elytra.worn)}</b> elytra points used</span><span><b>${formatNumber(elytra.left)}</b> left, ${formatNumber(elytra.spares)} ${elytra.spares === 1 ? 'spare' : 'spares'}</span></p>` : ''}
     ${recent.length ? `<div class="area-explorer-tl-recent"><span class="area-explorer-tl-label">What happened</span><ul>
       ${recent.map(item => `<li${fresh.has(item.key) ? ' class="is-fresh"' : ''}><time datetime="${escapeHtml(new Date(item.time).toISOString())}" title="${escapeHtml(formatFullDateTime(item.time))}">${escapeHtml(areaExplorerRunClock(item.time, now))}</time><span class="area-explorer-tl-key ${item.mark}" aria-hidden="true"></span><span>${escapeHtml(item.text)}${item.times > 1 ? ` <b class="area-explorer-tl-times">×${formatNumber(item.times)}</b>` : ''}</span></li>`).join('')}
     </ul></div>` : ''}

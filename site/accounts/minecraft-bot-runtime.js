@@ -924,11 +924,10 @@ class MinecraftBotRuntime extends BotContext {
     this.emit('status', this.getStatus());
     return status;
   }
-  // Pause, resume and stop of the explorer's run; it starts by a command from the site's map
-  controlAreaExplorer(action) {
+  // Pause, resume, stop and the like of the explorer's run; it starts by a command from the site's map
+  controlAreaExplorer(action, payload) {
     if (!this.areaExplorer) throw new Error('Give this account the Area Explorer role first.');
-    if (!['pause', 'resume', 'stop'].includes(action)) throw new Error('Unsupported Area Explorer action.');
-    const status = this.areaExplorer[action]();
+    const status = this.areaExplorer.control(action, payload);
     this.emit('status', this.getStatus());
     return status;
   }

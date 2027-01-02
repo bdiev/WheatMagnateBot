@@ -136,6 +136,13 @@ async function database() {
   return db;
 }
 
+function testElytra() {
+  const area = { minX: 0, minZ: 0, maxX: 15, maxZ: 15 };
+  const { normalizeStatus } = require('../area-explorer');
+  assert.deepEqual(normalizeStatus({ phase: 'SWEEP', area: { ...area, elytra: { worn: 12, left: 900, spares: 2, other: 1 } } }).area.elytra, { worn: 12, left: 900, spares: 2 });
+  assert.equal(normalizeStatus({ phase: 'SWEEP', area }).area.elytra, undefined, 'a mod does not tell');
+}
+
 async function testIngestAndQueries() {
   const db = await database();
   try {
@@ -1292,6 +1299,7 @@ async function testRunTimeline() {
   testEventNormalization();
   testStatusOnline();
   testLootValue();
+  testElytra();
   await testIngestAndQueries();
   await testHighlightsEditing();
   await testMarkers();

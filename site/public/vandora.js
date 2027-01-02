@@ -16,7 +16,7 @@ const vandora = {
   data: null, accountId: '', kind: '', shown: VANDORA_LIST_STEP, selected: '',
   // Every tile the map has: "level,x,z" -> { version, image, loaded }
   tiles: new Map(), server: '', now: 0,
-  view: null, frame: 0, timer: 0, loading: null, busy: false
+  view: null, frame: 0, timer: 0, loading: null, busy: false, section: -1
 };
 
 const AREA_EXPLORER_PLACE_KEY = 'wm-area-explorer-place';
@@ -95,6 +95,68 @@ function takeVandora(data) {
   }
 }
 
+// ---------- The flight in numbers
+
+const ELYTRA_POINTS = 432;
+
+/** [title, value, what goes with it, tone] of each number there is. */
+function vandoraFacts(scan) {
+  const { flight, online, x, z } = scan.progress;
+  if (!flight) return [];
+  const running = scan.state === 'running';
+  const many = (count, one, more) => `${formatNumber(count)} ${count === 1 ? one : more}`;
+  const facts = [['Elytra used', many(flight.worn, 'point', 'points'), `${flight.worn < ELYTRA_POINTS ? `${Math.ceil(flight.worn / ELYTRA_POINTS * 100)}% of one elytra` : `${(flight.worn / ELYTRA_POINTS).toFixed(1)} elytras`}${flight.changed ? `, ${many(flight.changed, 'change', 'changes')}` : ''}`]];
+  if (running && online && flight.elytra) {
+    const { on, spares, left } = flight.elytra;
+    // By what this run took so far; a few points say nothing yet
+    const lasts = flight.worn >= 5 ? left / flight.worn * flight.seconds : null;
+    const short = lasts !== null && scan.progress.etaSeconds && lasts < scan.progress.etaSeconds;
+    facts.push(['Elytra left', many(left, 'point', 'points'), [`${Math.round(on / ELYTRA_POINTS * 100)}% on, ${many(spares, 'spare', 'spares')}`, lasts === null ? '' : `about ${formatDurationMs(lasts * 1000)} of flight`, short ? 'not enough for the rest' : ''].filter(Boolean).join(', '), left < 60 || short ? 'warn' : '']);
+  }
+  if (flight.chunks) facts.push(['Chunks', `${formatNumber(flight.chunks.done)} / ${formatNumber(flight.chunks.total)}`, flight.chunks.skipped ? `${formatNumber(flight.chunks.skipped)} left out` : 'seen']);
+  facts.push(['Flown', flight.blocks >= 10_000 ? `${(flight.blocks / 1000).toFixed(1)}k blocks` : many(flight.blocks, 'block', 'blocks'), `in ${formatDurationMs(flight.seconds * 1000)}`]);
+  if (running && online && flight.speed !== undefined) {
+    facts.push(['Speed', `${flight.speed} blocks/s`, flight.seconds ? `${Math.round(flight.blocks / flight.seconds)} on average` : '']);
+    facts.push(['Health', `${flight.health} / 20`, `food ${flight.food} / 20`, flight.health < 14 ? 'warn' : '']);
+    if (x !== undefined) facts.push(['Where', `${x} ${z}`, `${formatNumber(Math.round(Math.hypot(x - scan.x, z - scan.z)))} blocks from the middle`]);
+  }
+  return facts;
+}
+
+function renderVandoraFlight(scan) {
+  const facts = scan ? vandoraFacts(scan) : [];
+  $('#vandoraFacts').hidden = !facts.length;
+  const html = facts.map(([title, value, more, tone]) => `<div${tone ? ` data-tone="${tone}"` : ''}><dt>${title}</dt><dd>${escapeHtml(value)}</dd>${more ? `<small>${escapeHtml(more)}</small>` : ''}</div>`).join('');
+  if ($('#vandoraFacts').innerHTML !== html) $('#vandoraFacts').innerHTML = html;
+
+  const flying = scan?.state === 'running' && scan.progress.phase !== 'HOME' && scan.progress.flight;
+  $('#vandoraControls').hidden = !flying;
+  // What was just picked stays until the bot has answered
+  if (flying && Date.now() - (vandora.changedAt || 0) > 6_000) {
+    if (document.activeElement !== $('#vandoraSpeed')) $('#vandoraSpeed').value = flying.maxSpeed ? String(flying.maxSpeed) : '';
+    $('#vandoraLeaveAfter').checked = flying.leaveAfter;
+  }
+
+  const sections = flying && scan.progress.sections;
+  const cell = sections?.cells[vandora.section];
+  $('#vandoraSection').hidden = !cell;
+  if (!cell) { vandora.section = -1; return; }
+  const state = { a: 'being flown', n: 'next', c: 'done', d: 'some chunks did not load', s: 'skipped', o: 'to do' }[cell];
+  $('#vandoraSectionTitle').textContent = `Section ${vandora.section % sections.cols + 1}-${Math.floor(vandora.section / sections.cols) + 1}: ${state}`;
+  $('#vandoraSectionFly').hidden = cell === 'a';
+  $('#vandoraSectionFly').textContent = cell === 'c' ? 'Scan again now' : 'Fly here now';
+  $('#vandoraSectionSkip').hidden = cell === 'c' || cell === 's';
+}
+
+/** The section at a place in the world, or -1. */
+function vandoraSectionAt(x, z) {
+  const { scan } = vandora.data;
+  const sections = scan?.state === 'running' && scan.progress.sections;
+  if (!sections || Math.abs(x - scan.x) > scan.radius + 16 || Math.abs(z - scan.z) > scan.radius + 16) return -1;
+  const at = (value, origin, count) => Math.min(count - 1, Math.max(0, Math.floor((Math.floor(value / 16) - origin) / sections.size)));
+  return at(z, sections.originZ, sections.rows) * sections.cols + at(x, sections.originX, sections.cols);
+}
+
 // ---------- The scan
 
 function vandoraStateText(data) {
@@ -114,8 +176,12 @@ function vandoraStateText(data) {
     if (phase === 'HOME') return { state: 'running', title: 'Flying back to land', text: scan.message };
     if (phase === 'SCAN') return { state: 'running', title: 'Getting ready to fly', text: scan.message };
     if (left > 256) return { state: 'running', title: 'On the way', text: `${formatNumber(Math.round(left))} blocks left to the place.` };
-    const eta = scan.progress.etaSeconds;
-    return { state: 'running', title: phase === 'CLEANUP' ? 'Going over what was missed' : 'Scanning', text: eta ? `About ${formatDurationMs(eta * 1000)} left.` : '' };
+    const { etaSeconds, sections } = scan.progress;
+    const section = sections && phase !== 'CLEANUP' ? `Section ${formatNumber(Math.min(sections.done + sections.deferred + sections.skipped + 1, sections.count))} of ${formatNumber(sections.count)}.` : '';
+    return {
+      state: 'running', title: phase === 'CLEANUP' ? 'Going over what was missed' : 'Scanning',
+      text: [section, etaSeconds ? `About ${formatDurationMs(etaSeconds * 1000)} left.` : ''].filter(Boolean).join(' ')
+    };
   }
   const title = { completed: 'Scanned', stopped: 'Stopped', rejected: 'The bot could not do it' }[scan.state];
   return { state: scan.state, title, text: `${scan.message} ${formatDurationMs(Date.now() - Date.parse(scan.updatedAt))} ago.`.trim() };
@@ -147,6 +213,7 @@ function renderVandora() {
   $('#vandoraStart').textContent = running ? 'Scan this instead' : 'Scan';
   for (const button of $$('#vandoraView [data-vandora-action]')) button.disabled = vandora.busy;
   $('#vandoraErase').hidden = running || !(data.finds.length || vandora.tiles.size);
+  renderVandoraFlight(scan);
   renderVandoraFinds();
   drawVandoraSoon();
 }
@@ -181,6 +248,21 @@ async function vandoraAction(action) {
     message.dataset.tone = 'error';
   } finally {
     vandora.busy = false;
+    renderVandora();
+  }
+}
+
+/** A change for the run under way: how fast, what after, which section. */
+async function controlVandora(commandType, payload) {
+  const message = $('#vandoraMessage');
+  delete message.dataset.tone;
+  try {
+    await postJson('/api/admin/bot-command', { commandType, payload, accountId: vandora.accountId });
+    message.textContent = 'Sent.';
+    vandora.changedAt = Date.now();
+  } catch (error) {
+    message.textContent = error.message;
+    message.dataset.tone = 'error';
     renderVandora();
   }
 }
@@ -288,6 +370,7 @@ function drawVandora() {
   }
 
   const { scan, finds } = vandora.data;
+  if (scan?.state === 'running' && scan.progress.sections) drawVandoraSections(ctx, scan.progress.sections, sx, sz);
   if (scan) {
     ctx.strokeStyle = vandoraColor('--accent');
     ctx.lineWidth = 2;
@@ -321,6 +404,35 @@ function drawVandora() {
     ctx.fill();
     ctx.stroke();
   }
+}
+
+/** The sections of the scan: the one being flown outlined, the one after it dashed, the ones to come under a thin veil. */
+function drawVandoraSections(ctx, sections, sx, sz) {
+  const { scan } = vandora.data;
+  const last = { x: Math.floor((scan.x + scan.radius) / 16) * 16 + 16, z: Math.floor((scan.z + scan.radius) / 16) * 16 + 16 };
+  const start = (axis, origin, n, count) => (n === count ? last[axis] : (origin + n * sections.size) * 16);
+  ctx.save();
+  ctx.lineWidth = 2;
+  [...sections.cells].forEach((cell, index) => {
+    if (cell === 'c' && index !== vandora.section) return;
+    const col = index % sections.cols;
+    const row = Math.floor(index / sections.cols);
+    const left = sx(start('x', sections.originX, col, sections.cols));
+    const top = sz(start('z', sections.originZ, row, sections.rows));
+    const width = sx(start('x', sections.originX, col + 1, sections.cols)) - left;
+    const height = sz(start('z', sections.originZ, row + 1, sections.rows)) - top;
+    const current = cell === 'a';
+    if (index === vandora.section) {
+      ctx.globalAlpha = 0.25;
+      ctx.fillStyle = vandoraColor('--accent');
+      ctx.fillRect(left, top, width, height);
+    }
+    ctx.globalAlpha = current || cell === 'n' ? 1 : 0.45;
+    ctx.strokeStyle = vandoraColor(current || cell === 'n' ? '--area-base' : '--muted');
+    ctx.setLineDash(current ? [] : [4, 6]);
+    ctx.strokeRect(left + 2, top + 2, width - 4, height - 4);
+  });
+  ctx.restore();
 }
 
 function zoomVandora(factor, px = null, pz = null) {
@@ -362,6 +474,16 @@ function initializeVandora() {
     if (item) selectVandoraFind(item.dataset.vandoraFind, { center: true });
   });
   $('#vandoraMore').addEventListener('click', () => { vandora.shown += VANDORA_LIST_STEP; renderVandoraFinds(); });
+  $('#vandoraSpeed').addEventListener('change', event => controlVandora('area_explorer_configure', { maxSpeed: event.target.value ? Number(event.target.value) : null }));
+  $('#vandoraLeaveAfter').addEventListener('change', event => controlVandora('area_explorer_configure', { leaveAfter: event.target.checked }));
+  $('#vandoraSection').addEventListener('click', event => {
+    const action = event.target.closest('[data-vandora-section]')?.dataset.vandoraSection;
+    if (!action) return;
+    const { section } = vandora;
+    vandora.section = -1;
+    renderVandora();
+    if (action !== 'close') controlVandora('area_explorer_section', { section, action });
+  });
   $('#vandoraZoomIn').addEventListener('click', () => zoomVandora(2));
   $('#vandoraZoomOut').addEventListener('click', () => zoomVandora(0.5));
   $('#vandoraWhole').addEventListener('click', showVandoraArea);
@@ -401,7 +523,13 @@ function initializeVandora() {
     const near = vandora.data.finds.filter(find => !vandora.kind || find.kind === vandora.kind)
       .map(find => ({ find, away: Math.hypot((find.x - view.x) * view.scale + canvas.clientWidth / 2 - point.x, (find.z - view.z) * view.scale + canvas.clientHeight / 2 - point.z) }))
       .filter(item => item.away < 14).sort((a, b) => a.away - b.away)[0];
-    if (!near) return;
+    if (!near) {
+      const section = vandoraSectionAt(view.x + (point.x - canvas.clientWidth / 2) / view.scale, view.z + (point.z - canvas.clientHeight / 2) / view.scale);
+      vandora.section = section === vandora.section ? -1 : section;
+      renderVandoraFlight(vandora.data.scan);
+      drawVandoraSoon();
+      return;
+    }
     selectVandoraFind(near.find.id);
     $(`[data-vandora-find="${near.find.id}"]`)?.scrollIntoView({ block: 'nearest' });
   };

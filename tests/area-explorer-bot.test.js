@@ -177,11 +177,59 @@ function testPlanner() {
     assert.equal(planner.done, cols * rows - dead.size);
   }
 
+  // Sections: each is finished before the one beside it
+  const big = new CoveragePlanner({ minCX: 10, minCZ: 10, maxCX: 209, maxCZ: 149 });
+  const plan = big.split(300, 0, 7);
+  assert.deepEqual([plan.size, big.across, big.down], [60, 3, 2], 'whole strips to a section, about 64 chunks wide');
+  const visited = [];
+  let bot = { cx: 300, cz: 0 };
+  let restarted = null;
+  const never = (cx, cz) => cx === 190 && cz === 20;
+  for (let plannerNow = big, leg; (leg = plannerNow.next(bot.cx, bot.cz, 7));) {
+    const { current } = plannerNow.sections;
+    if (visited.at(-1) !== current) visited.push(current);
+    if (visited.length === 3 && !restarted) {
+      restarted = plannerNow = new CoveragePlanner(big, big.cells);
+      plannerNow.useSections(JSON.parse(JSON.stringify(big.sections)));
+      assert.equal(plannerNow.sectionState().cells[current], 'a', 'a restart goes on in the same section');
+    }
+    const steps = Math.max(Math.abs(leg.end.cx - leg.start.cx), Math.abs(leg.end.cz - leg.start.cz));
+    for (let i = 0; i <= steps; i += 1) {
+      const cx = leg.start.cx + Math.sign(leg.end.cx - leg.start.cx) * i;
+      const cz = leg.start.cz + Math.sign(leg.end.cz - leg.start.cz) * i;
+      // As the server sends them: round, one wider than the sides of a strip
+      for (let dx = -8; dx <= 8; dx += 1) for (let dz = -8; dz <= 8; dz += 1) {
+        if (Math.hypot(Math.max(0, Math.abs(dx) - 1), Math.max(0, Math.abs(dz) - 1)) < 8 && !never(cx + dx, cz + dz)) plannerNow.mark(cx + dx, cz + dz);
+      }
+    }
+    plannerNow.finish(leg);
+    bot = leg.end;
+  }
+  assert.deepEqual(visited, [2, 5, 4, 1, 0, 3, 2], 'from the corner it comes to, always on to a neighbour; what would not load is tried again at the end');
+  assert.deepEqual([restarted.finished, restarted.skipped], [true, 1]);
+  assert.equal(new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 40, maxCZ: 40 }).sectionCount, 1, 'a small area is one');
+
+  // Sections picked on the site
+  const picked = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 119, maxCZ: 119 });
+  picked.split(0, 0, 7);
+  picked.next(0, 0, 7);
+  picked.flyTo(3);
+  assert.ok(picked.next(0, 0, 7).start.cx >= 60, 'on to the one picked');
+  picked.passOver(1);
+  assert.equal(picked.sectionState().cells, 'osna');
+  assert.equal(picked.percent, 25, 'nothing is left to do in one passed over');
+  picked.flyTo(1);
+  assert.equal(picked.sectionState().cells[1], 'a', 'and it can be taken up after all');
+  for (let cx = 0; cx < 60; cx += 1) for (let cz = 0; cz < 60; cz += 1) picked.mark(cx, cz);
+  assert.equal(picked.sectionState().cells[0], 'c');
+  picked.flyTo(0);
+  assert.deepEqual([picked.sectionState().cells[0], picked.done], ['a', 0], 'a finished one is flown anew');
+
   const planner = new CoveragePlanner({ minCX: 0, minCZ: 0, maxCX: 99, maxCZ: 9 });
   for (let cx = 0; cx < 60; cx += 1) for (let cz = 0; cz < 10; cz += 1) planner.markKnown(cx, cz);
   assert.equal(planner.percent, 0, 'what the map had is not counted as flown');
   const leg = planner.next(0, 0, 4);
-  assert.equal(leg.start.cx, 60, 'and is not flown over');
+  assert.ok(leg.start.cx >= 60, 'and is not flown over');
   assert.equal(MAX_TRIES, 3);
 
   const grid = planner.coverage();
