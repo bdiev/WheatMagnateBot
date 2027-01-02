@@ -137,7 +137,7 @@ function renderVandoraFlight(scan) {
     $('#vandoraLeaveAfter').checked = flying.leaveAfter;
   }
 
-  const sections = flying && scan.progress.sections;
+  const sections = flying ? scan.progress.sections : null;
   const cell = sections?.cells[vandora.section];
   $('#vandoraSection').hidden = !cell;
   if (!cell) { vandora.section = -1; return; }

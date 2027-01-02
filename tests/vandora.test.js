@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const zlib = require('node:zlib');
 const { EventEmitter } = require('node:events');
 const { PGlite } = require('@electric-sql/pglite');
@@ -240,8 +241,42 @@ async function testFinishedInTheAir() {
   gone.dispose();
 }
 
+/** The page draws itself whatever the scan is at: none yet, sent, flying with and without sections, over. */
+function testPage() {
+  const nodes = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, { dataset: {}, style: {}, innerHTML: '', textContent: '', value: '', hidden: false });
+    return nodes.get(id);
+  };
+  const context = vm.createContext({
+    $: node, $$: () => [], document: { activeElement: null }, state: {}, localStorage: {}, requestAnimationFrame: () => 1,
+    escapeHtml: String, formatNumber: String, formatDurationMs: String, areaExplorerFoundAgo: () => 'now', areaExplorerFindIcon: () => ({ src: '', fallback: '' })
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'site', 'public', 'vandora.js'), 'utf8'), context);
+  context.drawVandoraSoon = () => {};
+  const find = { id: '1', kind: 'BASE', name: 'Base', details: '', x: 1, y: 64, z: 1, count: 1, foundAt: new Date().toISOString() };
+  const show = scan => {
+    context.shown = { accounts: [], accountId: 'a', finds: [find], tiles: [], scan };
+    vm.runInContext('vandora.data = shown; renderVandora()', context);
+    assert.match(node('#vandoraFinds').innerHTML, /data-vandora-find="1"/, scan ? `${scan.state} ${scan.progress.phase}` : 'no scan');
+  };
+  const scanOf = (state, progress = {}) => ({ id: '1', state, message: '', x: 0, z: 0, radius: 100, requestedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), progress });
+  const flight = { worn: 3, changed: 0, blocks: 900, seconds: 20, speed: 40, health: 20, food: 20, leaveAfter: false, chunks: { done: 1, total: 4, skipped: 0 }, elytra: { on: 400, spares: 0, left: 400 } };
+  const sections = { cells: 'an', size: 64, cols: 2, rows: 1, count: 2, done: 0, deferred: 0, skipped: 0, originX: 0, originZ: 0 };
+  show(null);
+  for (const state of ['requested', 'rejected', 'stopped', 'completed', 'running']) show(scanOf(state));
+  show(scanOf('completed', { percent: 100, flight }));
+  for (const phase of ['SCAN', 'SWEEP', 'CLEANUP', 'HOME']) for (const split of [null, sections]) show(scanOf('running', { phase, online: true, x: 0, z: 0, percent: 10, flight, sections: split }));
+  vm.runInContext('vandora.section = 1', context);
+  show(scanOf('running', { phase: 'SWEEP', online: true, x: 0, z: 0, flight, sections }));
+  assert.equal(node('#vandoraSection').hidden, false);
+  show(scanOf('completed', { flight }));
+  assert.equal(node('#vandoraSection').hidden, true, 'a picked section goes with the run');
+}
+
 (async () => {
   testRecords();
+  testPage();
   await testUnsentRegion();
   const pool = await database();
   await testFilesForPcs(pool);
