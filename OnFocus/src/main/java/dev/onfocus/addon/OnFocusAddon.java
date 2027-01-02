@@ -41,6 +41,7 @@ import dev.onfocus.addon.modules.StayFocused;
 import dev.onfocus.addon.modules.TrailExplorer;
 import dev.onfocus.addon.modules.WhisperNotifier;
 import dev.onfocus.addon.modules.WitherAura;
+import dev.onfocus.addon.modules.XaeroDelete;
 import dev.onfocus.addon.modules.Notices;
 import dev.onfocus.addon.hud.HudData;
 import dev.onfocus.addon.commands.HudCommand;
@@ -84,6 +85,7 @@ public class OnFocusAddon extends MeteorAddon {
         Modules.get().add(new AreaExplorer());
         Modules.get().add(new ElytraKeeper());
         Modules.get().add(new ElytraControl());
+        Modules.get().add(new XaeroDelete());
         Modules.get().add(new AutoSignDate());
         Modules.get().add(new MapArtCopier());
         Modules.get().add(new MapArtBulkCopier());
