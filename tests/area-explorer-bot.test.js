@@ -12,6 +12,7 @@ const { createElytraFlight } = require('../features/elytraFlight');
 const { CoveragePlanner, MAX_TRIES } = require('../features/areaExplorer/planner');
 const { createFinds, bannerDesign, textOf, ITEMS } = require('../features/areaExplorer/finds');
 const { createMap } = require('../features/areaExplorer/map');
+const { createBiomeBorders, seedOf } = require('../features/areaExplorer/biome-borders');
 const { createExplorerLink } = require('../features/areaExplorer/link');
 const { createAreaExplorer } = require('../features/areaExplorer');
 const { createModulesForBot } = require('../site/accounts/module-registry');
@@ -300,7 +301,7 @@ async function testFinds() {
 
 async function testMap() {
   const map = createMap({ registry, dimension: 'overworld' });
-  map.drawChunk(-1, 0, chunkWith([[0, 64, 5, 'stone'], [2, 64, 2, 'torch'], [3, 64, 3, 'red_wool']]));
+  map.drawChunk(-1, 0, chunkWith([[6, 64, 5, 'stone'], [2, 64, 2, 'torch'], [3, 64, 3, 'red_wool']]));
   const sent = [];
   await map.flush(async (dimension, x, z, png) => { sent.push([dimension, x, z, png.length > 100]); });
   assert.deepEqual(sent, [['overworld', -1, 0, true], ['overworld@night', -1, 0, true]]);
@@ -310,14 +311,35 @@ async function testMap() {
   assert.ok(at(3, 3)[0] > at(3, 3)[1] * 2, 'red wool is red');
   assert.deepEqual(at(2, 2), at(7, 7), 'a torch is looked through');
   assert.ok(at(1, 8)[1] > at(1, 8)[2], 'grass is green');
-  assert.ok(at(0, 6)[1] < at(1, 6)[1], 'the ground behind a block is in its shade');
+  assert.ok(at(6, 6)[1] < at(9, 9)[1], 'the ground behind a block is in its shade');
   assert.equal(pixels[3], 0, 'the rest is left undrawn');
+  // The bottom is seen through water, darker the deeper it is, as in Xaero
+  const pool = [];
+  for (let x = 2; x < 6; x += 1) for (let z = 2; z < 6; z += 1) pool.push([x, 63, z, x < 4 ? 'sand' : 'black_concrete'], [x, 64, z, 'water']);
+  for (let x = 8; x < 12; x += 1) for (let z = 2; z < 6; z += 1) { pool.push([x, 55, z, 'sand']); for (let y = 56; y <= 64; y += 1) pool.push([x, y, z, 'water']); }
+  const sea = createMap({ registry, dimension: 'overworld' });
+  sea.drawChunk(0, 0, chunkWith(pool));
+  const seen = sea.pixels(sea.regions.get('0,0'));
+  const red = (x, z) => seen[(z * 512 + x) * 4];
+  assert.ok(red(3, 4) > red(5, 4) + 20 && red(3, 4) > red(10, 4) + 10 && red(10, 4) > 30, [red(3, 4), red(5, 4), red(10, 4)].join());
   const night = map.pixels(region, true);
   assert.ok(night[(8 * 512 + 497) * 4 + 1] < at(1, 8)[1] / 2);
 
   map.drawChunk(-1, 0, chunkWith([]));
   await assert.rejects(map.flush(async () => { throw new Error('database away'); }));
   assert.equal(region.dirty, true, 'what could not be sent is sent later');
+}
+
+function testBiomeBorders() {
+  assert.equal(seedOf({ worldState: { hashedSeed: [68390500, -1] } }), (68390500n << 32n) | 0xffffffffn);
+  assert.equal(seedOf({ hashedSeed: -5n }), -5n);
+  assert.equal(seedOf({}), null);
+  const biomeAt = createBiomeBorders(293737985876514017n);
+  assert.equal(biomeAt(9, 64, 9, () => 7), 7);
+  const row = z => Array.from({ length: 16 }, (_, x) => biomeAt(x, 64, z, qx => (qx < 2 ? 0 : 1))).join('');
+  const rows = Array.from({ length: 64 }, (_, z) => row(z));
+  assert.ok(rows.every(line => /^0{5,}1{3,}$/.test(line)), 'a border stays near its place');
+  assert.ok(new Set(rows).size > 1, 'and is uneven');
 }
 
 // ---------- The link and a command, on a real database
@@ -418,6 +440,7 @@ function testModules() {
   testPlanner();
   await testFinds();
   await testMap();
+  testBiomeBorders();
   testModules();
   await testLinkAndCommands();
   console.log('area explorer bot tests passed');

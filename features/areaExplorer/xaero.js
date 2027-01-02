@@ -10,6 +10,7 @@
 // How Xaero takes a block: [1] looks through it, [2, opacity] lays it over what is under it; the rest are seen
 const KINDS = require('./xaero-blocks.json');
 const { packRecords } = require('../../site/xaero-files');
+const { createBiomeBorders } = require('./biome-borders');
 
 const INVISIBLE = 1;
 const OVERLAY = 2;
@@ -39,14 +40,18 @@ function stateNbt(name, properties = {}) {
   return Buffer.concat(parts);
 }
 
-/** Reads chunks into records, for the blocks of one version of the game. */
-function createXaeroWriter({ registry }) {
+/**
+ * Reads chunks as Xaero does, for the blocks of one version of the game. seed, the hash of the world's
+ * (biome-borders.js), and columnAt(cx, cz), the chunks round one, give biomes their borders.
+ */
+function createXaeroReader({ registry, seed = null, columnAt = () => null }) {
   const Block = require('prismarine-block')(registry);
   const kinds = new Map();
   const at = { x: 0, y: 0, z: 0 };
+  const biomeAt = seed === null ? null : createBiomeBorders(seed);
   const water = registry.blocksByName.water;
 
-  /** What Xaero makes of a state: null (looked through), or { nbt, overlay, opacity, water, fluid }. */
+  /** What Xaero makes of a state: null (looked through), or { state, nbt, overlay, opacity, water, wet }. */
   function kindOf(state) {
     let kind = kinds.get(state);
     if (kind !== undefined) return kind;
@@ -61,7 +66,7 @@ function createXaeroWriter({ registry }) {
     // The water a plant, a slab or a fence stands in is seen first
     const wet = block && block.name !== 'water' && (properties.waterlogged === true || /^(seagrass|tall_seagrass|kelp|kelp_plant|bubble_column)$/.test(block.name));
     kind = !block || block.name.endsWith('air') ? null : {
-      solid: what === 0, overlay: what === OVERLAY, opacity, water: block.name === 'water', grass: block.name === 'grass_block', wet,
+      state, solid: what === 0, overlay: what === OVERLAY, opacity, water: block.name === 'water', grass: block.name === 'grass_block', wet,
       // Water and lava are kept as they are still, however they flow
       nbt: what === INVISIBLE ? null : stateNbt(block.name, block.name === 'water' ? { level: '0' } : properties)
     };
@@ -71,25 +76,35 @@ function createXaeroWriter({ registry }) {
   }
   const waterKind = () => kindOf(water.defaultState);
 
+  /** The biomes a chunk and the ones next to it keep, as stored(qx, qy, qz): its own in place of a chunk not there. */
+  function biomesRound(cx, cz, column) {
+    const near = new Map([[`${cx},${cz}`, column]]);
+    const low = (column.minY || 0) >> 2;
+    const high = low + (column.sections?.length || 1) * 4 - 1;
+    const place = { x: 0, y: 0, z: 0 };
+    return (qx, qy, qz) => {
+      const key = `${qx >> 2},${qz >> 2}`;
+      let from = near.get(key);
+      if (from === undefined) near.set(key, from = columnAt(qx >> 2, qz >> 2) || null);
+      const inside = (q, c) => (from ? q & 3 : Math.max(0, Math.min(3, q - c * 4))) * 4;
+      place.x = inside(qx, cx); place.z = inside(qz, cz);
+      place.y = Math.max(low, Math.min(high, qy)) * 4;
+      return (from || column).getBiome(place);
+    };
+  }
+
   /**
-   * A chunk's record: [u8 x, u8 z][u8 states][their NBT, u16 length each][u8 biomes][their names]
-   * then 256 pixels, x by x: [u8 state, i16 height, i16 top, u8 light, u8 biome, u8 overlays]
-   * and for each overlay [u8 state or 255 for water, u8 light, u8 opacity]. null for an empty one.
+   * Gives visit(x, z, pixel) each of a chunk's columns, x by x: pixel.solid, the block seen (null: none),
+   * y, top: its height and that of the highest block over it, light, biome (its id), overlays: [{ kind, light, opacity }].
+   * False for an empty chunk.
    */
-  function encodeChunk(cx, cz, column) {
+  function eachPixel(cx, cz, column, visit) {
     const sections = column.sections || [];
     let highest = sections.length - 1;
     while (highest >= 0 && !sections[highest]?.solidBlockCount) highest -= 1;
-    if (highest < 0) return null;
+    if (highest < 0) return false;
     const minY = column.minY || 0;
-    const states = new Map();
-    const biomes = new Map();
-    const indexOf = (map, key) => {
-      let index = map.get(key);
-      if (index === undefined) map.set(key, index = map.size);
-      return index;
-    };
-    const out = [];
+    const stored = biomeAt && biomesRound(cx, cz, column);
     for (let x = 0; x < 16; x += 1) {
       for (let z = 0; z < 16; z += 1) {
         at.x = x; at.z = z;
@@ -118,24 +133,52 @@ function createXaeroWriter({ registry }) {
         at.y = y + 1;
         const light = solid ? column.getBlockLight(at) & 15 : 0;
         at.y = top;
-        const biome = registry.biomes[column.getBiome(at)]?.name || 'plains';
-        const pixel = Buffer.alloc(8 + overlays.length * 3);
-        pixel[0] = indexOf(states, solid || 'air');
-        pixel.writeInt16BE(y, 1);
-        pixel.writeInt16BE(top, 3);
-        pixel[5] = light;
-        pixel[6] = indexOf(biomes, biome.includes(':') ? biome : `minecraft:${biome}`);
-        pixel[7] = overlays.length;
-        overlays.forEach(({ kind, light: glow, opacity }, i) => {
-          pixel[8 + i * 3] = kind.water ? 255 : indexOf(states, kind);
-          pixel[9 + i * 3] = glow;
-          pixel[10 + i * 3] = opacity;
-        });
-        out.push(pixel);
+        visit(x, z, { solid, y, top, light, biome: stored ? biomeAt(cx * 16 + x, top, cz * 16 + z, stored) : column.getBiome(at), overlays });
       }
     }
+    return true;
+  }
+
+  return { eachPixel };
+}
+
+/** Writes chunks down as records, the way the site keeps them. */
+function createXaeroWriter(world) {
+  const { registry } = world;
+  const reader = createXaeroReader(world);
+
+  /**
+   * A chunk's record: [u8 x, u8 z][u8 states][their NBT, u16 length each][u8 biomes][their names]
+   * then 256 pixels, x by x: [u8 state, i16 height, i16 top, u8 light, u8 biome, u8 overlays]
+   * and for each overlay [u8 state or 255 for water, u8 light, u8 opacity]. null for an empty one.
+   */
+  function encodeChunk(cx, cz, column) {
+    const states = new Map();
+    const biomes = new Map();
+    const indexOf = (map, key) => {
+      let index = map.get(key);
+      if (index === undefined) map.set(key, index = map.size);
+      return index;
+    };
+    const out = [];
+    const any = reader.eachPixel(cx, cz, column, (x, z, { solid, y, top, light, biome: id, overlays }) => {
+      const biome = registry.biomes[id]?.name || 'plains';
+      const pixel = Buffer.alloc(8 + overlays.length * 3);
+      pixel[0] = indexOf(states, solid || 'air');
+      pixel.writeInt16BE(y, 1);
+      pixel.writeInt16BE(top, 3);
+      pixel[5] = light;
+      pixel[6] = indexOf(biomes, biome.includes(':') ? biome : `minecraft:${biome}`);
+      pixel[7] = overlays.length;
+      overlays.forEach(({ kind, light: glow, opacity }, i) => {
+        pixel[8 + i * 3] = kind.water ? 255 : indexOf(states, kind);
+        pixel[9 + i * 3] = glow;
+        pixel[10 + i * 3] = opacity;
+      });
+      out.push(pixel);
+    });
     // 255 is water's: a chunk with more kinds of blocks on its top than that does not exist
-    if (states.size > 254 || biomes.size > 255) return null;
+    if (!any || states.size > 254 || biomes.size > 255) return null;
     const head = [Buffer.from([cx & 31, cz & 31, states.size])];
     for (const kind of states.keys()) {
       const nbt = kind === 'air' ? stateNbt('air') : kind.grass ? Buffer.alloc(0) : kind.nbt;
@@ -151,8 +194,8 @@ function createXaeroWriter({ registry }) {
 }
 
 /** The regions of one flight, sent part by part as they are drawn: the site puts the parts together. */
-function createXaeroMap({ registry }) {
-  const writer = createXaeroWriter({ registry });
+function createXaeroMap(world) {
+  const writer = createXaeroWriter(world);
   const regions = new Map();
 
   function drawChunk(cx, cz, column, now = Date.now()) {
@@ -187,4 +230,4 @@ function createXaeroMap({ registry }) {
   return { drawChunk, flush, size: () => regions.size };
 }
 
-module.exports = { createXaeroMap, createXaeroWriter, stateNbt };
+module.exports = { createXaeroMap, createXaeroReader, createXaeroWriter, stateNbt };

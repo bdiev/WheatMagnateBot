@@ -22,6 +22,7 @@ const { CoveragePlanner } = require('./planner');
 const { createFinds } = require('./finds');
 const { createMap } = require('./map');
 const { createXaeroMap } = require('./xaero');
+const { seedOf } = require('./biome-borders');
 const { serverKey } = require('../../site/xaero-files');
 
 const AREA_EXPLORER_ROLE = 'area_explorer';
@@ -50,6 +51,8 @@ const SAVE_MS = 20_000;
 const SILENT_MS = 30 * 60_000;
 const TAKEOFF_MS = 40_000;
 const SCAN_BUDGET_MS = 6;
+// How long a chunk waits for the ones next to it before it is drawn
+const EDGE_WAIT_MS = 4000;
 const SETTLE_TICKS = 60;
 const MIN_SWEEP_SPEED = 25;
 // Limits the site may set, in blocks a second
@@ -94,6 +97,9 @@ function createAreaExplorer({
   let setbacks = [];
   let lastSetbackNote = 0;
   const queue = [];
+  // Chunks to be drawn once the ones round them are there, which their edges show; the hash of the world's seed
+  const waiting = new Map();
+  let seed = null;
   let scanning = false;
   const outFinds = [];
   const outEvents = [];
@@ -319,10 +325,12 @@ function createAreaExplorer({
         run.ending = { state: 'completed', message };
         run.paused = false;
       }
-      map = createMap({ registry: current.registry, dimension: run.dimension });
+      const world = { registry: current.registry, seed, columnAt: (cx, cz) => current.world.getColumn(cx, cz) };
+      waiting.clear();
+      map = createMap({ ...world, dimension: run.dimension });
       map.scope = { server: run.server, dimension: run.dimension, private: Boolean(run.private) };
       // Xaero draws the nether cave by cave: from above it would be all roof
-      xaero = run.private || run.dimension === 'the_nether' ? null : createXaeroMap({ registry: current.registry });
+      xaero = run.private || run.dimension === 'the_nether' ? null : createXaeroMap(world);
       // Bound to this run: what comes late must not go where another run's goes
       const mine = run;
       const store = mine.private ? link.vandora : link;
@@ -649,26 +657,48 @@ function createAreaExplorer({
     // On the way to a place far off: of no interest to whoever asked for the place
     if (run.private && !inside(run.area, cx, cz)) return;
     planner.mark(cx, cz);
-    queue.push({ cx, cz, column });
-    if (!scanning) { scanning = true; setImmediate(scanSome); }
+    queue.push({ cx, cz, column, look: true });
+    waiting.set(`${cx},${cz}`, { cx, cz, column, since: Date.now() });
+    for (let dz = -1; dz <= 1; dz += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) if (waiting.has(`${cx + dx},${cz + dz}`) && surrounded(cx + dx, cz + dz)) drawNext(`${cx + dx},${cz + dz}`);
+    }
+    startScan();
+  }
+
+  function startScan() { if (!scanning && queue.length) { scanning = true; setImmediate(scanSome); } }
+
+  function surrounded(cx, cz) {
+    for (let dz = -1; dz <= 1; dz += 1) for (let dx = -1; dx <= 1; dx += 1) if (!bot?.world.getColumn(cx + dx, cz + dz)) return false;
+    return true;
+  }
+
+  function drawNext(key) {
+    queue.push({ ...waiting.get(key), look: false });
+    waiting.delete(key);
+  }
+
+  /** The edge of what the bot sees has no more chunks coming: it is drawn as it is. */
+  function drawEdges(after = EDGE_WAIT_MS) {
+    for (const [key, { since }] of waiting) if (Date.now() - since >= after) drawNext(key);
+    startScan();
   }
 
   /** A few milliseconds at a time: the other bots live in this process too. */
   function scanSome(budget = SCAN_BUDGET_MS) {
     const until = performance.now() + budget;
     while (queue.length && performance.now() < until) {
-      const { cx, cz, column } = queue.shift();
+      const { cx, cz, column, look } = queue.shift();
       try {
+        if (look) { finds?.scanChunk(cx, cz, column); continue; }
         map?.drawChunk(cx, cz, column);
         xaero?.drawChunk(cx, cz, column);
-        finds?.scanChunk(cx, cz, column);
       } catch (error) { lastError = `Chunk ${cx}, ${cz}: ${error.message}`; }
     }
     scanning = queue.length > 0;
     if (scanning) setTimeout(scanSome, 4).unref?.();
   }
 
-  async function drainScans() { while (queue.length) { scanSome(20); await new Promise(setImmediate); } }
+  async function drainScans() { drawEdges(0); while (queue.length) { scanSome(20); await new Promise(setImmediate); } }
 
   async function sendMap(force = false) {
     if (!map || !run && !force) return;
@@ -676,6 +706,7 @@ function createAreaExplorer({
     const { server, dimension } = map.scope;
     const store = map.scope.private ? link.vandora : link;
     lastMap = Date.now();
+    drawEdges();
     mapping = (async () => {
       await map.flush((layer, x, z, png) => store.putRegion(server, layer, x, z, png));
       await xaero?.flush((x, z, packed) => link.putXaero(server, dimension, x, z, packed), { force });
@@ -885,6 +916,8 @@ function createAreaExplorer({
     loaded(cx, cz, bot.world.getColumn(cx, cz));
   }
 
+  function onWorld(packet) { seed = seedOf(packet) ?? seed; }
+
   function onHealth() {
     if (run && flight?.isActive() && bot.health > 0 && bot.health <= LEAVE_HEALTH) escape('warning', `Health is down to ${Math.round(bot.health)}.`);
   }
@@ -913,6 +946,7 @@ function createAreaExplorer({
     detachBot();
     bot = next || null;
     escaping = null;
+    for (const name of ['login', 'respawn']) bot?._client?.on?.(name, onWorld);
   }
 
   function onSpawn(spawned = bot) {
@@ -934,6 +968,7 @@ function createAreaExplorer({
     if (!bot) return;
     tally();
     const flew = run && flight?.isActive();
+    drawEdges(0);
     session += 1;
     mode = 'idle';
     leg = target = null;
@@ -945,6 +980,7 @@ function createAreaExplorer({
     bot.removeListener?.('health', onHealth);
     bot.removeListener?.('death', onDeath);
     bot._client?.removeListener?.('entity_status', onEntityStatus);
+    for (const name of ['login', 'respawn']) bot._client?.removeListener?.(name, onWorld);
     if (flew) { note('disconnect', 'Off the server.', 'warn'); void save(); void sendMap(true).catch(() => {}); }
     bot = null;
     offSince = Date.now();
