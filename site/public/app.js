@@ -305,7 +305,6 @@ const NAV_SECTION_INFO = Object.freeze({
   server: ['Server Stats', 'TPS and server activity'],
   players: ['Player Stats', 'Profiles and activity'],
   'area-explorer': ['Area Explorer', 'Bases, loot and signs the explorer mod found'],
-  vandora: ['Vandora', 'A private scan around a place of yours'],
   settings: ['Settings', 'Timezone, security and navigation'],
   notifications: ['Notifications', 'Alerts and notification rules'],
   'child-ai': ['Child AI', 'Learning and memory administration'],
@@ -313,7 +312,7 @@ const NAV_SECTION_INFO = Object.freeze({
 });
 // Sections closed to members. Everything else is open to every approved account.
 const RESTRICTED_TAB_ROLES = Object.freeze({
-  admin: 'admin', notifications: 'admin', vandora: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator', mapartist: 'operator'
+  admin: 'admin', notifications: 'admin', 'child-ai': 'admin', 'pearl-loader': 'admin', trader: 'operator', mapartist: 'operator'
 });
 
 // Operators run the bots day to day; people, player data and settings stay with administrators
@@ -331,7 +330,7 @@ function roleAllowsElement(element) {
   return element.dataset.operatorOk != null && canOperateBots();
 }
 
-const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'vandora', 'settings', 'notifications', 'child-ai', 'admin']);
+const NAV_DEFAULT_ORDER = Object.freeze(['overview', 'chat', 'bot', 'kill-aura', 'obsidian', 'stone-miner', 'trader', 'pearl-loader', 'mapartist', 'server', 'players', 'area-explorer', 'settings', 'notifications', 'child-ai', 'admin']);
 let dashboardBrandLastScrollY = Math.max(0, window.scrollY);
 let dashboardBrandScrollFrame = null;
 
@@ -2523,6 +2522,7 @@ function applyCurrentUser(user) {
   });
   updateObsidianStatsScopeVisibility();
   updateObsidianFarmControlsVisibility();
+  showAreaExplorerPlace();
   applyNavigationOrder();
   applyNavigationVisibility();
   const logoutButton = $('#logoutButton');
@@ -2979,8 +2979,10 @@ function setActiveTab(tab, { history: addressMode = 'replace' } = {}) {
   if (tab === 'trader') loadTrader().catch(error => setBanner(`Could not load Trader: ${error.message}`));
   if (tab === 'mapartist') loadMapartist().catch(error => setBanner(`Could not load Mapartist: ${error.message}`));
   if (tab === 'pearl-loader') loadPearlLoader().catch(error => setBanner(`Could not load Pearl Loader: ${error.message}`));
-  if (tab === 'area-explorer') loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
-  if (tab === 'vandora') loadVandora();
+  if (tab === 'area-explorer') {
+    loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
+    showAreaExplorerPlace();
+  }
   if (tab === 'chat') {
     ensureInitialChatScroll();
     resumeChatView();
@@ -5854,6 +5856,7 @@ function showPlayerSignOnMap(find) {
     ae.areaSelection = null;
   }
   ae.pendingFocus = { scope, x: find.x, z: find.z, id: find.id };
+  showAreaExplorerPlace('spawn');
   if (state.activeTab === 'area-explorer') loadAreaExplorer().catch(error => setBanner(`Could not load Area Explorer: ${error.message}`));
   else setActiveTab('area-explorer', { history: 'push' });
   // The tab may be closed to this account: nothing to focus later then

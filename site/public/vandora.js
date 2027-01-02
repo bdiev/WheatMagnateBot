@@ -4,6 +4,7 @@
  * Vandora: a scan of the ground round a place an administrator names, done by an
  * Area Explorer bot. The map and the finds here are private (see site/vandora.js);
  * the page asks for them itself and nothing of them comes with the live updates.
+ * It is the Area Explorer's second place: a switch there goes from spawn to here.
  */
 
 const VANDORA_TILE = 512;
@@ -18,7 +19,28 @@ const vandora = {
   view: null, frame: 0, timer: 0, loading: null, busy: false
 };
 
-const vandoraActive = () => state.activeTab === 'vandora' && !document.hidden;
+const AREA_EXPLORER_PLACE_KEY = 'wm-area-explorer-place';
+const areaExplorerPlace = () => (state.currentUser?.role === 'admin' && localStorage.getItem(AREA_EXPLORER_PLACE_KEY) === 'vandora' ? 'vandora' : 'spawn');
+const vandoraActive = () => state.activeTab === 'area-explorer' && areaExplorerPlace() === 'vandora' && !document.hidden;
+
+/** Shows the spawn's map or Vandora in the Area Explorer: the one picked now, or the last time. */
+function showAreaExplorerPlace(picked) {
+  if (picked) localStorage.setItem(AREA_EXPLORER_PLACE_KEY, picked);
+  const place = areaExplorerPlace();
+  const control = $('#areaExplorerPlace');
+  if (!control) return;
+  control.dataset.place = place;
+  for (const button of control.querySelectorAll('[data-area-place]')) {
+    button.classList.toggle('active', button.dataset.areaPlace === place);
+    button.setAttribute('aria-pressed', String(button.dataset.areaPlace === place));
+    button.onclick ||= () => showAreaExplorerPlace(button.dataset.areaPlace);
+  }
+  $('#areaExplorerView').hidden = place === 'vandora';
+  $('#vandoraView').hidden = place !== 'vandora';
+  if (state.activeTab !== 'area-explorer') return;
+  if (place === 'vandora') loadVandora();
+  else queueAreaExplorerMapDraw();
+}
 const vandoraScanning = () => ['requested', 'running'].includes(vandora.data?.scan?.state);
 
 async function loadVandora() {
@@ -123,7 +145,7 @@ function renderVandora() {
   $('#vandoraStop').hidden = !running || scan.progress.phase === 'HOME';
   $('#vandoraStop').textContent = scan?.state === 'requested' ? 'Cancel' : 'Stop';
   $('#vandoraStart').textContent = running ? 'Scan this instead' : 'Scan';
-  for (const button of $$('#tab-vandora [data-vandora-action]')) button.disabled = vandora.busy;
+  for (const button of $$('#vandoraView [data-vandora-action]')) button.disabled = vandora.busy;
   $('#vandoraErase').hidden = running || !(data.finds.length || vandora.tiles.size);
   renderVandoraFinds();
   drawVandoraSoon();
@@ -325,7 +347,7 @@ function selectVandoraFind(id, { center = false } = {}) {
 
 function initializeVandora() {
   $('#vandoraForm').addEventListener('submit', event => { event.preventDefault(); vandoraAction('start'); });
-  for (const button of $$('#tab-vandora [data-vandora-action]')) if (button.type !== 'submit') button.addEventListener('click', () => vandoraAction(button.dataset.vandoraAction));
+  for (const button of $$('#vandoraView [data-vandora-action]')) if (button.type !== 'submit') button.addEventListener('click', () => vandoraAction(button.dataset.vandoraAction));
   $('#vandoraBot').addEventListener('change', event => {
     Object.assign(vandora, { accountId: event.target.value, now: 0, data: null, selected: '' });
     vandora.tiles.clear();

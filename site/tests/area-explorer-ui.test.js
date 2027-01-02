@@ -915,6 +915,42 @@ function testRunTimeline() {
   assert.match(functionSource('renderAreaExplorerRunCard'), /done at <b>/);
 }
 
+/** The spawn's map and Vandora are two places of one tab; Vandora opens to administrators only. */
+function testPlaces() {
+  const vandoraSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'vandora.js'), 'utf8').replace(/\r\n/g, '\n');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const tab = page.slice(page.indexOf('<section id="tab-area-explorer"'), page.indexOf('<section id="tab-notifications"'));
+  assert.ok(tab.includes('id="vandoraView"') && tab.includes('id="areaExplorerView"'), 'both are in the Area Explorer');
+  assert.doesNotMatch(page, /data-tab="vandora"/, 'not a section of its own');
+  assert.match(tab, /id="areaExplorerPlace" class="[^"]*admin-only/);
+
+  const button = place => ({ dataset: { areaPlace: place }, classList: { toggle: (name, on) => { button[place] = on; } }, setAttribute() {} });
+  const buttons = [button('spawn'), button('vandora')];
+  const elements = { '#areaExplorerPlace': { dataset: {}, querySelectorAll: () => buttons }, '#areaExplorerView': {}, '#vandoraView': {} };
+  const stored = new Map();
+  const calls = [];
+  const context = vm.createContext({
+    state: { activeTab: 'area-explorer', currentUser: { role: 'admin' } }, $: selector => elements[selector],
+    localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
+    loadVandora: () => calls.push('vandora'), queueAreaExplorerMapDraw: () => calls.push('spawn')
+  });
+  vm.runInContext(vandoraSource.slice(vandoraSource.indexOf('const AREA_EXPLORER_PLACE_KEY'), vandoraSource.indexOf('const vandoraActive')), context);
+  vm.runInContext(vandoraSource.slice(vandoraSource.indexOf('function showAreaExplorerPlace'), vandoraSource.indexOf('const vandoraScanning')), context);
+  const shown = () => [elements['#areaExplorerView'].hidden, elements['#vandoraView'].hidden];
+  context.showAreaExplorerPlace();
+  assert.deepEqual(shown(), [false, true], 'the spawn first');
+  buttons[1].onclick();
+  assert.deepEqual([shown(), button.vandora, calls.at(-1)], [[true, false], true, 'vandora']);
+  context.state.currentUser = { role: 'user' };
+  context.showAreaExplorerPlace();
+  assert.deepEqual(shown(), [false, true], 'a member sees the spawn, whatever was picked on this computer before');
+  context.state.currentUser = { role: 'admin' };
+  context.state.activeTab = 'chat';
+  calls.length = 0;
+  context.showAreaExplorerPlace();
+  assert.deepEqual([shown(), calls.length], [[true, false], 0], 'remembered, and nothing is loaded for a closed tab');
+}
+
 /** One of our own bots behind a run gets Pause and Stop on its card; a mod, or a viewer, does not. */
 async function testBotControls() {
   const posts = [];
@@ -945,6 +981,7 @@ async function testBotControls() {
 
 (async () => {
   testSectorGrid();
+  testPlaces();
   await testLoadingSkeletons();
   await testFindsRaceAndScroll();
   await testMapRace();

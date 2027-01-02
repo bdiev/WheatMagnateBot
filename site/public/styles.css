@@ -7091,7 +7091,8 @@ button.player-activity-cell.is-selected:active:not(:disabled) {
   transition: transform 340ms cubic-bezier(.2, .85, .2, 1), background-color 220ms ease, box-shadow 220ms ease;
 }
 
-.obsidian-scope-switch[data-active-scope="all"]::before {
+.obsidian-scope-switch[data-active-scope="all"]::before,
+.area-explorer-place[data-place="vandora"]::before {
   transform: translateX(calc(100% + 4px));
 }
 
@@ -9766,7 +9767,8 @@ body.modal-open { overflow:hidden; }
     grid-template-columns: 1fr;
   }
 
-  #tab-obsidian > .obsidian-scope-toolbar {
+  #tab-obsidian > .obsidian-scope-toolbar,
+  #tab-area-explorer > .area-explorer-place {
     width: 100%;
     justify-self: stretch;
   }
@@ -18120,7 +18122,6 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .tab-button[data-tab="server"] { --nav-icon: url("/items/Beacon.png"); }
 .tab-button[data-tab="players"] { --nav-icon: url("/items/Totem_Of_Undying.png"); }
 .tab-button[data-tab="area-explorer"] { --nav-icon: url("/items/Filled_Map.png"); }
-.tab-button[data-tab="vandora"] { --nav-icon: url("/items/Lodestone.png"); }
 .tab-nav .requests-nav-link { --nav-icon: url("/items/Paper.png"); }
 .tab-button[data-tab="settings"] { --nav-icon: url("/items/Comparator.png"); }
 .tab-button[data-tab="notifications"] { --nav-icon: url("/items/Bell.png"); }
@@ -19497,6 +19498,7 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 
 /* Vandora: a private scan round a place (see vandora.js); its map and finds look as Area Explorer's */
 .vandora-layout { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+.area-explorer-place .chart-range-button { min-width: 120px; }
 .vandora-layout > .panel { min-width: 0; }
 .vandora-scan-panel { grid-column: 1 / -1; }
 .vandora-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; padding: 14px 18px 0; }
