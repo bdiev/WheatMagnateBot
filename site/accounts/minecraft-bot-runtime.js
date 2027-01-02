@@ -16,7 +16,7 @@ const {
   createFarmPingMonitor
 } = require('../../features/obsidianFarm/ping-protection');
 
-const TASKS = new Set(['obsidian','observe','follow','kill_aura','stone_miner','trader','mapartist','pearl_loader','chat','idle','paused']);
+const TASKS = new Set(['obsidian','observe','follow','kill_aura','stone_miner','trader','mapartist','area_explorer','pearl_loader','chat','idle','paused']);
 const STABLE_CONNECTION_RESET_MS = 60_000;
 
 // The same Microsoft flow and cache files as minecraft-protocol, so a later
@@ -101,6 +101,8 @@ class MinecraftBotRuntime extends BotContext {
     this.trader = this.modules.trader;
     // Only an account with the Mapartist role has it
     this.mapartist = this.modules.mapartist;
+    // Only an account with the Area Explorer role has it
+    this.areaExplorer = this.modules.areaExplorer;
   }
 
   canResumeFarmAt(dateParts) {
@@ -125,6 +127,20 @@ class MinecraftBotRuntime extends BotContext {
         this.scheduleReconnect();
       });
     },reconnectDelay+Math.floor(Math.random()*750));
+  }
+
+  // Off the server now, and back after the delay
+  leaveFor(delayMs, reason = 'Leaving for a while') {
+    const bot = this.bot;
+    if (!bot || this.destroyed || this.intentionalStop) return;
+    this.reconnectDelayOnce = Math.max(30_000, Number(delayMs) || 0);
+    this.lastError = reason;
+    try { bot.quit?.(reason); } catch { bot.end?.(reason); }
+  }
+
+  // The modules that move the bot would drop a flying explorer out of the sky
+  assertNotExploring() {
+    if (this.areaExplorer?.isBusy?.()) throw new Error('Stop the Area Explorer first: the bot is on a flight.');
   }
 
   nearbyPlayers() {
@@ -204,6 +220,8 @@ class MinecraftBotRuntime extends BotContext {
       this.emit('status',this.getStatus());
     }
     const threat = this.nearbySnapshot.find(player => player.distance <= this.dangerRadius && !this.isWhitelisted(player.username, player.uuid));
+    // An explorer flying past somebody stays away for a while and goes on with its run
+    if (threat && this.areaExplorer?.escape?.(`${threat.username} is ${threat.distance} blocks away.`)) return;
     if (threat) {
       this.lastThreat = {...threat,detectedAt:new Date().toISOString()};
       this.lastError = `Non-whitelisted player nearby: ${threat.username} (${threat.distance} blocks)`;
@@ -402,7 +420,7 @@ class MinecraftBotRuntime extends BotContext {
             ? 'obsidian'
             : this.killAura?.getStatus?.().enabled
               ? 'kill_aura'
-              : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : 'idle';
+              : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : this.areaExplorer?.getStatus?.().enabled ? 'area_explorer' : 'idle';
         }
         this.emit('status', this.getStatus());
         this.startAfkMonitors();
@@ -435,7 +453,9 @@ class MinecraftBotRuntime extends BotContext {
           this.lastError = `Disconnected: ${String(reason || 'Connection closed')}`;
           this.status = 'connecting';
           this.setLifecycle('reconnecting');
-          this.scheduleReconnect(this.reconnectBackoffMs);
+          const delay = this.reconnectDelayOnce || this.reconnectBackoffMs;
+          this.reconnectDelayOnce = 0;
+          this.scheduleReconnect(delay);
         } else {
           this.status = 'stopped';
           this.setLifecycle('offline');
@@ -551,6 +571,8 @@ class MinecraftBotRuntime extends BotContext {
     this.stoneMiner?.detachBot?.();
     this.trader?.detachBot?.();
     this.mapartist?.detachBot?.();
+    // Its run is saved and goes on in the next process
+    this.areaExplorer?.detachBot?.();
     // Stop only the physical loop. Keep desiredEnabled intact so the
     // replacement process can reopen the protection lever and resume the farm
     // after its Minecraft connection and chunks are ready.
@@ -608,7 +630,7 @@ class MinecraftBotRuntime extends BotContext {
       ? 'kill_aura'
       : this.obsidianFarm?.getStatus?.().enabled
         ? 'obsidian'
-        : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : 'idle';
+        : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : this.areaExplorer?.getStatus?.().enabled ? 'area_explorer' : 'idle';
     const status = this.getStatus();
     this.emit('status', status);
     return status;
@@ -633,6 +655,7 @@ class MinecraftBotRuntime extends BotContext {
   setKillAuraEnabled(enabled) {
     if (!this.killAura) throw new Error('Kill Aura is unavailable for this runtime.');
     if (enabled) {
+      this.assertNotExploring();
       this.obsidianFarm?.suspend?.();
       this.follow?.stop?.();
       this.stoneMiner?.stop?.();
@@ -652,6 +675,7 @@ class MinecraftBotRuntime extends BotContext {
   }
   setObsidianEnabled(enabled) {
     if (!enabled) return this.stopObsidianFarm();
+    this.assertNotExploring();
     // A repeated Start while the lever and barrel are being prepared joins the
     // running attempt instead of walking the bot through the same steps twice.
     if (this.obsidianStartPromise) return this.obsidianStartPromise;
@@ -720,7 +744,7 @@ class MinecraftBotRuntime extends BotContext {
     this.nextObsidianResumeAt = 0;
     this.task = this.killAura?.getStatus?.().enabled
       ? 'kill_aura'
-      : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : 'idle';
+      : this.follow?.getStatus?.().enabled ? 'follow' : this.stoneMiner?.getStatus?.().enabled ? 'stone_miner' : this.trader?.getStatus?.().enabled ? 'trader' : this.mapartist?.getStatus?.().enabled ? 'mapartist' : this.areaExplorer?.getStatus?.().enabled ? 'area_explorer' : 'idle';
     this.status = this.bot?.entity ? 'connected' : 'stopped';
     this.lastError = null;
     // The farm loop and reconnect intent are already disabled. Publish that
@@ -738,6 +762,7 @@ class MinecraftBotRuntime extends BotContext {
     return { ...this.obsidianFarm.getStatus(), leverProtected };
   }
   startFollowing(username, options) {
+    this.assertNotExploring();
     this.obsidianFarm?.suspend?.();
     this.killAura?.setEnabled(false);
     this.stoneMiner?.stop?.();
@@ -759,6 +784,7 @@ class MinecraftBotRuntime extends BotContext {
   setStoneMinerLearning(enabled) {
     if (!this.stoneMiner) throw new Error('Stone Miner is unavailable for this runtime.');
     if (enabled) {
+      this.assertNotExploring();
       this.obsidianFarm?.suspend?.();
       this.killAura?.setEnabled(false);
       this.follow?.stop?.();
@@ -772,6 +798,7 @@ class MinecraftBotRuntime extends BotContext {
   }
   startStoneMiner() {
     if (!this.stoneMiner) throw new Error('Stone Miner is unavailable for this runtime.');
+    this.assertNotExploring();
     if (this.obsidianFarm?.getStatus?.().desiredEnabled) {
       throw new Error('Stop the Obsidian Farm before starting the Stone Miner.');
     }
@@ -832,6 +859,7 @@ class MinecraftBotRuntime extends BotContext {
   // The Trader stands still and takes the bot off every task that would move it
   prepareForTrader() {
     if (!this.trader) throw new Error('Trader is unavailable for this runtime.');
+    this.assertNotExploring();
     if (this.obsidianFarm?.getStatus?.().desiredEnabled) {
       throw new Error('Stop the Obsidian Farm before using the Trader.');
     }
@@ -896,6 +924,22 @@ class MinecraftBotRuntime extends BotContext {
     this.emit('status', this.getStatus());
     return status;
   }
+  // Pause, resume and stop of the explorer's run; it starts by a command from the site's map
+  controlAreaExplorer(action) {
+    if (!this.areaExplorer) throw new Error('Give this account the Area Explorer role first.');
+    if (!['pause', 'resume', 'stop'].includes(action)) throw new Error('Unsupported Area Explorer action.');
+    const status = this.areaExplorer[action]();
+    this.emit('status', this.getStatus());
+    return status;
+  }
+  // A run begins: nothing else may move the bot
+  prepareForExploring() {
+    if (this.obsidianFarm?.getStatus?.().desiredEnabled) throw new Error('Stop the Obsidian Farm before exploring.');
+    this.killAura?.setEnabled(false);
+    this.follow?.stop?.();
+    this.stoneMiner?.stop?.();
+    this.trader?.stop?.({ flush:false });
+  }
   isCritical() { return Boolean(this.criticalOperation); }
   getStatus() {
     const obsidianStatus = this.obsidianFarm?.getStatus?.() || null;
@@ -927,7 +971,8 @@ class MinecraftBotRuntime extends BotContext {
         follow:this.follow?.getStatus?.() || null,
         stoneMiner:this.stoneMiner?.getStatus?.() || null,
         trader:this.trader?.getStatus?.() || null,
-        mapartist:this.mapartist?.getStatus?.() || null
+        mapartist:this.mapartist?.getStatus?.() || null,
+        areaExplorer:this.areaExplorer?.getStatus?.() || null
       },
       stoneMiner:this.stoneMiner?.getStatus?.() || null,
       trader:this.trader?.getStatus?.() || null,

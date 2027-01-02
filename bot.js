@@ -91,6 +91,8 @@ const { createFollowFeature } = require('./features/follow');
 const { createStoneMiner } = require('./features/stoneMiner');
 const { createTrader } = require('./features/trader');
 const { MAPARTIST_ROLE } = require('./features/mapartist');
+const { AREA_EXPLORER_ROLE } = require('./features/areaExplorer');
+const { createExplorerLink } = require('./features/areaExplorer/link');
 const { createMapartistStorage, loadMapartistStates } = require('./features/mapartist/storage');
 const { GEMINI_API_KEY, GEMINI_MODEL, GEMINI_MODELS, askGemini, classifyGeminiError } = require('./features/gemini');
 const { createLogSwitches } = require('./features/logSwitches');
@@ -6793,6 +6795,7 @@ async function resetAccountRuntimeStatusesForBoot() {
   `);
 }
 
+let areaExplorerWatchInterval = null;
 async function initializeMultiAccountManager() {
   if (!pool || multiBotManager) return;
   multiAccountRegistry = new AccountRegistry(new AccountRepository(pool));
@@ -6831,6 +6834,13 @@ async function initializeMultiAccountManager() {
         initial: mapartistStates.get(account.id) || null,
         onError: error => console.error(`[Mapartist] Could not save the progress of ${account.displayName}:`, error.message)
       });
+      const areaExplorerLink = account.role === AREA_EXPLORER_ROLE ? createExplorerLink({
+        pool,
+        accountId: account.id,
+        name: () => account.displayName || account.username,
+        recordSystemLog,
+        onError: error => console.error(`[AreaExplorer] ${account.displayName}:`, error.message)
+      }) : null;
       runtime = new MinecraftBotRuntime({
         account,
         authCacheRoot: MINECRAFT_PROFILES_FOLDER,
@@ -6852,12 +6862,18 @@ async function initializeMultiAccountManager() {
           }),
           stoneMinerHooks: stoneMinerStatsHooks(account.id, account.displayName),
           mapartistStorage,
+          areaExplorerLink,
+          // Like Start on the site: a restart in the middle of a run brings it back in
+          enterGame: async () => {
+            runtime.account = await multiAccountRegistry.update(account.id, { enabled:true }) || runtime.account;
+            return multiBotManager.start(account.id);
+          },
           // Like Stop on the site: also a restart or a redeploy keeps it out
           leaveGame: async () => {
             try {
-              await multiAccountRegistry.update(account.id, { enabled:false });
+              runtime.account = await multiAccountRegistry.update(account.id, { enabled:false }) || runtime.account;
             } catch (error) {
-              console.error(`[Mapartist] Could not switch off ${account.displayName}:`, error.message);
+              console.error(`[Accounts] Could not switch off ${account.displayName}:`, error.message);
             }
             return multiBotManager.stop(account.id);
           }
@@ -6882,7 +6898,7 @@ async function initializeMultiAccountManager() {
       });
       // Shutdown waits for this queue after the runtime has published its
       // paused physical loop while preserving desired_enabled=true for resume.
-      runtime.flushFarmPersistence = () => Promise.all([managedFarmWriteQueue, mapartistStorage.flush()]);
+      runtime.flushFarmPersistence = () => Promise.all([managedFarmWriteQueue, mapartistStorage.flush(), runtime.areaExplorer?.flush()]);
       runtime.obsidianFarm.configureRuntime({
         onMined: () => enqueueManagedFarmWrite('Mining persistence', () => recordManagedObsidianMined(pool, account.id)),
         onPickaxeRetired: details => enqueueManagedFarmWrite('Pickaxe persistence', () => recordManagedPickaxeRetired(pool, account.id, details)),
@@ -7038,6 +7054,33 @@ async function initializeMultiAccountManager() {
   for (const account of accounts.filter(item => item.enabled && !item.isDefault)
     .filter(item => item.role !== PEARL_LOADER_ROLE)) {
     await multiBotManager.start(account.id).catch(error => console.error(`[Accounts] Could not start ${account.displayName}:`, error.message));
+  }
+  watchAreaExplorers();
+}
+
+// An Area Explorer bot takes the site's commands out of the game too: its
+// modules are made, without a connection, for an account that is switched off
+function watchAreaExplorers() {
+  const run = async () => {
+    try {
+      await multiAccountRegistry.load();
+      for (const account of multiAccountRegistry.list()) {
+        if (account.role !== AREA_EXPLORER_ROLE) {
+          const former = multiBotManager.get(account.id);
+          if (former?.areaExplorer && !former.bot && !former.startPromise) await multiBotManager.remake(account.id);
+          continue;
+        }
+        const runtime = multiBotManager.ensureRuntime(account.id);
+        runtime.account = account;
+        // The role was given after the modules were made
+        if (!runtime.areaExplorer && !runtime.bot && !runtime.startPromise) await multiBotManager.remake(account.id);
+      }
+    } catch (error) { console.error('[AreaExplorer] Could not look for explorer bots:', error.message); }
+  };
+  void run();
+  if (!areaExplorerWatchInterval) {
+    areaExplorerWatchInterval = setInterval(run, 15_000);
+    areaExplorerWatchInterval.unref?.();
   }
 }
 
@@ -7401,6 +7444,11 @@ async function executeManagedAccountCommand(command) {
     } else throw new Error(`Command ${type} is not supported.`);
     await persistManagedRuntimeStatus(runtime.getStatus()).catch(() => {});
     return runtime.mapartist.getStatus();
+  }
+  if (type.startsWith('area_explorer_')) {
+    const status = runtime.controlAreaExplorer(type.slice('area_explorer_'.length));
+    await persistManagedRuntimeStatus(runtime.getStatus()).catch(() => {});
+    return status;
   }
   if (type === 'stone_miner_clear') {
     const status = runtime.clearStoneMinerBlocks();

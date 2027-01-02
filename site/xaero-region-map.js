@@ -216,7 +216,7 @@ async function parentTileFromChildren(children) {
 function createXaeroRegionMapService({
   pool, authenticate, enforceRateLimit, sendJson, sendError,
   publish = () => {}, recordSystemLog = async () => {},
-  now = () => Date.now()
+  now = () => Date.now(), rebuild = true
 }) {
   let workerTimer = null;
   let workerRunning = false;
@@ -436,8 +436,12 @@ function createXaeroRegionMapService({
     return value;
   }
 
+  /** Another process put regions in: the tiles above them are due a rebuild. */
+  function wake() { scheduleWorker(DIRTY_SETTLE_MS); }
+
   function scheduleWorker(delayMs) {
-    if (stopped || workerRunning || workerTimer) return;
+    // rebuild off: this process only puts regions in, the site's makes the tiles above them
+    if (!rebuild || stopped || workerRunning || workerTimer) return;
     workerTimer = setTimeout(runWorker, delayMs);
     workerTimer.unref?.();
   }
@@ -591,7 +595,7 @@ function createXaeroRegionMapService({
   }
 
   return {
-    handleModRequest, handleRequest, start, stop,
+    handleModRequest, handleRequest, start, stop, wake,
     putRegion, processDirty, fillChunkMasks, exploredChunks, regionIndex, mapIndex, mapScopes, flushPublish
   };
 }

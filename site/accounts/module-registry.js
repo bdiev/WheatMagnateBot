@@ -8,6 +8,7 @@ const { createFollowFeature } = require('../../features/follow');
 const { createStoneMiner } = require('../../features/stoneMiner');
 const { createTrader } = require('../../features/trader');
 const { createMapartist, MAPARTIST_ROLE } = require('../../features/mapartist');
+const { AREA_EXPLORER_ROLE, createAreaExplorer } = require('../../features/areaExplorer');
 const { PEARL_LOADER_ROLE } = require('../../features/pearlLoader');
 
 function pearlLoaderOnlyModules() {
@@ -207,6 +208,10 @@ function createModulesForBot(context, {
   mapartistFactory = createMapartist,
   mapartistStorage = null,
   leaveGame = () => context.stop?.('Mapartist finished'),
+  areaExplorerFactory = createAreaExplorer,
+  // Its line to the site (features/areaExplorer/link); without a database there is no explorer
+  areaExplorerLink = null,
+  enterGame = () => context.start?.(),
   notify = null,
   systemLogger = null,
   obsidianState = null,
@@ -282,6 +287,26 @@ function createModulesForBot(context, {
       onChange: status => {
         // The last map is done: the module turns itself off
         if (status && !status.enabled && context.task === 'mapartist') context.task = 'idle';
+        context.emit?.('status', context.getStatus?.());
+      }
+    });
+  }
+
+  // Only the account with the role explores, on commands from the site's map
+  if (context.account?.role === AREA_EXPLORER_ROLE && areaExplorerLink) {
+    modules.areaExplorer = areaExplorerFactory({
+      account: () => context.account,
+      link: areaExplorerLink,
+      log: moduleLog('area_explorer'),
+      isEnabled: () => context.account?.enabled !== false,
+      enterGame,
+      leaveGame,
+      reconnectLater: (delayMs, reason) => context.leaveFor?.(delayMs, reason),
+      onChange: status => {
+        if (status.enabled) {
+          context.prepareForExploring?.();
+          context.task = 'area_explorer';
+        } else if (context.task === 'area_explorer') context.task = 'idle';
         context.emit?.('status', context.getStatus?.());
       }
     });

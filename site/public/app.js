@@ -1651,7 +1651,7 @@ function renderAccountSwitcher() {
     const uptime = account.startedAt ? formatDurationMs(Math.max(0, Date.now() - new Date(account.startedAt).getTime())) : 'not running';
     const roleLabel = account.role === 'pearl_loader'
       ? `Pearl Loader${account.pearlKeyword ? ` "${account.pearlKeyword}"` : ''}`
-      : account.role === 'mapartist' ? 'Mapartist' : 'General bot';
+      : account.role === 'mapartist' ? 'Mapartist' : account.role === 'area_explorer' ? 'Area Explorer' : 'General bot';
     const tooltip = `${account.username} · ${roleLabel} · ${account.status} · ${account.host}:${account.port} · ${account.task || 'idle'} · ${uptime}`;
     const avatarUsername = account.statusPayload?.username || account.username;
     const pinned = Boolean(account.isDefault);
@@ -1772,6 +1772,7 @@ const OVERVIEW_MODULES = Object.freeze([
   { key: 'stoneMiner', task: 'stone_miner', label: 'Stone Miner', tab: 'stone-miner', icon: 'Stone_Pickaxe', button: 'Open miner' },
   { key: 'trader', task: 'trader', label: 'Trader', tab: 'trader', icon: 'Emerald', button: 'Open trader' },
   { key: 'mapartist', task: 'mapartist', label: 'Mapartist', tab: 'mapartist', icon: 'Filled_Map', button: 'Open Mapartist' },
+  { key: 'areaExplorer', task: 'area_explorer', label: 'Area Explorer', tab: 'area-explorer', icon: 'Elytra', button: 'Open explorer' },
   { key: 'killAura', task: 'kill_aura', label: 'Kill Aura', tab: 'kill-aura', icon: 'Diamond_Sword', button: 'Open Kill Aura' },
   { key: 'follow', task: 'follow', label: 'Following a player', tab: 'bot', icon: 'Compass', button: 'Open bot' }
 ]);
@@ -1830,7 +1831,7 @@ function overviewTimeLeft(days) {
 function overviewCondition(account) {
   if (overviewOnline(account)) {
     const task = overviewWork(account)?.task;
-    return { group: 'on', word: ['obsidian', 'stone_miner'].includes(task) ? 'Mining' : task === 'trader' ? 'Trading' : task === 'mapartist' ? 'Building' : 'In game' };
+    return { group: 'on', word: ['obsidian', 'stone_miner'].includes(task) ? 'Mining' : task === 'trader' ? 'Trading' : task === 'mapartist' ? 'Building' : task === 'area_explorer' ? 'Exploring' : 'In game' };
   }
   if (account.role === 'pearl_loader' && account.status !== 'error') {
     if (account.statusPayload?.authState === 'waiting') return { group: 'bad', word: 'Needs sign-in' };
@@ -2002,7 +2003,7 @@ function overviewBotRow(account) {
   const username = status.username || account.username;
   const info = state.overview?.bots?.[account.id];
   const [task, result] = overviewTask(account, condition);
-  const role = account.isDefault ? 'primary' : account.role === 'pearl_loader' ? 'pearl loader' : account.role === 'mapartist' ? 'mapartist' : 'general';
+  const role = account.isDefault ? 'primary' : account.role === 'pearl_loader' ? 'pearl loader' : account.role === 'mapartist' ? 'mapartist' : account.role === 'area_explorer' ? 'area explorer' : 'general';
   const seen = info?.lastSeen || (online ? null : account.lastConnectedAt);
   const id = escapeHtml(account.id);
   const pending = state.overviewPending.get(account.id);
@@ -8183,7 +8184,7 @@ const AREA_EXPLORER_SKELETON_DELAY_MS = 180;
 const AREA_EXPLORER_KIND_LABELS = Object.freeze({ BASE: 'Base', ITEM: 'Loot', SIGN: 'Sign', MARKER: 'Marker' });
 const AREA_EXPLORER_PHASES = Object.freeze({
   SCAN: 'Reading the map', SWEEP: 'Sweeping', SETTLE: 'Letting the map catch up', CLEANUP: 'Cleaning up gaps',
-  SPIRAL: 'Spiralling out', IDLE: 'Stopped', MENU: 'In the main menu'
+  SPIRAL: 'Spiralling out', HOME: 'Flying home', IDLE: 'Stopped', MENU: 'In the main menu'
 });
 // The map shows a square territory around 0, 0, and nothing past it: its tiles, finds and runs.
 // Picked by its radius: ±30k is -30,000 to 30,000 each way. ae.extent is the side, twice that.
@@ -9854,6 +9855,7 @@ function renderAreaExplorerRunCard(status, now, sectorsGrid, openSectors) {
       <strong>${escapeHtml(status.player || status.tokenName || 'Explorer')}</strong>
       ${percent === null ? '' : `<span class="area-explorer-tl-percent">${percent}%</span>`}
       <span class="area-explorer-tl-end">${right}</span>
+      ${renderAreaExplorerBotControls(status)}
     </header>
     ${offServer ? `<p class="area-explorer-tl-alert"><span class="area-explorer-dot" aria-hidden="true"></span>${escapeHtml(events.filter(event => event.type === 'disconnect').at(-1)?.message || 'Disconnected')} - reconnecting</p>` : ''}
     <div class="area-explorer-tl" role="img" aria-label="${escapeHtml(`${percent === null ? '' : `${percent}% explored. `}Started ${areaExplorerRunClock(started, now)}${eta === null ? '' : `, done at ${areaExplorerRunClock(end, now)}`}`)}">
@@ -9881,10 +9883,39 @@ function renderAreaExplorerRunCard(status, now, sectorsGrid, openSectors) {
 }
 
 /** A mod not running: ready in a menu (an area can be sent to it), or offline - one line. */
+/** The bot behind a run, when it is one of ours and not a mod on somebody's computer. */
+function areaExplorerBotAccount(status) {
+  return (state.accounts || []).find(account => account.role === 'area_explorer'
+    && String(account.username).toLowerCase() === String(status.player || '').toLowerCase()) || null;
+}
+
+/** Pause or go on, and stop: a mod has them in the game, a bot only here. */
+function renderAreaExplorerBotControls(status) {
+  const bot = ['admin', 'operator'].includes(state.currentUser?.role) ? areaExplorerBotAccount(status) : null;
+  if (!bot || !status.online) return '';
+  const button = (action, label, title) => `<button class="ghost-button" type="button" data-area-explorer-control="${action}" data-account-id="${escapeHtml(bot.id)}" title="${title}"${state.areaExplorerControlBusy ? ' disabled' : ''}>${label}</button>`;
+  const home = status.phase === 'HOME';
+  return `<span class="area-explorer-tl-controls">${home ? '' : status.paused ? button('resume', 'Resume', 'Go on with the run') : button('pause', 'Pause', 'Hold its place in the air')}${home ? '' : button('stop', 'Stop', 'Fly home, land and end the run')}</span>`;
+}
+
+async function controlAreaExplorerBot(action, accountId) {
+  if (action === 'stop' && !window.confirm('Stop this run? The bot flies home, lands and leaves the server.')) return;
+  state.areaExplorerControlBusy = true;
+  renderAreaExplorerStatus();
+  try {
+    await postJson('/api/admin/bot-command', { commandType: `area_explorer_${action}`, payload: {}, accountId });
+  } catch (error) {
+    setBanner(`Area Explorer: ${error.message}`);
+  } finally {
+    state.areaExplorerControlBusy = false;
+    renderAreaExplorerStatus();
+  }
+}
+
 function renderAreaExplorerRunLine(status, now) {
   const checkingIn = now - Date.parse(status.updatedAt) < 20_000;
   const runState = checkingIn ? 'ready' : 'offline';
-  const label = checkingIn ? (status.phase === 'MENU' ? 'Ready · main menu' : 'Ready · not exploring') : `Offline · ${formatDurationMs(now - Date.parse(status.updatedAt))} ago`;
+  const label = checkingIn ? (areaExplorerBotAccount(status) ? 'Ready · bot' : status.phase === 'MENU' ? 'Ready · main menu' : 'Ready · not exploring') : `Offline · ${formatDurationMs(now - Date.parse(status.updatedAt))} ago`;
   const percent = status.percent === null || checkingIn ? '' : ` · last run ${Math.round(status.percent)}%`;
   return `<div class="area-explorer-run-line is-${runState}">
     <span class="area-explorer-dot" aria-hidden="true"></span>
@@ -12050,6 +12081,10 @@ function setupAreaExplorer() {
   });
   bindAreaExplorerVisibility();
   $('#areaExplorerLocatePlayer').addEventListener('click', focusAreaExplorerPlayer);
+  $('#areaExplorerStatus').addEventListener('click', event => {
+    const button = event.target.closest('[data-area-explorer-control]');
+    if (button) controlAreaExplorerBot(button.dataset.areaExplorerControl, button.dataset.accountId);
+  });
   renderAreaExplorerExtent();
   $$('[data-area-log-filter]').forEach(button => button.addEventListener('click', () => {
     ae.logFilter = button.dataset.areaLogFilter;

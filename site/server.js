@@ -3545,7 +3545,7 @@ function cleanAccountInput(body, { partial = false } = {}) {
   if (Object.hasOwn(input, 'port') && (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)) throw Object.assign(new Error('Port must be between 1 and 65535.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'authType') && !['microsoft','offline'].includes(input.authType)) throw Object.assign(new Error('Unsupported authentication type.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'color') && input.color != null && !normalizeAccountColor(input.color)) throw Object.assign(new Error('Account color must be a six-digit hex color.'), { statusCode: 400 });
-  if (Object.hasOwn(input, 'role') && !['general','pearl_loader','mapartist'].includes(input.role)) throw Object.assign(new Error('Unsupported bot role.'), { statusCode: 400 });
+  if (Object.hasOwn(input, 'role') && !['general','pearl_loader','mapartist','area_explorer'].includes(input.role)) throw Object.assign(new Error('Unsupported bot role.'), { statusCode: 400 });
   if (Object.hasOwn(input, 'pearlKeyword') && pearlKeywordProblem(input.pearlKeyword)) {
     throw Object.assign(new Error(pearlKeywordProblem(input.pearlKeyword)), { statusCode: 400 });
   }
@@ -4361,6 +4361,9 @@ async function handleAccountsApi(req, currentUser, url) {
     }
     if (account.isDefault && changes.role === 'mapartist') {
       throw Object.assign(new Error('The primary bot cannot be a Mapartist; give the role to another account.'), { statusCode:409 });
+    }
+    if (account.isDefault && changes.role === 'area_explorer') {
+      throw Object.assign(new Error('The primary bot cannot be an Area Explorer; give the role to another account.'), { statusCode:409 });
     }
     settlePearlKeyword(registry, changes, account);
     if (changes.role === 'pearl_loader') changes.enabled = false;
@@ -6530,7 +6533,8 @@ const OPERATOR_BOT_COMMANDS = new Set([
   'kill_aura_toggle', 'kill_aura_targets', 'kill_aura_range', 'kill_aura_criticals_toggle',
   'stone_miner_learn', 'stone_miner_toggle', 'stone_miner_clear',
   'trader_scan', 'trader_toggle', 'trader_configure',
-  'mapartist_toggle', 'mapartist_configure', 'mapartist_reset'
+  'mapartist_toggle', 'mapartist_configure', 'mapartist_reset',
+  'area_explorer_pause', 'area_explorer_resume', 'area_explorer_stop'
 ]);
 
 function assertAdminUser(currentUser) {
@@ -6647,6 +6651,9 @@ async function queueAdminBotCommand(currentUser, body) {
     'mapartist_toggle',
     'mapartist_configure',
     'mapartist_reset',
+    'area_explorer_pause',
+    'area_explorer_resume',
+    'area_explorer_stop',
     'child_toggle',
     'child_say',
     'gemini_toggle',
@@ -6720,6 +6727,9 @@ async function queueAdminBotCommand(currentUser, body) {
   const account = (await getAccountRegistry()).get(accountId);
   if (commandType.startsWith('child_') || commandType.startsWith('gemini_')) assertModuleAvailable(account, 'growingChild');
   if (commandType.startsWith('mapartist_')) assertMapartist(account);
+  if (commandType.startsWith('area_explorer_') && account?.role !== 'area_explorer') {
+    throw Object.assign(new Error('This account is not an Area Explorer.'), { statusCode:409 });
+  }
   if (commandType === 'mapartist_configure') {
     return queueBotCommand(currentUser, commandType, normalizeMapartistSettings(payload), { accountId });
   }
@@ -8124,6 +8134,15 @@ function signature(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : String(value);
 }
 
+// Area Explorer bots report from the bots' process, straight to the database
+let areaExplorerRelayId = null;
+async function relayAreaExplorerBots() {
+  const last = areaExplorerRelayId;
+  areaExplorerRelayId = await getAreaExplorerService().relayBotUpdates(last);
+  // Their map regions need the zoomed-out tiles above them made here
+  if (last !== null && areaExplorerRelayId !== last) getXaeroRegionMapService().wake();
+}
+
 async function pollDatabaseEvents() {
   if (!pool || databaseEventPollRunning) return;
   if (sseHub.connectionCount === 0 && Date.now() - lastDatabaseEventPollAt < DATABASE_EVENT_IDLE_POLL_MS) return;
@@ -8238,6 +8257,7 @@ async function pollDatabaseEvents() {
         }, { usernames: [message.site_username] });
       }
     }
+    await relayAreaExplorerBots().catch(error => console.error('[AreaExplorer] Could not pass on the bots\' reports:', error.message));
     if (next.farmStatusAt !== previous.farmStatusAt) {
       sseHub.publish('farm_status_updated', { updatedAt: next.farmStatusAt });
     }

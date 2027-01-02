@@ -687,13 +687,30 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     const server = normalizeScopeName(url.searchParams.get('server'), 128);
     const dimension = normalizeScopeName(url.searchParams.get('dimension'), 64);
     if (!server || !dimension) return sendError(res, 400, 'server and dimension are required.');
+    sendJson(res, 200, { highestBaseNumber: await highestBaseNumber(server, dimension) });
+  }
+
+  async function highestBaseNumber(server, dimension) {
     const { rows } = await pool.query(
       `SELECT COALESCE(MAX(substring(name from '^Base #([0-9]{1,18})$')::bigint), 0)::text AS number
        FROM area_explorer_finds
        WHERE server IN ($1, $1 || ':25565') AND dimension = $2 AND kind = 'BASE'`,
       [server.replace(/:25565$/, ''), dimension]
     );
-    sendJson(res, 200, { highestBaseNumber: rows[0].number });
+    return rows[0].number;
+  }
+
+  /**
+   * What the bots' process has written since the last look, for the open dashboards: each is what this
+   * process would have published itself. Resolves to the last id passed on. See features/areaExplorer/link.js.
+   */
+  async function relayBotUpdates(afterId) {
+    if (afterId === null) {
+      return String((await pool.query('SELECT COALESCE(MAX(id), 0) AS id FROM area_explorer_relay')).rows[0].id);
+    }
+    const { rows } = await pool.query('SELECT id, payload FROM area_explorer_relay WHERE id > $1 ORDER BY id LIMIT 500', [afterId]);
+    for (const row of rows) publish('area_explorer_updated', row.payload);
+    return rows.length ? String(rows[rows.length - 1].id) : afterId;
   }
 
   /** Command rows with their mod's token name, for the page. */
@@ -1526,7 +1543,7 @@ function createAreaExplorerService({ pool, hashToken, readJsonBody, sendJson, se
     return null;
   }
 
-  return { authenticate, ingest, handleIngest, handleFavorites, handleVisitedFavorites, handleBaseNumber, modFavorites, handleApi, getSummary, getHighlights, setHighlights, getEvents, getCoverage, getRun, createCommand, createWaypoint, listCommands, getFinds, getMapPoints, getFind, setFavorite, getPlayerSigns, removeFind, listTokens, createToken, revokeToken };
+  return { authenticate, ingest, handleIngest, handleFavorites, handleVisitedFavorites, handleBaseNumber, highestBaseNumber, relayBotUpdates, modFavorites, handleApi, getSummary, getHighlights, setHighlights, getEvents, getCoverage, getRun, createCommand, createWaypoint, listCommands, getFinds, getMapPoints, getFind, setFavorite, getPlayerSigns, removeFind, listTokens, createToken, revokeToken };
 }
 
 module.exports = {

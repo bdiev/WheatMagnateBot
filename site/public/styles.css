@@ -18261,6 +18261,8 @@ body.area-explorer-fullscreen .area-explorer-map-panel { animation: none; transf
 .area-explorer-tl-percent { color: var(--accent-strong); font-family: var(--font-pixel); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .area-explorer-tl-end { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
 .area-explorer-tl-end b { color: var(--text); }
+.area-explorer-tl-controls { display: inline-flex; gap: 6px; }
+.area-explorer-tl-controls .ghost-button { min-height: 28px; padding: 3px 10px; font-size: 12px; }
 .area-explorer-run.is-kicked { border-color: var(--danger); }
 .area-explorer-run.is-kicked .area-explorer-dot,
 .area-explorer-tl-alert .area-explorer-dot { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }

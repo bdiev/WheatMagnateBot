@@ -915,6 +915,33 @@ function testRunTimeline() {
   assert.match(functionSource('renderAreaExplorerRunCard'), /done at <b>/);
 }
 
+/** One of our own bots behind a run gets Pause and Stop on its card; a mod, or a viewer, does not. */
+async function testBotControls() {
+  const posts = [];
+  const context = vm.createContext({
+    state: { accounts: [{ id: 'bot-1', role: 'area_explorer', username: 'Scout' }, { id: 'bot-2', role: 'general', username: 'Farmer' }], currentUser: { role: 'operator' } },
+    escapeHtml: String, renderAreaExplorerStatus() {}, setBanner(text) { context.banner = text; },
+    window: { confirm: () => context.sure }, postJson: async (url, body) => { posts.push([url, body.commandType, body.accountId]); }
+  });
+  for (const name of ['areaExplorerBotAccount', 'renderAreaExplorerBotControls', 'controlAreaExplorerBot']) vm.runInContext(functionSource(name), context);
+  const actions = status => [...context.renderAreaExplorerBotControls({ online: true, player: 'scout', phase: 'SWEEP', ...status }).matchAll(/control="(\w+)"/g)].map(match => match[1]);
+  assert.deepEqual(actions({}), ['pause', 'stop']);
+  assert.deepEqual(actions({ paused: true }), ['resume', 'stop']);
+  assert.deepEqual(actions({ phase: 'HOME' }), [], 'flying home already');
+  assert.deepEqual(actions({ player: 'Farmer' }), [], 'a mod on a computer is not ours to steer');
+  assert.deepEqual(actions({ online: false }), []);
+  context.sure = false;
+  await context.controlAreaExplorerBot('stop', 'bot-1');
+  assert.equal(posts.length, 0, 'Stop asks first');
+  context.sure = true;
+  await context.controlAreaExplorerBot('stop', 'bot-1');
+  await context.controlAreaExplorerBot('pause', 'bot-1');
+  assert.deepEqual(posts.map(post => post[1]), ['area_explorer_stop', 'area_explorer_pause']);
+  assert.equal(context.state.areaExplorerControlBusy, false);
+  context.state.currentUser.role = 'viewer';
+  assert.deepEqual(actions({}), []);
+}
+
 (async () => {
   testSectorGrid();
   await testLoadingSkeletons();
@@ -944,5 +971,6 @@ function testRunTimeline() {
   testClusters();
   testHighlightsEditor();
   testRunTimeline();
+  await testBotControls();
   console.log('Area Explorer UI behavior tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

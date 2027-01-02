@@ -118,11 +118,16 @@ class BotManager {
 
   async stop(accountId) { const runtime=this.get(accountId); return runtime ? runtime.stop() : {accountId,status:'stopped',task:'idle'}; }
   async restart(accountId) { const runtime=this.get(accountId); return runtime ? runtime.restart() : this.start(accountId); }
-  async recreate(accountId) {
+  // New modules for the account (its role changed), without a connection
+  async remake(accountId) {
     const runtime = this.get(accountId);
     if (runtime) await runtime.destroy();
     this.runtimes.delete(accountId);
     this.contexts.delete(accountId);
+    return this.ensureRuntime(accountId);
+  }
+  async recreate(accountId) {
+    await this.remake(accountId);
     return this.start(accountId);
   }
   connect(accountId) { return this.start(accountId); }

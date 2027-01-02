@@ -1,0 +1,767 @@
+'use strict';
+
+/**
+ * Area Explorer on a bot: flies over the area picked on the site's map by
+ * elytra (see features/elytraFlight), draws the map and notes the finds, comes
+ * back to where it took off and lands there. The site sees it as one more mod
+ * of OnFocus' Area Explorer: the same commands, live run, log, finds and map.
+ *
+ * A run lives through everything but its end: a lost connection, a server
+ * restart, a redeploy. What is flown over is saved, and the bot goes on from
+ * the air where it was.
+ */
+
+const crypto = require('node:crypto');
+const zlib = require('node:zlib');
+const { createElytraFlight } = require('../elytraFlight');
+const { CoveragePlanner } = require('./planner');
+const { createFinds } = require('./finds');
+const { createMap } = require('./map');
+
+const AREA_EXPLORER_ROLE = 'area_explorer';
+const MAX_SIDE = 8192;
+// Blocks over the build limit: nothing to hit, and nothing near in the way of the eye
+const CRUISE_OVER_TOP = 2;
+const VIEW_DISTANCE = 16;
+// Blocks a second up and down; oldfrog.org takes 78
+const CLIMB_SPEED = 40;
+const DEFAULT_REACH = 7;
+const MIN_REACH = 2;
+const LEAVE_HEALTH = 14;
+// Leaves for this long after trouble, longer each time it comes again soon
+const LEAVE_SECONDS = [60, 120, 300, 600];
+const CALM_MS = 20 * 60_000;
+// Elytra points, all worn and carried ones together, at which it is time to go home
+const WORN_OUT = 15;
+const REPORT_MS = 1_000;
+const IDLE_REPORT_MS = 4_000;
+const COVERAGE_MS = 10_000;
+const MAP_MS = 8_000;
+const SAVE_MS = 20_000;
+// Off the server longer than this in a run, the bot takes commands again
+const SILENT_MS = 30 * 60_000;
+const TAKEOFF_MS = 40_000;
+const SCAN_BUDGET_MS = 6;
+const SETTLE_TICKS = 60;
+const MIN_SWEEP_SPEED = 25;
+const HAZARD = /lava|water|fire|magma|cactus|campfire|powder_snow|sweet_berry|wither_rose|cobweb|pointed_dripstone|portal|bubble|farmland|turtle_egg|sculk|pressure_plate|tripwire|slime|honey|dragon_egg/;
+
+const wait = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); });
+const bareServer = name => String(name || '').toLowerCase().replace(/:25565$/, '');
+// play.server.org and server.org are one server
+const serverFamily = name => bareServer(name).split(':')[0].split('.').slice(-2).join('.');
+
+function createAreaExplorer({
+  account, link, log = () => {}, onChange = () => {},
+  enterGame = async () => {}, leaveGame = async () => {}, reconnectLater = () => {}, isEnabled = () => true,
+  flightOptions = {}
+}) {
+  let bot = null;
+  let flight = null;
+  let map = null;
+  let finds = null;
+  let planner = null;
+  let run = null;
+  // One per flight: work begun for an earlier one must not go on
+  let session = 0;
+  let mode = 'idle';
+  let leg = null;
+  let target = null;
+  let settle = 0;
+  let blocked = 0;
+  let sweepSpeed = Infinity;
+  let reach = DEFAULT_REACH;
+  let fullReach = DEFAULT_REACH;
+  let entering = false;
+  let disposed = false;
+  let lastError = null;
+  let offSince = Date.now();
+  let groundedSince = 0;
+  let setbacks = [];
+  let lastSetbackNote = 0;
+  const queue = [];
+  let scanning = false;
+  const outFinds = [];
+  const outEvents = [];
+  const outUpdates = new Map();
+  const handled = new Map();
+  let reporting = false;
+  let lastReport = 0;
+  let sentCoverage = { at: 0, version: 0, run: null };
+  let lastMap = 0;
+  let mapping = null;
+  let lastSave = 0;
+  let pace = [];
+
+  const ready = Promise.resolve().then(() => link.loadRun()).then(state => { if (!run && state?.area) restore(state); })
+    .catch(error => log(`[AreaExplorer] Could not load the saved run: ${error.message}`, 'warn'));
+  const timer = setInterval(() => { void heartbeat(); }, 500);
+  timer.unref?.();
+
+  const serverName = () => `${account().host}${Number(account().port) === 25565 || !account().port ? '' : `:${account().port}`}`.toLowerCase();
+  const inGame = () => Boolean(bot?.entity);
+
+  // ---------- The run
+
+  function restore(state) {
+    const { cells, ...rest } = state;
+    run = rest;
+    try {
+      planner = new CoveragePlanner(run.area, zlib.inflateSync(Buffer.from(cells, 'base64')));
+      planner.known = run.known || 0;
+    } catch { planner = null; }
+  }
+
+  function save() {
+    lastSave = Date.now();
+    if (!run) return link.saveRun(null);
+    if (finds) run.finds = finds.memory();
+    return link.saveRun({
+      ...run, known: planner?.known || 0,
+      ...(planner ? { cells: zlib.deflateSync(planner.cells).toString('base64') } : {})
+    });
+  }
+
+  function note(type, message, level = 'info', at = bot?.entity?.position) {
+    outEvents.push({
+      id: crypto.randomUUID(), at: Date.now(), type, level, message, player: account().username,
+      ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) } : {})
+    });
+    if (outEvents.length > 500) outEvents.shift();
+    if (type !== 'phase') log(`[AreaExplorer] ${message}`, level === 'success' ? 'info' : level);
+  }
+
+  function commandState(id, state, reason = '') {
+    if (!id) return;
+    handled.set(id, { state, reason });
+    if (handled.size > 200) handled.delete(handled.keys().next().value);
+    outUpdates.set(id, { id, state, reason });
+  }
+
+  const sizeOf = area => `${area.maxCX - area.minCX + 1}x${area.maxCZ - area.minCZ + 1} chunks`;
+
+  /** A command from the site. The same one comes again until the site has our answer. */
+  async function take(command) {
+    const known = handled.get(command.id);
+    if (known) { outUpdates.set(command.id, { id: command.id, ...known }); return; }
+    const refuse = reason => { commandState(command.id, 'rejected', reason); note('warning', `Cannot explore: ${reason}`, 'warn'); };
+    if (!['EXPLORE', 'RESCAN'].includes(command.kind)) { refuse('a bot cannot do this.'); return; }
+    if (serverFamily(command.server) !== serverFamily(serverName())) { refuse(`this bot plays on ${serverName()}.`); return; }
+    if (inGame() && bot.game.dimension !== command.dimension) { refuse(`the bot is in ${bot.game.dimension}, not in ${command.dimension}.`); return; }
+    const area = { minCX: command.minCX, minCZ: command.minCZ, maxCX: command.maxCX, maxCZ: command.maxCZ };
+    if (area.maxCX - area.minCX >= MAX_SIDE || area.maxCZ - area.minCZ >= MAX_SIDE) { refuse('the area is too big.'); return; }
+    commandState(command.id, 'accepted');
+    const before = run;
+    if (before?.commandId) commandState(before.commandId, 'stopped', 'Another area was sent');
+    run = {
+      commandId: command.id, kind: command.kind, server: command.server, dimension: command.dimension, area, by: command.by || '',
+      startedAt: Date.now(), home: before?.home || null, leaveAfter: before ? before.leaveAfter : !inGame(), paused: false, ending: null, troubles: 0
+    };
+    planner = null;
+    finds = null;
+    leg = null;
+    pace = [];
+    lastError = null;
+    sweepSpeed = Infinity;
+    note('start', `${command.kind === 'RESCAN' ? 'Rescanning' : 'Exploring'} ${sizeOf(area)} at X ${area.minCX * 16}..${area.maxCX * 16 + 15}, Z ${area.minCZ * 16}..${area.maxCZ * 16 + 15}${run.by ? `, sent by ${run.by}` : ''}.`);
+    await save();
+    onChange(getStatus());
+    if (inGame()) void fly();
+    else void enter();
+  }
+
+  async function enter() {
+    if (entering) return;
+    entering = true;
+    try {
+      await enterGame();
+    } catch (error) {
+      lastError = error.message;
+      log(`[AreaExplorer] Could not enter the game yet: ${error.message}`, 'warn');
+    } finally { entering = false; }
+  }
+
+  /** The end of the run, on the ground or off the server. */
+  async function end(state, message, level) {
+    const ended = run;
+    if (!ended) return;
+    session += 1;
+    mode = 'idle';
+    leg = target = null;
+    flight?.stop();
+    commandState(ended.commandId, state, state === 'completed' ? '' : message);
+    note(state === 'completed' ? 'finish' : 'stop', message, level || (state === 'completed' ? 'success' : 'warn'));
+    await drainScans();
+    run = null;
+    planner = null;
+    await sendMap(true).catch(() => {});
+    await save();
+    await report({ force: true });
+    onChange(getStatus());
+    if (ended.leaveAfter && inGame()) await leaveGame();
+  }
+
+  /** Goes home and lands, then the run ends with this; on the ground it ends at once. */
+  function wrapUp(state, message, level) {
+    if (!run) return;
+    run.ending = { state, message, level };
+    run.paused = false;
+    leg = null;
+    if (!inGame()) { if (!isEnabled() || state !== 'completed') void end(state, message, level); return; }
+    if (!flight?.isActive() || (!flight.isFlying() && bot.entity.onGround)) { void end(state, message, level); return; }
+    setMode('return');
+    void save();
+  }
+
+  /** Away from danger: off the server for a while, then on with the run. */
+  function escape(type, message) {
+    if (!run || !inGame()) return;
+    if (Date.now() - (run.troubleAt || 0) > CALM_MS) run.troubles = 0;
+    const seconds = LEAVE_SECONDS[Math.min(run.troubles || 0, LEAVE_SECONDS.length - 1)];
+    run.troubles = (run.troubles || 0) + 1;
+    run.troubleAt = Date.now();
+    note(type, `${message} Off the server for ${seconds < 120 ? `${seconds} s` : `${seconds / 60} min`}.`, 'warn');
+    session += 1;
+    mode = 'idle';
+    void save();
+    reconnectLater(seconds * 1000, message);
+  }
+
+  // ---------- Getting off the ground
+
+  async function fly() {
+    const own = ++session;
+    const current = bot;
+    const stale = () => own !== session || bot !== current || !current.entity || !run || disposed;
+    mode = 'prepare';
+    try {
+      await Promise.race([current.waitForChunksToLoad?.(), wait(10_000)]);
+      await wait(1_500); // the inventory comes a little after
+      if (stale()) return;
+      if (current.game.dimension !== run.dimension) {
+        await end(planner ? 'stopped' : 'rejected', `The bot is in ${current.game.dimension}, the area in ${run.dimension}.`);
+        return;
+      }
+      try { current.setSettings?.({ viewDistance: VIEW_DISTANCE }); } catch {}
+      fullReach = Math.max(MIN_REACH, Math.min(VIEW_DISTANCE, Number(current.game.serverViewDistance) || DEFAULT_REACH + 1) - 1);
+      reach = fullReach;
+      if (!planner) {
+        const fresh = new CoveragePlanner(run.area);
+        if (run.kind === 'EXPLORE') await link.knownChunks(run.server, run.dimension, run.area, (cx, cz) => fresh.markKnown(cx, cz));
+        if (stale()) return;
+        planner = fresh;
+        if (planner.known) note('phase', `${planner.known} of ${planner.total} chunks are on the map already: skipping them.`);
+      }
+      if (!run.ending && planner.finished) { wrapUp('completed', 'The whole area is on the map already.'); return; }
+      map = createMap({ registry: current.registry, dimension: run.dimension });
+      map.scope = { server: run.server, dimension: run.dimension };
+      finds ||= createFinds({
+        bot: current, dimension: run.dimension, seen: run.finds || {},
+        emit: find => { outFinds.push(find); },
+        report: (message, at) => note('note', message, 'success', at),
+        baseInfo: (x, z, spacing) => link.baseInfo(run.server, run.dimension, x, z, spacing)
+      });
+
+      if (!flight.elytraRemaining() && !(await flight.swapElytra().catch(() => false))) {
+        await end(run.ending || run.home ? 'stopped' : 'rejected', 'No elytra that still works: give the bot one and send it again.');
+        return;
+      }
+      if (stale()) return;
+      const grounded = current.entity.onGround || current.entity.isInWater;
+      if (grounded && run.ending) { const { state, message, level } = run.ending; await end(state, message, level); return; }
+      if (grounded) {
+        if (!(await underOpenSky(current, stale))) {
+          if (!stale()) await end('rejected', 'There is no open sky to take off into nearby: put the bot outside.');
+          return;
+        }
+        run.home ||= spot(current.entity.position);
+      }
+      if (run.startedFlying) note('rejoin', 'Carrying on with the run.');
+      run.startedFlying = true;
+      for (const { chunkX, chunkZ, column } of current.world.getColumns()) loaded(Number(chunkX), Number(chunkZ), column);
+      setMode(run.ending ? 'return' : 'sweep');
+      groundedSince = Date.now();
+      commandState(run.commandId, 'running');
+      flight.start(pilot);
+      void save();
+      onChange(getStatus());
+    } catch (error) {
+      if (stale()) return;
+      lastError = error.message;
+      note('error', `Could not take off: ${error.message}`, 'error');
+      escape('warning', 'Trying again later.');
+    }
+  }
+
+  const spot = at => ({ x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) });
+
+  /** What one would land on in a column: { y, name, safe } with y the height to stand at; null when not loaded. */
+  function surface(x, z) {
+    const { collision } = flight;
+    if (!collision.isLoaded(x, z)) return null;
+    for (let y = collision.maxY() - 1; y >= collision.minY(); y -= 1) {
+      const state = collision.stateAt(x, y, z);
+      if (!state) continue;
+      const name = bot.registry.blocksByStateId[state]?.name || '';
+      const shape = collision.shapeOf(state);
+      if (!shape.length && !HAZARD.test(name)) continue; // grass, flowers
+      const flat = shape.length === 1 && shape[0][0] === 0 && shape[0][2] === 0 && shape[0][3] === 1 && shape[0][5] === 1;
+      return { x, z, y: y + (shape[0]?.[4] || 0), name, safe: flat && !HAZARD.test(name) };
+    }
+    return { x, z, y: collision.minY(), name: 'void', safe: false };
+  }
+
+  /** Columns around a place, nearest first. */
+  function* columnsAround(center, radius) {
+    for (let r = 0; r <= radius; r += 1) {
+      for (let dx = -r; dx <= r; dx += 1) {
+        for (let dz = -r; dz <= r; dz += Math.abs(dx) === r ? 1 : 2 * r || 1) yield surface(center.x + dx, center.z + dz);
+      }
+    }
+  }
+
+  /** Where the sky is open above the bot; walks out of a house or a tree if it must. */
+  async function underOpenSky(current, stale) {
+    const open = () => {
+      const top = surface(Math.floor(current.entity.position.x), Math.floor(current.entity.position.z));
+      return flight.collision.clearVertical(current.entity.position, 1, flight.collision.maxY() + 2 - current.entity.position.y)
+        >= flight.collision.maxY() + 1 - current.entity.position.y && top;
+    };
+    if (open()) return true;
+    const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
+    if (!current.pathfinder) current.loadPlugin(pathfinder);
+    const movements = new Movements(current);
+    movements.canDig = false;
+    movements.allow1by1towers = false;
+    movements.scafoldingBlocks = [];
+    const feet = current.entity.position;
+    const spots = [];
+    for (const column of columnsAround(spot(feet), 32)) {
+      if (column?.safe && Math.abs(column.y - feet.y) <= 16) spots.push(column);
+    }
+    for (const column of spots.filter((_, i) => i % Math.ceil(spots.length / 6 || 1) === 0).slice(0, 6)) {
+      current.pathfinder.setMovements(movements);
+      await Promise.race([
+        current.pathfinder.goto(new goals.GoalBlock(column.x, Math.round(column.y), column.z)).catch(() => {}),
+        wait(30_000)
+      ]);
+      if (stale()) return false;
+      current.pathfinder.setGoal(null);
+      if (open()) return true;
+    }
+    return false;
+  }
+
+  // ---------- The flight: asked by elytraFlight every tick
+
+  function setMode(next) {
+    if (mode === next) return;
+    mode = next;
+    blocked = 0;
+    settle = 0;
+    target = null;
+    if (next === 'return') note('phase', 'Flying home to land.');
+  }
+
+  const center = chunk => chunk * 16 + 8;
+  const cruiseY = () => flight.collision.maxY() + CRUISE_OVER_TOP;
+
+  /** Straight to a place at the cruising height, slowing down in front of it. */
+  function towards(position, x, z, { maxSpeed = Infinity, precise = false } = {}) {
+    const dx = x - position.x;
+    const dz = z - position.z;
+    const distance = Math.hypot(dx, dz);
+    const slow = Math.max(precise ? 1 : 8, distance * 2.5);
+    return { distance, wish: { x: dx, z: dz, climb: 0, maxSpeed: Math.min(maxSpeed, slow, distance * 20) } };
+  }
+
+  function pilot({ position, flying: inAir, tick }) {
+    if (!run) return {};
+    if (!inAir) {
+      // Came down on its own ground: landed
+      if (mode === 'land') { mode = 'landed'; setImmediate(landed); }
+      return { climb: mode === 'landed' ? 0 : 1 };
+    }
+    if (mode === 'land') return landing(position);
+    if (position.y < cruiseY() - 0.5) {
+      // Joined under something: sideways until the way up is free
+      if (flight.collision.clearVertical(position, 1, 1) < 0.5) {
+        blocked += 1;
+        const angle = Math.floor(blocked / 30) * 2.4;
+        return { x: Math.cos(angle), z: Math.sin(angle), climb: 1, maxSpeed: 8 };
+      }
+      return { climb: 1 };
+    }
+    if (mode === 'return') return returning(position);
+    if (run.paused || !planner || mode !== 'sweep') return {};
+    return sweeping(position, tick);
+  }
+
+  function sweeping(position, tick) {
+    const cx = Math.floor(position.x / 16);
+    const cz = Math.floor(position.z / 16);
+    if (!leg) {
+      leg = planner.next(cx, cz, reach);
+      settle = 0;
+      if (!leg) {
+        const skipped = planner.skipped ? `, ${planner.skipped} chunks never loaded` : '';
+        setImmediate(wrapUp, 'completed', `Explored ${sizeOf(run.area)}${skipped}.`);
+        return {};
+      }
+      leg.stage = 'start';
+      if (planner.pass > 0 && run.pass !== planner.pass) { run.pass = planner.pass; note('phase', `Flying over ${planner.remaining} missed chunks again.`); }
+    }
+    const aim = leg[leg.stage];
+    const along = planner.place(cx, cz).at;
+    const { distance, wish } = towards(position, center(aim.cx), center(aim.cz), { maxSpeed: leg.stage === 'end' ? sweepSpeed : Infinity });
+    if (leg.stage === 'start') {
+      if (distance < 6) leg.stage = 'end';
+      return wish;
+    }
+    // The strip's sides fall behind when the server sends slower than the bot flies
+    if (tick % 20 === 0) {
+      const back = leg.forward ? -1 : 1;
+      const { missing, looked } = planner.missingIn(leg, along + back * 2, along + back * 6);
+      if (looked && missing > looked * 0.15) sweepSpeed = Math.max(MIN_SWEEP_SPEED, Math.min(sweepSpeed, flight.getStats().speed || Infinity) * 0.9);
+      else if (Number.isFinite(sweepSpeed)) sweepSpeed = sweepSpeed > flight.settings.speed ? Infinity : sweepSpeed + 2;
+    }
+    if (distance > 6) return wish;
+    // The last chunks are still on their way
+    settle += 1;
+    const { missing } = planner.missingIn(leg, along - reach, along + reach);
+    if (missing && settle < SETTLE_TICKS) return {};
+    const width = Math.max(leg.middle - leg.lo, leg.hi - leg.middle);
+    const seen = planner.finish(leg);
+    // Learns what really loads to the sides, and tries a little more now and then
+    if (planner.pass === 0 && seen < width) reach = Math.max(MIN_REACH, seen);
+    else if (reach < fullReach) reach += 1;
+    leg = null;
+    return wish;
+  }
+
+  function returning(position) {
+    target ||= run.home || spot(position);
+    const { distance, wish } = towards(position, target.x + 0.5, target.z + 0.5);
+    if (distance > 24) return wish;
+    // Near enough to see the ground: where exactly
+    settle += 1;
+    if (settle < 20) return wish;
+    const place = landingPlace(target);
+    if (place) { mode = 'land'; target = place; return {}; }
+    // Only sea, lava or a hole here: looks further on
+    blocked += 1;
+    settle = 0;
+    if (blocked > 40) {
+      setImmediate(() => {
+        note('error', 'There is nowhere to land: the bot leaves in the air and lands when it is next in the game.', 'error');
+        const { state, message, level } = run?.ending || {};
+        run.leaveAfter = true;
+        void end(state || 'stopped', message || 'Nowhere to land.', level);
+      });
+      return {};
+    }
+    const angle = blocked * 2.4;
+    target = { x: Math.floor((run.home || position).x + Math.cos(angle) * blocked * 24), z: Math.floor((run.home || position).z + Math.sin(angle) * blocked * 24) };
+    return wish;
+  }
+
+  function landingPlace(around) {
+    const room = column => column?.safe && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => {
+      const side = surface(column.x + dx, column.z + dz);
+      return side && side.y <= column.y + 0.01 && !/lava|fire|magma/.test(side.name);
+    });
+    // Home itself does as it is: the bot stood there
+    const home = surface(around.x, around.z);
+    if (home?.safe) return home;
+    for (const column of columnsAround(around, 24)) if (room(column)) return column;
+    return null;
+  }
+
+  function landing(position) {
+    const { distance, wish } = towards(position, target.x + 0.5, target.z + 0.5, { precise: true });
+    if (distance > 0.15) return { ...wish, maxSpeed: Math.max(0.4, Math.min(wish.maxSpeed, distance * 8)) };
+    return { climb: -1 };
+  }
+
+  async function landed() {
+    const ending = run?.ending;
+    flight?.stop();
+    note('phase', 'Landed.');
+    if (run && ending) { await end(ending.state, ending.message, ending.level); return; }
+    mode = 'idle';
+  }
+
+  /** Comes into the game in the air with no run (stopped up there, say): down, gently. */
+  function rescue() {
+    const current = bot;
+    setTimeout(() => {
+      if (bot !== current || run || !current.entity || current.entity.onGround || current.entity.isInWater || flight.isActive()) return;
+      if (flight.collision.clearVertical(current.entity.position, -1, 8) < 8 || !flight.elytraRemaining()) return;
+      log('[AreaExplorer] In the air with no run: landing.');
+      let place = null;
+      flight.start(({ position, flying: inAir }) => {
+        if (!inAir) { if (current.entity.onGround) setImmediate(() => flight?.stop()); return {}; }
+        place ||= landingPlace(spot(position));
+        if (!place) return { climb: position.y < cruiseY() ? 1 : 0, x: 1, maxSpeed: 20 };
+        const { distance, wish } = towards(position, place.x + 0.5, place.z + 0.5, { precise: true });
+        return distance > 0.15 ? { ...wish, maxSpeed: Math.max(0.4, Math.min(20, distance * 8)) } : { climb: -1 };
+      });
+    }, 1500).unref?.();
+  }
+
+  // ---------- What the bot sees
+
+  function loaded(cx, cz, column) {
+    if (!run || !planner || !column) return;
+    planner.mark(cx, cz);
+    queue.push({ cx, cz, column });
+    if (!scanning) { scanning = true; setImmediate(scanSome); }
+  }
+
+  /** A few milliseconds at a time: the other bots live in this process too. */
+  function scanSome(budget = SCAN_BUDGET_MS) {
+    const until = performance.now() + budget;
+    while (queue.length && performance.now() < until) {
+      const { cx, cz, column } = queue.shift();
+      try {
+        map?.drawChunk(cx, cz, column);
+        finds?.scanChunk(cx, cz, column);
+      } catch (error) { lastError = `Chunk ${cx}, ${cz}: ${error.message}`; }
+    }
+    scanning = queue.length > 0;
+    if (scanning) setTimeout(scanSome, 4).unref?.();
+  }
+
+  async function drainScans() { while (queue.length) { scanSome(20); await new Promise(setImmediate); } }
+
+  async function sendMap(force = false) {
+    if (!map || !run && !force) return;
+    if (mapping) { await mapping.catch(() => {}); if (!force) return; }
+    const { server } = map.scope;
+    lastMap = Date.now();
+    mapping = map.flush((layer, x, z, png) => link.putRegion(server, layer, x, z, png));
+    try { await mapping; } finally { mapping = null; }
+  }
+
+  // ---------- Reporting
+
+  function phase() {
+    if (!run) return inGame() ? 'IDLE' : 'MENU';
+    if (!inGame()) return 'MENU';
+    if (!planner || mode === 'prepare') return 'SCAN';
+    if (mode === 'return' || mode === 'land' || mode === 'landed') return 'HOME';
+    return planner.pass > 0 ? 'CLEANUP' : 'SWEEP';
+  }
+
+  /** Seconds left, from how fast chunks came in over the last minutes. */
+  function eta() {
+    if (!planner || run.paused || mode !== 'sweep') return null;
+    const now = Date.now();
+    if (!pace.length || now - pace[pace.length - 1].at > 5_000) pace.push({ at: now, left: planner.remaining });
+    while (pace.length > 2 && now - pace[0].at > 5 * 60_000) pace.shift();
+    const gone = pace[0].left - planner.remaining;
+    const took = (now - pace[0].at) / 1000;
+    return gone > 0 && took > 10 ? Math.round(planner.remaining * took / gone) : null;
+  }
+
+  function statusReport() {
+    const at = bot?.entity?.position;
+    const body = {
+      player: account().username, phase: phase(), mode: run?.kind === 'RESCAN' ? 'Rescan' : 'Strips', paused: Boolean(run?.paused),
+      // Left out when not known: null would count as 0
+      percent: run && planner ? planner.percent : undefined, etaSeconds: (run && eta()) ?? undefined,
+      ...(at ? { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z), yaw: (180 - bot.entity.yaw * 180 / Math.PI + 360) % 360 } : {})
+    };
+    if (run && inGame()) {
+      const { minCX, minCZ, maxCX, maxCZ } = run.area;
+      body.area = { minX: minCX * 16, minZ: minCZ * 16, maxX: maxCX * 16 + 15, maxZ: maxCZ * 16 + 15 };
+      if (finds) body.runFinds = { ...finds.counts };
+      const due = sentCoverage.run !== run || Date.now() - sentCoverage.at > COVERAGE_MS;
+      if (planner && due && (sentCoverage.run !== run || sentCoverage.version !== planner.version)) {
+        body.coverage = planner.coverage();
+        // Another run's grid may have had the same number
+        body.coverage.version = Math.floor(Date.now() / 1000) % 2 ** 31;
+        sentCoverage = { at: Date.now(), version: planner.version, run };
+      }
+    }
+    return body;
+  }
+
+  async function report({ force = false } = {}) {
+    if (reporting && !force) return;
+    reporting = true;
+    lastReport = Date.now();
+    const sentFinds = outFinds.splice(0, 500);
+    const sentEvents = outEvents.splice(0, 200);
+    const updates = [...outUpdates.values()];
+    // Off the server in the middle of a run, a mod says nothing: its timeline shows it
+    const silent = run?.startedFlying && !inGame() && isEnabled() && Date.now() - offSince < SILENT_MS;
+    try {
+      const answer = await link.report({
+        server: run?.server || serverName(), dimension: run?.dimension || bot?.game?.dimension || 'overworld',
+        finds: sentFinds, events: sentEvents, commandUpdates: updates, ...(silent ? {} : { status: statusReport() })
+      });
+      for (const update of updates) {
+        if ((answer.commandAcks || []).includes(update.id) && outUpdates.get(update.id) === update) outUpdates.delete(update.id);
+      }
+      for (const command of answer.commands || []) await take(command);
+    } catch (error) {
+      outFinds.unshift(...sentFinds);
+      outEvents.unshift(...sentEvents);
+      if (lastError !== error.message) log(`[AreaExplorer] Could not report to the site: ${error.message}`, 'warn');
+      lastError = error.message;
+    } finally { reporting = false; }
+  }
+
+  let beat = 0;
+  async function heartbeat() {
+    await ready;
+    if (disposed) return;
+    const now = Date.now();
+    beat += 1;
+    if (run && inGame() && flight?.isActive()) {
+      if (beat % 2 === 0) {
+        try {
+          finds?.scanEntities();
+          const at = bot.entity.position;
+          if (beat % 20 === 0) finds?.forget(Math.floor(at.x / 16), Math.floor(at.z / 16));
+        } catch (error) { lastError = error.message; }
+        finds?.confirmBases().catch(error => { lastError = error.message; });
+      }
+      if (now - lastMap > MAP_MS && !mapping) sendMap().catch(error => { lastError = `Map: ${error.message}`; });
+      if (now - lastSave > SAVE_MS) void save();
+      checkElytra();
+      if (flight?.isFlying() || mode !== 'sweep') groundedSince = now;
+      else if (run && now - groundedSince > TAKEOFF_MS) await end('stopped', 'The bot cannot take off from where it stands.', 'error');
+    }
+    if (now - lastReport >= (run ? REPORT_MS : IDLE_REPORT_MS) - 50) await report();
+  }
+
+  function checkElytra() {
+    if (!flight.isFlying() || flight.isSwapping()) return;
+    const left = flight.elytraRemaining();
+    const spare = flight.spares().reduce((sum, item) => sum + flight.elytraRemaining(item), 0);
+    if (spare > 0) return;
+    if (left <= 2) {
+      // Falls with the next point: out, and not back in
+      run.leaveAfter = true;
+      void end('stopped', 'The elytra is worn out in the air: the bot left the server. Repair it before it joins again.', 'error');
+    } else if (left <= WORN_OUT && !run.ending) wrapUp('stopped', `The elytra is nearly worn out (${left} left) and there is no spare.`, 'warn');
+  }
+
+  // ---------- The bot
+
+  function onChunk(corner) {
+    if (!run || !planner) return;
+    const cx = Math.floor(corner.x / 16);
+    const cz = Math.floor(corner.z / 16);
+    loaded(cx, cz, bot.world.getColumn(cx, cz));
+  }
+
+  function onHealth() {
+    if (run && flight?.isActive() && bot.health > 0 && bot.health <= LEAVE_HEALTH) escape('warning', `Health is down to ${Math.round(bot.health)}.`);
+  }
+
+  function onDeath() {
+    if (run) { note('death', 'The bot died.', 'error'); run.home = null; void end('stopped', 'The bot died.', 'error'); }
+  }
+
+  function onEntityStatus(packet) {
+    if (run && packet.entityStatus === 35 && packet.entityId === bot?.entity?.id) escape('totem', 'A totem was used up.');
+  }
+
+  function onSetback(info) {
+    const now = Date.now();
+    setbacks = [...setbacks.filter(at => now - at < 60_000), now];
+    if (now - lastSetbackNote > 60_000) {
+      lastSetbackNote = now;
+      note('warning', `The server pulled the bot back at ${Math.round(info.speed)} blocks/s${Math.abs(info.vertical) > 1 ? `, ${Math.round(info.vertical)} up` : ''}.`, 'warn');
+    }
+    if (setbacks.length >= 15 && run) { setbacks = []; escape('warning', 'The server keeps pulling the bot back.'); }
+  }
+
+  function attachBot(next) {
+    if (bot === next) return;
+    detachBot();
+    bot = next || null;
+  }
+
+  function onSpawn(spawned = bot) {
+    if (spawned !== bot) attachBot(spawned);
+    if (!bot || flight) return;
+    const current = bot;
+    flight = createElytraFlight(current, { verticalSpeed: CLIMB_SPEED, ...flightOptions, onSetback, log: message => log(`[AreaExplorer] ${message}`) });
+    current.on('chunkColumnLoad', onChunk);
+    current.on('health', onHealth);
+    current.on('death', onDeath);
+    current._client.on('entity_status', onEntityStatus);
+    void ready.then(() => {
+      if (bot !== current || disposed) return;
+      if (run) void fly(); else rescue();
+    });
+  }
+
+  function detachBot() {
+    if (!bot) return;
+    const flew = run && flight?.isActive();
+    session += 1;
+    mode = 'idle';
+    leg = target = null;
+    flight?.dispose();
+    flight = null;
+    finds = finds && run ? (run.finds = finds.memory(), null) : null;
+    bot.removeListener?.('chunkColumnLoad', onChunk);
+    bot.removeListener?.('health', onHealth);
+    bot.removeListener?.('death', onDeath);
+    bot._client?.removeListener?.('entity_status', onEntityStatus);
+    if (flew) { note('disconnect', 'Off the server.', 'warn'); void save(); void sendMap(true).catch(() => {}); }
+    bot = null;
+    offSince = Date.now();
+  }
+
+  // ---------- From the site and the runtime
+
+  function requireRun() {
+    if (!run) throw new Error('The Area Explorer has no run going.');
+  }
+  function pause() {
+    requireRun();
+    if (!run.paused && !run.ending) { run.paused = true; note('pause', 'Paused: holding its place in the air.'); void save(); }
+    return getStatus();
+  }
+  function resume() {
+    requireRun();
+    if (run.paused) { run.paused = false; pace = []; note('resume', 'Going on.'); void save(); }
+    return getStatus();
+  }
+  function stop() {
+    requireRun();
+    if (!run.ending) wrapUp('stopped', 'Stopped from the site.', 'info');
+    return getStatus();
+  }
+
+  function getStatus() {
+    return {
+      enabled: Boolean(run), running: Boolean(run && flight?.isActive()), paused: Boolean(run?.paused), phase: phase(),
+      kind: run?.kind || null, area: run?.area || null, percent: run && planner ? Math.round(planner.percent * 10) / 10 : null,
+      reach, lastError, flight: flight?.isActive() ? flight.getStats() : null
+    };
+  }
+
+  return {
+    attachBot, onSpawn, detachBot, pause, resume, stop, getStatus,
+    isBusy: () => Boolean(run || flight?.isActive()),
+    /** Players near, and the like: what would lock an idle bot out only sends a run off for a while. */
+    escape: message => { if (!run || !flight?.isActive()) return false; escape('warning', message); return true; },
+    async flush() { if (run) await save(); await mapping?.catch(() => {}); await report({ force: true }); link.flushMap?.(); await link.flush?.(); },
+    dispose() {
+      if (disposed) return;
+      detachBot();
+      disposed = true;
+      clearInterval(timer);
+    },
+    _take: take, _report: report
+  };
+}
+
+module.exports = { AREA_EXPLORER_ROLE, createAreaExplorer };
